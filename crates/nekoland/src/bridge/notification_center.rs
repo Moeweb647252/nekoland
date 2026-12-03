@@ -305,7 +305,6 @@ pub(super) fn dismiss_notification_center(state: &mut Nekoland, output: Entity) 
             opened_by,
             action: ui::UiAction::CloseNotificationCenter,
         });
-        state.queue_redraw(output);
     }
     open
 }

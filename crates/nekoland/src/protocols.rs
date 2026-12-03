@@ -754,10 +754,6 @@ impl TextInputActivation for Nekoland {
                     tablet_mode,
                 },
             ));
-        if let Some(output) = self.outputs.first().map(|(entity, _)| *entity) {
-            crate::bridge::refresh_osk_work_area(self, output);
-        }
-        self.queue_all_outputs();
     }
 
     fn deactivated(&mut self) {
@@ -765,10 +761,6 @@ impl TextInputActivation for Nekoland {
             .send(nekoland_shell::policy::SystemMsg::TextInput(
                 nekoland_shell::policy::TextInputMsg::Deactivated,
             ));
-        if let Some(output) = self.outputs.first().map(|(entity, _)| *entity) {
-            crate::bridge::refresh_osk_work_area(self, output);
-        }
-        self.queue_all_outputs();
     }
 }
 

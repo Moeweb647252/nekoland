@@ -18,7 +18,6 @@ pub(super) fn apply_slider(state: &mut Nekoland, output: Entity, brightness: boo
             nekoland_shell::ui::UiAction::SetVolume((value * 100.0).round() as u8)
         },
     );
-    state.queue_redraw(output);
 }
 
 pub(crate) fn start_locker(state: &mut Nekoland) {

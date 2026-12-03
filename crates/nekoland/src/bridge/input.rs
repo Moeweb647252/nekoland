@@ -388,7 +388,6 @@ pub(crate) fn handle_key_binding(
                 opened_by,
                 action: ui::UiAction::CloseTopBarMenu,
             });
-            state.queue_all_outputs();
             return true;
         }
         let panel_open = state
@@ -414,7 +413,6 @@ pub(crate) fn handle_key_binding(
                 opened_by,
                 action: ui::UiAction::CloseControlCenter,
             });
-            state.queue_all_outputs();
             return true;
         }
     }
@@ -531,7 +529,6 @@ fn handle_internal_key(
                 opened_by,
                 action: ui::UiAction::CloseTopBarMenu,
             });
-            state.queue_all_outputs();
             return true;
         }
     }

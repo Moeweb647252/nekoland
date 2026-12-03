@@ -148,9 +148,6 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         state
             .shell
             .send(nekoland_shell::policy::ClientMsg::Mapped(entity));
-        if state.shell.world().get::<ParentWindow>(entity).is_none() {
-            crate::bridge::mapped_window(state, output);
-        }
         crate::bridge::raise_window(state, entity);
         if state
             .shell

@@ -168,8 +168,7 @@ fn apply_direct_osk_outcome(
         }
         OskOutcome::Hide => {
             state.shell.send(nekoland_shell::policy::OskCmd::Hide);
-            refresh_osk_work_area(state, output);
-            state.queue_all_outputs();
+            let _ = output;
         }
         OskOutcome::Nothing => {}
     }

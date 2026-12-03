@@ -511,3 +511,22 @@ accept/read/flush 轮次不算空闲唤醒。
 - 新增 `ui_touches_are_scoped_to_the_surface_entity`，覆盖同一输出两个界面块的
   触点独立存取和清空。全量测试通过；`cargo fmt --check` 和
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## U0-21 重画来源收口 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`28`。
+- 一次触摸 Down 后注入 20 个 Motion：`layout_updates` 每轮最大 `1`，
+  `loop_iterations` 最大 `2`。
+- 删掉界面动作、D-Bus 状态、通知、IME、配置热重载、输入设备变化和
+  `close_window` 等路径上的显式 `queue_redraw` / `queue_all_outputs`；
+  这些变化已经由 `ExportSet::Damage` 的组件/资源 `Changed` 推出。
+- 保留的重画原因只有后端事实：客户端提交、锁屏 surface、IME popup、
+  输出模式/事务完成、VBlank、输出电源、窗口移出输出、动画快照、
+  首次渲染和加载器完成后的纹理可用性。
+- 多输出移窗口的回归测试证明旧/新输出必须显式标脏；这两处保留，
+  否则 `windows_move_between_outputs_and_each_output_can_be_captured`
+  会在旧输出上仍看到窗口。
+- 全量测试通过；`cargo fmt --check` 和
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。

@@ -192,7 +192,6 @@ impl Nekoland {
                 self.shell.send(nekoland_shell::policy::OskCmd::Toggle);
             }
         }
-        self.queue_all_outputs();
         nekoland_ipc::Response::empty(id)
     }
 
@@ -281,7 +280,6 @@ impl Nekoland {
                 {
                     self.shell
                         .send(nekoland_shell::policy::StageCmd::ExitOverview { output: entity });
-                    self.queue_redraw(entity);
                 }
                 nekoland_ipc::Response::empty(id)
             }
@@ -303,7 +301,6 @@ impl Nekoland {
         for entity in outputs {
             self.shell
                 .send(nekoland_shell::policy::StageCmd::ShowOverview { output: entity });
-            self.queue_redraw(entity);
         }
     }
 
@@ -334,7 +331,6 @@ impl Nekoland {
                 opened_by: nekoland_shell::ui::InputKind::Keyboard,
                 action: action.clone(),
             });
-            self.queue_redraw(output);
         }
     }
 
@@ -352,7 +348,6 @@ impl Nekoland {
         });
         crate::bridge::raise_window(self, entity);
         crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(entity));
-        self.queue_redraw(output);
         nekoland_ipc::Response::empty(id)
     }
 
@@ -387,7 +382,6 @@ impl Nekoland {
         });
         crate::bridge::raise_window(self, first);
         crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(first));
-        self.queue_redraw(output);
         nekoland_ipc::Response::empty(id)
     }
 

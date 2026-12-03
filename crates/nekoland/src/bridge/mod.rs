@@ -88,10 +88,7 @@ mod ui_surface;
 mod window;
 mod window_list;
 
-pub(crate) use app::{
-    application_environment, mapped_window, refresh_osk_work_area, refresh_work_area,
-    run_startup_services,
-};
+pub(crate) use app::{application_environment, run_startup_services};
 use app::{inject_keysym_name, inject_text, resolve_keycode};
 use banner::build_banner;
 use control_center::build_control_center;

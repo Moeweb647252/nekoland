@@ -674,7 +674,6 @@ fn touch_down_ui(
                     popup: false,
                 },
             );
-            state.queue_redraw(output);
             return true;
         }
         return false;

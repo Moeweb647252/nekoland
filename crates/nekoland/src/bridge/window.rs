@@ -52,7 +52,7 @@ pub(crate) fn set_fullscreen(state: &mut Nekoland, entity: Entity, on: bool) {
 }
 
 pub(crate) fn focus_window(state: &mut Nekoland, entity: Entity) {
-    let Some(output) = state.shell.world().get::<OnOutput>(entity).map(|on| on.0) else {
+    let Some(_output) = state.shell.world().get::<OnOutput>(entity).map(|on| on.0) else {
         return;
     };
     state
@@ -62,7 +62,6 @@ pub(crate) fn focus_window(state: &mut Nekoland, entity: Entity) {
         .shell
         .send(nekoland_shell::policy::ClientMsg::Raised(entity));
     set_keyboard_focus(state, FocusTarget::Window(entity));
-    state.queue_redraw(output);
 }
 
 pub(crate) fn raise_window(state: &mut Nekoland, entity: Entity) {

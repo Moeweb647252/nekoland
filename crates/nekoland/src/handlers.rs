@@ -92,16 +92,7 @@ impl SeatHandler for Nekoland {
             )
         };
         self.shell.send(message);
-        if changed {
-            crate::bridge::refresh_osk_work_area(
-                self,
-                self.outputs
-                    .first()
-                    .map(|(entity, _)| *entity)
-                    .unwrap_or(Entity::PLACEHOLDER),
-            );
-            self.queue_all_outputs();
-        }
+        let _ = changed;
     }
 
     fn cursor_image(&mut self, _seat: &smithay::input::Seat<Self>, _image: CursorImageStatus) {}

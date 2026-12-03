@@ -1,14 +1,5 @@
 use super::*;
 
-pub(crate) fn refresh_osk_work_area(state: &mut Nekoland, output: Entity) {
-    state.queue_redraw(output);
-}
-
-pub(crate) fn refresh_work_area(state: &mut Nekoland, output: Entity, reason: &str) {
-    let _ = reason;
-    state.queue_redraw(output);
-}
-
 pub(super) fn inject_text(state: &mut Nekoland, text: &str) {
     use smithay::input::keyboard::Keysym;
     for keysym in text.chars().map(Keysym::from_char) {
@@ -101,10 +92,6 @@ pub(super) fn resolve_keycode(
         }
         None
     })
-}
-
-pub(crate) fn mapped_window(state: &mut Nekoland, output: Entity) {
-    state.queue_redraw(output);
 }
 
 fn child_environment(state: &Nekoland) -> Vec<(&'static str, String)> {

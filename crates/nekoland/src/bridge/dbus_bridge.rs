@@ -16,7 +16,6 @@ pub(super) fn show_osd(state: &mut Nekoland, text: &str, value: Option<f32>, kin
         .send(nekoland_shell::policy::SystemMsg::NotificationReceived(
             notification,
         ));
-    state.queue_all_outputs();
 }
 
 pub(crate) fn handle_dbus_event(state: &mut Nekoland, event: crate::dbus::DbusEvent) {
@@ -33,7 +32,6 @@ pub(crate) fn handle_dbus_event(state: &mut Nekoland, event: crate::dbus::DbusEv
         }
     }
     refresh_fcitx_availability(state);
-    state.queue_all_outputs();
 }
 
 fn handle_fcitx_event(state: &mut Nekoland, event: crate::dbus::FcitxEvent) {
@@ -210,7 +208,6 @@ pub(crate) fn refresh_fcitx_availability(state: &mut Nekoland) {
         state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
             nekoland_shell::policy::FcitxMsg::Available(available),
         ));
-        state.queue_all_outputs();
     }
 }
 
@@ -297,5 +294,4 @@ pub(super) fn edit_internal_field(state: &mut Nekoland, operation: InternalEdit)
         .send(nekoland_shell::policy::SystemMsg::TextInput(
             nekoland_shell::policy::TextInputMsg::EditField { entity, edit },
         ));
-    state.queue_all_outputs();
 }

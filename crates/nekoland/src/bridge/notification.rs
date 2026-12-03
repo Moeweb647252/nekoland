@@ -16,5 +16,4 @@ pub(super) fn apply_notification(state: &mut Nekoland, data: crate::dbus::Notifi
         .send(nekoland_shell::policy::SystemMsg::NotificationReceived(
             notification,
         ));
-    state.queue_all_outputs();
 }

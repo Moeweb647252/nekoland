@@ -152,9 +152,6 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                     {
                         tracing::warn!(%error, "failed to save OSK state");
                     }
-                    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-                        crate::bridge::refresh_osk_work_area(state, output);
-                    }
                 }
             },
             nekoland_shell::ops::Op::SetPower(next) => {

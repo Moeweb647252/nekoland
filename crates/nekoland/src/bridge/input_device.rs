@@ -155,7 +155,7 @@ impl Nekoland {
                         output,
                     },
                 ));
-            crate::bridge::refresh_work_area(self, output, "touchscreen added");
+            let _ = output;
         }
         if device.has_capability(DeviceCapability::TabletTool) {
             self.shell
@@ -187,7 +187,7 @@ impl Nekoland {
                 },
             ));
         if let Some(output) = touch_output {
-            crate::bridge::refresh_work_area(self, output, "touchscreen removed");
+            let _ = output;
         }
         if device.has_capability(DeviceCapability::TabletTool) {
             use smithay::input::tablet::TabletSeatTrait;

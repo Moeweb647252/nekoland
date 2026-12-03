@@ -380,7 +380,6 @@ pub(super) fn dismiss_control_center(state: &mut Nekoland, output: Entity) -> bo
             opened_by,
             action: ui::UiAction::CloseControlCenter,
         });
-        state.queue_redraw(output);
     }
     open
 }
