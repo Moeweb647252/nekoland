@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>窗口切换器</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="comfortable" focus="editor" hint-size="1333px,800px"></dc-import>
+  <div style="position: absolute; left: 208px; top: 299px; box-sizing: border-box; padding: 14px; display: flex; gap: 8px; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45)">
+
+    <button type="button" style="width: 216px; box-sizing: border-box; margin: 0; padding: 10px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; display: flex; flex-direction: column; gap: 10px">
+      <span style="width: 196px; height: 124px; display: flex; align-items: center; justify-content: center">
+        <span style="width: 158px; height: 124px; overflow: hidden; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35)">
+          <span style="display: block; width: 600px; height: 470px; transform: scale(0.2638); transform-origin: 0 0">
+            <dc-import name="Win" title="notes.md" kind="editor" focused="{{ true }}" size="comfortable" w="{{ 600 }}" h="{{ 470 }}" grip="{{ false }}" radius="{{ 0 }}" color="#D99528" hint-size="600px,470px"></dc-import>
+          </span>
+        </span>
+      </span>
+      <span style="display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px">
+        <span aria-hidden="true" style="flex: none; width: 18px; height: 18px; border-radius: 5px; background: #D99528; display: flex; align-items: center; justify-content: center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"></path></svg></span>
+        <span style="flex: 1; min-width: 0; font-size: 13px; font-weight: 600; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">notes.md</span>
+      </span>
+    </button>
+
+    <button type="button" style="width: 216px; box-sizing: border-box; margin: 0; padding: 10px; border: 0; border-radius: 10px; background: #323743; box-shadow: 0 0 0 2px #2F6FE0; color: inherit; font: inherit; display: flex; flex-direction: column; gap: 10px">
+      <span style="width: 196px; height: 124px; display: flex; align-items: center; justify-content: center">
+        <span style="width: 139px; height: 124px; overflow: hidden; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35)">
+          <span style="display: block; width: 560px; height: 500px; transform: scale(0.248); transform-origin: 0 0">
+            <dc-import name="Win" title="窗口管理 — Mozilla Firefox" kind="browser" focused="{{ false }}" size="comfortable" w="{{ 560 }}" h="{{ 500 }}" grip="{{ false }}" radius="{{ 0 }}" color="#E8663C" hint-size="560px,500px"></dc-import>
+          </span>
+        </span>
+      </span>
+      <span style="display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px">
+        <span aria-hidden="true" style="flex: none; width: 18px; height: 18px; border-radius: 5px; background: #E8663C; display: flex; align-items: center; justify-content: center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg></span>
+        <span style="flex: 1; min-width: 0; font-size: 13px; font-weight: 600; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">窗口管理 — Mozilla Firefox</span>
+      </span>
+    </button>
+
+    <button type="button" style="width: 216px; box-sizing: border-box; margin: 0; padding: 10px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; display: flex; flex-direction: column; gap: 10px">
+      <span style="width: 196px; height: 124px; display: flex; align-items: center; justify-content: center">
+        <span style="width: 170px; height: 124px; overflow: hidden; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35)">
+          <span style="display: block; width: 520px; height: 380px; transform: scale(0.326); transform-origin: 0 0">
+            <dc-import name="Win" title="misaka@yunluo: ~/ui-spike" kind="terminal" focused="{{ false }}" size="comfortable" w="{{ 520 }}" h="{{ 380 }}" grip="{{ false }}" radius="{{ 0 }}" color="#30343C" hint-size="520px,380px"></dc-import>
+          </span>
+        </span>
+      </span>
+      <span style="display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px">
+        <span aria-hidden="true" style="flex: none; width: 18px; height: 18px; border-radius: 5px; background: #30343C; display: flex; align-items: center; justify-content: center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8"></path></svg></span>
+        <span style="flex: 1; min-width: 0; font-size: 13px; font-weight: 600; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">misaka@yunluo: ~/ui-spike</span>
+      </span>
+    </button>
+
+    <button type="button" style="width: 216px; box-sizing: border-box; margin: 0; padding: 10px; border: 0; border-radius: 10px; background: transparent; color: inherit; font: inherit; display: flex; flex-direction: column; gap: 10px">
+      <span style="width: 196px; height: 124px; display: flex; align-items: center; justify-content: center">
+        <span style="width: 180px; height: 124px; overflow: hidden; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35)">
+          <span style="display: block; width: 640px; height: 440px; transform: scale(0.2818); transform-origin: 0 0">
+            <dc-import name="Win" title="主目录" kind="files" focused="{{ false }}" size="comfortable" w="{{ 640 }}" h="{{ 440 }}" grip="{{ false }}" radius="{{ 0 }}" color="#3D7FD6" hint-size="640px,440px"></dc-import>
+          </span>
+        </span>
+      </span>
+      <span style="display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px">
+        <span aria-hidden="true" style="flex: none; width: 18px; height: 18px; border-radius: 5px; background: #3D7FD6; display: flex; align-items: center; justify-content: center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg></span>
+        <span style="flex: 1; min-width: 0; font-size: 13px; font-weight: 600; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">主目录 — 文件</span>
+      </span>
+    </button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

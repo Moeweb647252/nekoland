@@ -1,0 +1,164 @@
+//! Desktop application list and Launchpad state (07 §9).
+
+use std::path::PathBuf;
+
+use bevy_ecs::prelude::*;
+
+use crate::ui::InputKind;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct AppEntry {
+    pub id: String,
+    pub name: String,
+    pub exec: Vec<String>,
+    pub icon: Option<String>,
+    pub icon_path: Option<PathBuf>,
+    pub desktop_path: Option<PathBuf>,
+    pub keywords: Vec<String>,
+    pub hidden: bool,
+}
+
+impl AppEntry {
+    pub fn matches_query(&self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        if self.name.to_lowercase().contains(&query) || self.id.to_lowercase().contains(&query) {
+            return true;
+        }
+        self.keywords
+            .iter()
+            .any(|keyword| keyword.to_lowercase().contains(&query))
+    }
+}
+
+#[derive(Resource, Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct AppList {
+    pub entries: Vec<AppEntry>,
+}
+
+#[derive(Message, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AppListMsg(pub Vec<AppEntry>);
+
+#[derive(Resource, Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Launchpad {
+    pub open: bool,
+    pub progress: u8,
+    pub page: u32,
+    pub query: String,
+    pub opened_by: InputKind,
+    pub context_app: Option<String>,
+    pub search_focus: bool,
+}
+
+impl Launchpad {
+    pub fn progress(&self) -> f64 {
+        self.progress as f64 / 100.0
+    }
+
+    pub fn set_progress(&mut self, progress: f64) {
+        self.progress = (progress.clamp(0.0, 1.0) * 100.0).round() as u8;
+    }
+
+    pub fn visible_entries<'a>(&self, list: &'a AppList) -> impl Iterator<Item = &'a AppEntry> {
+        list.entries.iter().filter(|entry| !entry.hidden)
+    }
+
+    pub fn filtered_entries<'a>(&self, list: &'a AppList) -> Vec<&'a AppEntry> {
+        self.visible_entries(list)
+            .filter(|entry| entry.matches_query(&self.query))
+            .collect()
+    }
+
+    pub fn move_app(&mut self, list: &mut AppList, id: &str, before: Option<&str>) -> bool {
+        let Some(from) = list.entries.iter().position(|entry| entry.id == id) else {
+            return false;
+        };
+        let entry = list.entries.remove(from);
+        let to = before
+            .and_then(|before| {
+                list.entries
+                    .iter()
+                    .position(|entry| entry.id == before && entry.id != id)
+            })
+            .unwrap_or(list.entries.len());
+        list.entries.insert(to, entry);
+        true
+    }
+
+    pub fn hide_app(&mut self, list: &mut AppList, id: &str) -> bool {
+        let Some(entry) = list.entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        if entry.hidden {
+            return false;
+        }
+        entry.hidden = true;
+        self.context_app = None;
+        true
+    }
+
+    pub fn close_context(&mut self) -> bool {
+        self.context_app.take().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, name: &str, keywords: &[&str]) -> AppEntry {
+        AppEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            exec: vec![id.to_owned()],
+            keywords: keywords
+                .iter()
+                .map(|keyword| (*keyword).to_owned())
+                .collect(),
+            ..AppEntry::default()
+        }
+    }
+
+    #[test]
+    fn search_matches_name_keywords_and_pinyin_initials() {
+        let entry = entry("wechat", "微信", &["weixin", "wx"]);
+        assert!(entry.matches_query("微信"));
+        assert!(entry.matches_query("wx"));
+        assert!(entry.matches_query("weixin"));
+        assert!(!entry.matches_query("mail"));
+    }
+
+    #[test]
+    fn reorder_moves_app_before_target_and_keeps_other_entries() {
+        let mut list = AppList {
+            entries: vec![
+                entry("a", "A", &[]),
+                entry("b", "B", &[]),
+                entry("c", "C", &[]),
+            ],
+        };
+        let mut launchpad = Launchpad::default();
+        assert!(launchpad.move_app(&mut list, "c", Some("a")));
+        assert_eq!(
+            list.entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn hide_marks_entry_without_removing_it_from_the_order() {
+        let mut list = AppList {
+            entries: vec![entry("a", "A", &[]), entry("b", "B", &[])],
+        };
+        let mut launchpad = Launchpad::default();
+        assert!(launchpad.hide_app(&mut list, "a"));
+        assert_eq!(list.entries.len(), 2);
+        assert!(list.entries[0].hidden);
+        assert!(!launchpad.hide_app(&mut list, "a"));
+    }
+}

@@ -1,0 +1,656 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+
+use crate::state::Nekoland;
+
+const TEST_FONT: &[u8] = include_bytes!("../tests/fonts/DejaVuSans.ttf");
+
+/// A decoded image, ready to be imported into the renderer on the main thread.
+#[derive(Debug, Clone)]
+pub struct DecodedImage {
+    pub path: PathBuf,
+    pub requested: (u32, u32),
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub enum LoaderEvent {
+    Ready {
+        ui_fonts: nekoland_ui::FontSet,
+        font_selection: nekoland_ui::FontSelection,
+    },
+    Fonts {
+        ui_fonts: nekoland_ui::FontSet,
+        font_selection: nekoland_ui::FontSelection,
+    },
+    Image(DecodedImage),
+    BlurredWallpaper(DecodedImage),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoaderRequest {
+    ReloadFonts {
+        font: String,
+        font_cjk: String,
+    },
+    LoadImage {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        fit: ImageFit,
+    },
+    LoadBlurredWallpaper {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFit {
+    Contain,
+    Cover,
+}
+
+#[derive(Debug, Clone)]
+struct FontConfig {
+    font: String,
+    font_cjk: String,
+    test_font: bool,
+}
+
+pub fn start(state: &mut Nekoland, font: String, font_cjk: String) -> anyhow::Result<()> {
+    let (result_tx, result_channel) = smithay::reexports::calloop::channel::channel();
+    let (request_tx, request_rx) = mpsc::channel::<LoaderRequest>();
+    let initial_fonts = FontConfig {
+        font,
+        font_cjk,
+        test_font: std::env::var_os("NEKOLAND_TEST_FONT").is_some(),
+    };
+    std::thread::Builder::new()
+        .name("loader".to_owned())
+        .spawn(move || {
+            let mut fonts_config = initial_fonts;
+            let font_selection = select_fonts(&fonts_config);
+            let ui_fonts = load_ui_fonts(&fonts_config);
+            if result_tx
+                .send(LoaderEvent::Ready {
+                    ui_fonts,
+                    font_selection,
+                })
+                .is_err()
+            {
+                return;
+            }
+            for request in request_rx {
+                match request {
+                    LoaderRequest::ReloadFonts { font, font_cjk } => {
+                        fonts_config.font = font;
+                        fonts_config.font_cjk = font_cjk;
+                        let ui_fonts = load_ui_fonts(&fonts_config);
+                        let font_selection = select_fonts(&fonts_config);
+                        if result_tx
+                            .send(LoaderEvent::Fonts {
+                                ui_fonts,
+                                font_selection,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    LoaderRequest::LoadImage {
+                        path,
+                        width,
+                        height,
+                        fit,
+                    } => {
+                        if let Some(image) = decode_image(&path, width, height, fit)
+                            && result_tx.send(LoaderEvent::Image(image)).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    LoaderRequest::LoadBlurredWallpaper {
+                        path,
+                        width,
+                        height,
+                    } => {
+                        if let Some(image) = decode_blurred_wallpaper(&path, width, height)
+                            && result_tx
+                                .send(LoaderEvent::BlurredWallpaper(image))
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        })?;
+    state.services.loader = Some(request_tx);
+    state
+        .lh
+        .insert_source(result_channel, |event, _, state: &mut Nekoland| {
+            let smithay::reexports::calloop::channel::Event::Msg(event) = event else {
+                return;
+            };
+            state.handle_loader_event(event);
+        })
+        .map_err(|error| anyhow::anyhow!("failed to install loader channel: {error:?}"))?;
+    Ok(())
+}
+
+pub fn reload_fonts(state: &Nekoland, font: String, font_cjk: String) {
+    if let Some(sender) = &state.services.loader {
+        let _ = sender.send(LoaderRequest::ReloadFonts { font, font_cjk });
+    }
+}
+
+pub fn request_image(state: &Nekoland, path: &Path, width: u32, height: u32) {
+    if let Some(sender) = &state.services.loader {
+        let _ = sender.send(LoaderRequest::LoadImage {
+            path: path.to_owned(),
+            width: width.max(1),
+            height: height.max(1),
+            fit: ImageFit::Contain,
+        });
+    }
+}
+
+pub fn request_wallpaper(state: &Nekoland, path: &Path, width: u32, height: u32) {
+    if let Some(sender) = &state.services.loader {
+        let _ = sender.send(LoaderRequest::LoadImage {
+            path: path.to_owned(),
+            width: width.max(1),
+            height: height.max(1),
+            fit: ImageFit::Cover,
+        });
+    }
+}
+
+pub fn request_blurred_wallpaper(state: &Nekoland, path: &Path, width: u32, height: u32) {
+    if let Some(sender) = &state.services.loader {
+        let _ = sender.send(LoaderRequest::LoadBlurredWallpaper {
+            path: path.to_owned(),
+            width: width.max(1),
+            height: height.max(1),
+        });
+    }
+}
+
+impl Nekoland {
+    pub(crate) fn handle_loader_event(&mut self, event: LoaderEvent) {
+        match event {
+            LoaderEvent::Ready {
+                ui_fonts,
+                font_selection,
+            } => {
+                apply_ui_fonts(self, ui_fonts, font_selection);
+            }
+            LoaderEvent::Fonts {
+                ui_fonts,
+                font_selection,
+            } => {
+                apply_ui_fonts(self, ui_fonts, font_selection);
+            }
+            LoaderEvent::Image(image) => {
+                if self.ui.cache.accept_image(image) {
+                    self.queue_all_redraws();
+                } else {
+                    tracing::debug!("ignored unrequested decoded image");
+                }
+            }
+            LoaderEvent::BlurredWallpaper(image) => {
+                if self.ui.cache.accept_image(image) {
+                    self.queue_all_redraws();
+                }
+            }
+        }
+    }
+
+    fn queue_all_redraws(&mut self) {
+        let outputs: Vec<_> = self.outputs.iter().map(|(entity, _)| *entity).collect();
+        for output in outputs {
+            self.queue_redraw(output);
+        }
+    }
+}
+
+fn load_ui_fonts(config: &FontConfig) -> nekoland_ui::FontSet {
+    let mut db = fontdb::Database::new();
+    if config.test_font {
+        db.load_font_data(TEST_FONT.to_vec());
+        db.set_sans_serif_family("DejaVu Sans");
+        db.load_system_fonts();
+    } else {
+        db.load_system_fonts();
+        if db.is_empty() {
+            db.load_font_data(TEST_FONT.to_vec());
+            db.set_sans_serif_family("DejaVu Sans");
+        } else {
+            db.set_sans_serif_family(config.font.clone());
+        }
+    }
+    let requested = if config.test_font {
+        "DejaVu Sans"
+    } else {
+        config.font.as_str()
+    };
+    let regular = bytes_for(&db, requested, false);
+    let bold = bytes_for(&db, requested, true);
+    let cjk_regular = bytes_for(&db, &config.font_cjk, false).or_else(|| regular.clone());
+    let cjk_bold = bytes_for(&db, &config.font_cjk, true).or_else(|| bold.clone());
+    nekoland_ui::FontSet {
+        regular: regular.or_else(|| cjk_regular.clone()),
+        bold: bold.or_else(|| cjk_bold.clone()),
+        cjk_regular,
+        cjk_bold,
+    }
+}
+
+fn bytes_for(db: &fontdb::Database, family: &str, bold: bool) -> Option<nekoland_ui::FontFace> {
+    use fontdb::{Family, Query, Stretch, Style};
+    let families = [Family::Name(family), Family::SansSerif];
+    let query = Query {
+        families: &families,
+        weight: if bold {
+            fontdb::Weight::BOLD
+        } else {
+            fontdb::Weight::NORMAL
+        },
+        stretch: Stretch::Normal,
+        style: Style::Normal,
+    };
+    let id = db.query(&query)?;
+    let index = db.face(id)?.index;
+    let source = db.face(id)?.source.clone();
+    match source {
+        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+            let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(&path).ok()?) }.ok()?;
+            Some(nekoland_ui::FontFace {
+                bytes: std::sync::Arc::new(map),
+                index,
+            })
+        }
+        fontdb::Source::Binary(bytes) => Some(nekoland_ui::FontFace { bytes, index }),
+    }
+}
+
+fn select_fonts(config: &FontConfig) -> nekoland_ui::FontSelection {
+    let mut db = fontdb::Database::new();
+    if config.test_font {
+        db.load_font_data(TEST_FONT.to_vec());
+        db.set_sans_serif_family("DejaVu Sans");
+        db.load_system_fonts();
+    } else {
+        db.load_system_fonts();
+        if db.is_empty() {
+            db.load_font_data(TEST_FONT.to_vec());
+            db.set_sans_serif_family("DejaVu Sans");
+        }
+    }
+    let requested = if config.test_font {
+        "DejaVu Sans"
+    } else {
+        config.font.as_str()
+    };
+    nekoland_ui::FontSelection {
+        latin: path_for(&db, requested, false),
+        latin_bold: path_for(&db, requested, true),
+        cjk: path_for(&db, &config.font_cjk, false),
+        cjk_bold: path_for(&db, &config.font_cjk, true),
+    }
+}
+
+fn path_for(db: &fontdb::Database, family: &str, bold: bool) -> Option<std::path::PathBuf> {
+    use fontdb::{Family, Query, Stretch, Style};
+    let families = [Family::Name(family), Family::SansSerif];
+    let query = Query {
+        families: &families,
+        weight: if bold {
+            fontdb::Weight::BOLD
+        } else {
+            fontdb::Weight::NORMAL
+        },
+        stretch: Stretch::Normal,
+        style: Style::Normal,
+    };
+    let id = db.query(&query)?;
+    match db.face(id)?.source.clone() {
+        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => Some(path),
+        fontdb::Source::Binary(_) => None,
+    }
+}
+
+fn apply_ui_fonts(
+    state: &mut Nekoland,
+    ui_fonts: nekoland_ui::FontSet,
+    font_selection: nekoland_ui::FontSelection,
+) {
+    state.ui.set_fonts(ui_fonts);
+    state.ui.font_selection = font_selection;
+    state.queue_all_redraws();
+}
+
+fn decode_image(
+    path: &Path,
+    requested_width: u32,
+    requested_height: u32,
+    fit: ImageFit,
+) -> Option<DecodedImage> {
+    if let Some(name) = path.to_str().and_then(|path| path.strip_prefix("builtin:")) {
+        let data = crate::icons::svg(name)?;
+        let (width, height, rgba) = match fit {
+            ImageFit::Contain => {
+                decode_svg_data(data.as_bytes(), requested_width, requested_height)?
+            }
+            ImageFit::Cover => {
+                decode_svg_cover(data.as_bytes(), requested_width, requested_height)?
+            }
+        };
+        return Some(DecodedImage {
+            path: path.to_owned(),
+            requested: (requested_width.max(1), requested_height.max(1)),
+            width,
+            height,
+            rgba,
+        });
+    }
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let (width, height, rgba) = match extension.as_str() {
+        "png" => {
+            let (width, height, rgba) = decode_png(path)?;
+            match fit {
+                ImageFit::Contain => fit_rgba(
+                    width,
+                    height,
+                    &rgba,
+                    requested_width.max(1),
+                    requested_height.max(1),
+                ),
+                ImageFit::Cover => fit_rgba_cover(
+                    width,
+                    height,
+                    &rgba,
+                    requested_width.max(1),
+                    requested_height.max(1),
+                ),
+            }
+        }
+        "svg" => match fit {
+            ImageFit::Contain => decode_svg(path, requested_width, requested_height)?,
+            ImageFit::Cover => decode_svg_cover(
+                &std::fs::read(path).ok()?,
+                requested_width,
+                requested_height,
+            )?,
+        },
+        _ => return None,
+    };
+    Some(DecodedImage {
+        path: path.to_owned(),
+        requested: (requested_width.max(1), requested_height.max(1)),
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn decode_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    buffer.truncate(info.line_size * info.height as usize);
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buffer,
+        png::ColorType::Rgb => buffer
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect(),
+        png::ColorType::Grayscale => buffer.iter().flat_map(|value| [*value; 4]).collect(),
+        png::ColorType::GrayscaleAlpha => buffer
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
+            .collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some((info.width, info.height, rgba))
+}
+
+fn decode_svg(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let data = std::fs::read(path).ok()?;
+    decode_svg_data(&data, width, height)
+}
+
+fn decode_svg_data(data: &[u8], width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let source = tree.size();
+    if source.width() <= 0.0 || source.height() <= 0.0 {
+        return None;
+    }
+    let scale = (width as f32 / source.width()).min(height as f32 / source.height());
+    let target_width = (source.width() * scale).ceil().max(1.0) as u32;
+    let target_height = (source.height() * scale).ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(target_width, target_height)?;
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some((target_width, target_height, pixmap.data().to_vec()))
+}
+
+fn decode_svg_cover(data: &[u8], width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let source = tree.size();
+    if source.width() <= 0.0 || source.height() <= 0.0 {
+        return None;
+    }
+    let width = width.max(1);
+    let height = height.max(1);
+    let scale = (width as f32 / source.width()).max(height as f32 / source.height());
+    let offset_x = (width as f32 - source.width() * scale) * 0.5;
+    let offset_y = (height as f32 - source.height() * scale) * 0.5;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    let transform =
+        resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(offset_x, offset_y);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some((width, height, pixmap.data().to_vec()))
+}
+
+fn decode_blurred_wallpaper(path: &Path, width: u32, height: u32) -> Option<DecodedImage> {
+    let base = decode_image(path, width, height, ImageFit::Cover)?;
+    let (blur_width, blur_height) = ((width / 8).max(1), (height / 8).max(1));
+    let (small_width, small_height, small) =
+        fit_rgba(base.width, base.height, &base.rgba, blur_width, blur_height);
+    let blurred = box_blur_rgba(small_width, small_height, &small, 2);
+    let blurred = brighten_rgba(&blurred);
+    let (width, height, rgba) = fit_rgba(small_width, small_height, &blurred, width, height);
+    Some(DecodedImage {
+        path: base.path,
+        requested: (width.max(1), height.max(1)),
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn brighten_rgba(rgba: &[u8]) -> Vec<u8> {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| {
+            let luma =
+                (0.2126 * pixel[0] as f32 + 0.7152 * pixel[1] as f32 + 0.0722 * pixel[2] as f32)
+                    .max(1.0);
+            let gain = (150.0 / luma).clamp(1.0, 2.8);
+            [
+                (pixel[0] as f32 * gain).min(255.0) as u8,
+                (pixel[1] as f32 * gain).min(255.0) as u8,
+                (pixel[2] as f32 * gain).min(255.0) as u8,
+                255,
+            ]
+        })
+        .collect()
+}
+
+fn box_blur_rgba(width: u32, height: u32, rgba: &[u8], radius: u32) -> Vec<u8> {
+    if width == 0 || height == 0 || radius == 0 {
+        return rgba.to_vec();
+    }
+    let mut out = rgba.to_vec();
+    let radius = radius as i32;
+    let (width, height) = (width as i32, height as i32);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0u32; 4];
+            let mut count = 0u32;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let sx = (x + dx).clamp(0, width - 1);
+                    let sy = (y + dy).clamp(0, height - 1);
+                    let offset = ((sy * width + sx) * 4) as usize;
+                    for channel in 0..4 {
+                        sum[channel] += rgba[offset + channel] as u32;
+                    }
+                    count += 1;
+                }
+            }
+            let offset = ((y * width + x) * 4) as usize;
+            for channel in 0..4 {
+                out[offset + channel] = (sum[channel] / count) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn fit_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    max_width: u32,
+    max_height: u32,
+) -> (u32, u32, Vec<u8>) {
+    if width == 0 || height == 0 {
+        return (1, 1, vec![0; 4]);
+    }
+    let scale = (max_width as f64 / width as f64).min(max_height as f64 / height as f64);
+    let target_width = ((width as f64 * scale).round() as u32).max(1);
+    let target_height = ((height as f64 * scale).round() as u32).max(1);
+    if target_width == width && target_height == height {
+        return (width, height, rgba.to_vec());
+    }
+    let mut out = vec![0; target_width as usize * target_height as usize * 4];
+    for y in 0..target_height {
+        let sy = (y as f64 + 0.5) * height as f64 / target_height as f64 - 0.5;
+        let y0 = sy.floor().clamp(0.0, height as f64 - 1.0) as u32;
+        let y1 = (y0 + 1).min(height - 1);
+        let fy = (sy - y0 as f64).clamp(0.0, 1.0);
+        for x in 0..target_width {
+            let sx = (x as f64 + 0.5) * width as f64 / target_width as f64 - 0.5;
+            let x0 = sx.floor().clamp(0.0, width as f64 - 1.0) as u32;
+            let x1 = (x0 + 1).min(width - 1);
+            let fx = (sx - x0 as f64).clamp(0.0, 1.0);
+            let p00 = ((y0 * width + x0) * 4) as usize;
+            let p10 = ((y0 * width + x1) * 4) as usize;
+            let p01 = ((y1 * width + x0) * 4) as usize;
+            let p11 = ((y1 * width + x1) * 4) as usize;
+            let output = ((y * target_width + x) * 4) as usize;
+            for channel in 0..4 {
+                let top = rgba[p00 + channel] as f64 * (1.0 - fx) + rgba[p10 + channel] as f64 * fx;
+                let bottom =
+                    rgba[p01 + channel] as f64 * (1.0 - fx) + rgba[p11 + channel] as f64 * fx;
+                out[output + channel] =
+                    (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    (target_width, target_height, out)
+}
+
+fn fit_rgba_cover(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    target_width: u32,
+    target_height: u32,
+) -> (u32, u32, Vec<u8>) {
+    let target_width = target_width.max(1);
+    let target_height = target_height.max(1);
+    if width == 0 || height == 0 {
+        return (
+            target_width,
+            target_height,
+            vec![0; (target_width * target_height * 4) as usize],
+        );
+    }
+    let scale = (target_width as f64 / width as f64).max(target_height as f64 / height as f64);
+    let scaled_width = width as f64 * scale;
+    let scaled_height = height as f64 * scale;
+    let offset_x = (scaled_width - target_width as f64) * 0.5;
+    let offset_y = (scaled_height - target_height as f64) * 0.5;
+    let mut out = vec![0; (target_width * target_height * 4) as usize];
+    for y in 0..target_height {
+        let sy = (y as f64 + 0.5 + offset_y) / scale - 0.5;
+        let sy = sy.clamp(0.0, height as f64 - 1.0);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(height - 1);
+        let fy = (sy - y0 as f64).clamp(0.0, 1.0);
+        for x in 0..target_width {
+            let sx = (x as f64 + 0.5 + offset_x) / scale - 0.5;
+            let sx = sx.clamp(0.0, width as f64 - 1.0);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(width - 1);
+            let fx = (sx - x0 as f64).clamp(0.0, 1.0);
+            let p00 = ((y0 * width + x0) * 4) as usize;
+            let p10 = ((y0 * width + x1) * 4) as usize;
+            let p01 = ((y1 * width + x0) * 4) as usize;
+            let p11 = ((y1 * width + x1) * 4) as usize;
+            let output = ((y * target_width + x) * 4) as usize;
+            for channel in 0..4 {
+                let top = rgba[p00 + channel] as f64 * (1.0 - fx) + rgba[p10 + channel] as f64 * fx;
+                let bottom =
+                    rgba[p01 + channel] as f64 * (1.0 - fx) + rgba[p11 + channel] as f64 * fx;
+                out[output + channel] =
+                    (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    (target_width, target_height, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_fit_preserves_aspect_ratio() {
+        let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255];
+        let (width, height, rgba) = fit_rgba(3, 1, &rgba, 2, 2);
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(rgba.len(), 8);
+    }
+
+    #[test]
+    fn test_fonts_include_a_cjk_face() {
+        let fonts = load_ui_fonts(&FontConfig {
+            font: "Inter".to_owned(),
+            font_cjk: "Noto Sans CJK SC".to_owned(),
+            test_font: true,
+        });
+        let face = fonts.cjk_regular.expect("missing CJK font face");
+        assert!(!face.bytes.as_ref().as_ref().is_empty());
+    }
+}

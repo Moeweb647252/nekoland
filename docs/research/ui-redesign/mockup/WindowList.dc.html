@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>窗口列表</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; background: #171C2C; font-family: Inter, 'Noto Sans SC', sans-serif; color: #FFFFFF">
+  <div aria-hidden="true" style="position: absolute; left: -80px; top: -80px; right: -80px; bottom: -80px; background: radial-gradient(60% 70% at 18% 30%, rgba(92, 110, 214, 0.42), rgba(92, 110, 214, 0) 70%), radial-gradient(50% 60% at 84% 78%, rgba(168, 92, 190, 0.34), rgba(168, 92, 190, 0) 70%), radial-gradient(38% 42% at 64% 16%, rgba(70, 150, 200, 0.22), rgba(70, 150, 200, 0) 70%), linear-gradient(135deg, #151B2B 0%, #2A2340 100%); filter: blur(40px)"></div>
+  <div aria-hidden="true" style="position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.45)"></div>
+
+  <div style="position: absolute; left: 278px; top: 76px; width: 336px; height: 300px; border-radius: 12px; overflow: hidden; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.40)">
+    <div style="width: 560px; height: 500px; transform: scale(0.6); transform-origin: 0 0">
+      <dc-import name="Win" title="窗口管理 — Mozilla Firefox" kind="browser" focused="{{ false }}" size="comfortable" w="{{ 560 }}" h="{{ 500 }}" grip="{{ false }}" radius="{{ 0 }}" color="#E8663C" hint-size="560px,500px"></dc-import>
+    </div>
+  </div>
+  <button type="button" aria-label="关闭 窗口管理 — Mozilla Firefox" style="position: absolute; left: 596px; top: 62px; width: 32px; height: 32px; margin: 0; padding: 0; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px; background: rgba(28, 31, 38, 0.96); color: #F2F4F8; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+  <div style="position: absolute; left: 278px; top: 386px; width: 336px; text-align: center; font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">窗口管理 — Mozilla Firefox</div>
+
+  <div style="position: absolute; left: 670px; top: 94px; width: 384px; height: 264px; border-radius: 12px; overflow: hidden; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.40)">
+    <div style="width: 640px; height: 440px; transform: scale(0.6); transform-origin: 0 0">
+      <dc-import name="Win" title="主目录" kind="files" focused="{{ false }}" size="comfortable" w="{{ 640 }}" h="{{ 440 }}" grip="{{ false }}" radius="{{ 0 }}" color="#3D7FD6" hint-size="640px,440px"></dc-import>
+    </div>
+  </div>
+  <button type="button" aria-label="关闭 主目录" style="position: absolute; left: 1036px; top: 80px; width: 32px; height: 32px; margin: 0; padding: 0; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px; background: rgba(28, 31, 38, 0.96); color: #F2F4F8; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+  <div style="position: absolute; left: 670px; top: 368px; width: 384px; text-align: center; font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">主目录 — 文件</div>
+
+  <div style="position: absolute; left: 404px; top: 436px; width: 520px; height: 298px; box-sizing: border-box; border-radius: 14px; outline: 2px solid rgba(255, 255, 255, 0.22); outline-offset: 2px; overflow: hidden; display: flex; gap: 2px; background: #0E1015; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.40)">
+    <div style="flex: none; width: 259px; height: 298px; overflow: hidden">
+      <div style="width: 664px; height: 764px; transform: scale(0.39); transform-origin: 0 0">
+        <dc-import name="Win" title="notes.md" kind="editor" focused="{{ true }}" size="comfortable" w="{{ 664 }}" h="{{ 764 }}" grip="{{ false }}" radius="{{ 0 }}" color="#D99528" hint-size="664px,764px"></dc-import>
+      </div>
+    </div>
+    <div style="flex: none; width: 259px; height: 298px; overflow: hidden">
+      <div style="width: 664px; height: 764px; transform: scale(0.39); transform-origin: 0 0">
+        <dc-import name="Win" title="misaka@yunluo: ~/ui-spike" kind="terminal" focused="{{ false }}" size="comfortable" w="{{ 664 }}" h="{{ 764 }}" grip="{{ false }}" radius="{{ 0 }}" color="#30343C" hint-size="664px,764px"></dc-import>
+      </div>
+    </div>
+  </div>
+  <button type="button" aria-label="关闭 notes.md" style="position: absolute; left: 649px; top: 422px; width: 32px; height: 32px; margin: 0; padding: 0; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px; background: rgba(28, 31, 38, 0.96); color: #F2F4F8; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+  <button type="button" aria-label="关闭 misaka@yunluo: ~/ui-spike" style="position: absolute; left: 908px; top: 422px; width: 32px; height: 32px; margin: 0; padding: 0; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px; background: rgba(28, 31, 38, 0.96); color: #F2F4F8; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+  <div style="position: absolute; left: 404px; top: 746px; width: 520px; display: flex; gap: 2px; font-size: 14px; line-height: 20px; font-weight: 600">
+    <div style="flex: 1; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">notes.md</div>
+    <div style="flex: 1; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">misaka@yunluo: ~/ui-spike</div>
+  </div>
+
+  <div style="position: absolute; left: 0; top: 0; width: 100%">
+    <dc-import name="TopBar" size="comfortable" app="文本编辑器" touch="{{ true }}" hint-size="100%,36px"></dc-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

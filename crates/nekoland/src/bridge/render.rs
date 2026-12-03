@@ -1,0 +1,1275 @@
+use super::*;
+
+pub(crate) fn render_output(
+    state: &mut Nekoland,
+    entity: Entity,
+    only_if_needed: Option<bool>,
+) -> anyhow::Result<()> {
+    render_output_inner(state, entity, only_if_needed).map(|_| ())
+}
+
+fn output_capture_needed(state: &Nekoland, output: &str) -> bool {
+    if state
+        .backend
+        .tty()
+        .is_some_and(|tty| tty.capture_requests.contains(output))
+    {
+        return true;
+    }
+    state.session.capture_sessions.iter().any(|session| {
+        crate::protocols::capture_source_output_name(&session.source()).as_deref() == Some(output)
+    })
+}
+
+struct FrameVisuals {
+    windows: Vec<(Entity, Window, ShellRect, ShellPoint, Visual)>,
+    layers: Vec<(LayerShellLayer, LayerSurface, Point<i32, Physical>)>,
+    lock_surface: Option<smithay::wayland::session_lock::LockSurface>,
+    display_size: ShellSize,
+    scale: f64,
+    locked: bool,
+    has_modal: bool,
+    snapshot: Option<(GlesTexture, ElementId, Duration)>,
+}
+
+struct PreparedFrame {
+    output_name: String,
+    capture_needed: bool,
+    visuals: FrameVisuals,
+    elements: Vec<NekoElement>,
+    time: Duration,
+    start: std::time::Instant,
+    waiting_for_frame: bool,
+    snapshot_animating: bool,
+}
+
+struct FrameSubmit {
+    had_damage: bool,
+    states: smithay::backend::renderer::element::RenderElementStates,
+    refresh: Duration,
+    frames_rendered: u64,
+}
+
+struct FrameDelivery<'a> {
+    entity: Entity,
+    output_name: &'a str,
+    windows: &'a [(Entity, Window, ShellRect, ShellPoint, Visual)],
+    states: &'a smithay::backend::renderer::element::RenderElementStates,
+    had_damage: bool,
+    time: Duration,
+    refresh: Duration,
+    frames_rendered: u64,
+}
+
+#[derive(Clone, Copy)]
+enum LayerGroup {
+    Background,
+    Top,
+    Overlay,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_frame_elements(
+    state: &mut Nekoland,
+    visuals: &FrameVisuals,
+    chrome: Vec<NekoElement>,
+    top_bar: Vec<NekoElement>,
+    control_center: Vec<NekoElement>,
+    notification_center: Vec<NekoElement>,
+    banner: Vec<NekoElement>,
+    power_dialog: Vec<NekoElement>,
+    launchpad: Vec<NekoElement>,
+    window_list: Vec<NekoElement>,
+    switcher: Vec<NekoElement>,
+    menu: Vec<NekoElement>,
+    osd: Vec<NekoElement>,
+    osk: Vec<NekoElement>,
+    elements: &mut Vec<NekoElement>,
+) {
+    if !visuals.locked {
+        elements.extend(wallpaper_elements(
+            state,
+            visuals.display_size,
+            visuals.scale,
+        ));
+        push_layer_group(
+            elements,
+            state,
+            &visuals.layers,
+            visuals.scale,
+            LayerGroup::Background,
+        );
+        push_snap_preview(elements, state, visuals);
+        push_scene_windows(elements, state, visuals, chrome, top_bar);
+        if !launchpad.is_empty() || !window_list.is_empty() {
+            elements.extend(blurred_wallpaper_element(
+                state,
+                visuals.display_size,
+                visuals.scale,
+            ));
+        }
+        elements.extend(launchpad);
+        elements.extend(window_list);
+        push_layer_group(
+            elements,
+            state,
+            &visuals.layers,
+            visuals.scale,
+            LayerGroup::Top,
+        );
+    }
+    elements.extend(control_center);
+    elements.extend(notification_center);
+    elements.extend(banner);
+    elements.extend(power_dialog);
+    elements.extend(menu);
+    elements.extend(osd);
+    elements.extend(switcher);
+    if visuals.locked {
+        push_lock_surface(elements, state, visuals);
+    }
+    elements.extend(osk);
+    if !visuals.locked {
+        push_layer_group(
+            elements,
+            state,
+            &visuals.layers,
+            visuals.scale,
+            LayerGroup::Overlay,
+        );
+    }
+    if let Some((texture, id, elapsed)) = &visuals.snapshot
+        && !visuals.locked
+    {
+        push_rotation_snapshot(elements, state, visuals.display_size, texture, id, *elapsed);
+    }
+    elements.reverse();
+}
+
+fn wallpaper_elements(
+    state: &mut Nekoland,
+    display_size: ShellSize,
+    scale: f64,
+) -> Vec<NekoElement> {
+    let config = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.clone())
+        .unwrap_or_default();
+    let path = if config.ui.wallpaper.as_os_str().is_empty() {
+        std::path::PathBuf::from("builtin:wallpaper")
+    } else {
+        config.ui.wallpaper.clone()
+    };
+    let width = (display_size.width * scale).ceil().max(1.0) as u32;
+    let height = (display_size.height * scale).ceil().max(1.0) as u32;
+    if state.ui.cache.request_image(&path, width, height) {
+        crate::loader::request_wallpaper(state, &path, width, height);
+        return Vec::new();
+    }
+    let Some((texture, element_id)) = cached_image_texture(state, &path, width, height) else {
+        return Vec::new();
+    };
+    let logical_size = Size::<i32, Logical>::from((
+        display_size.width.round().max(1.0) as i32,
+        display_size.height.round().max(1.0) as i32,
+    ));
+    vec![NekoElement::Texture(
+        TextureRenderElement::from_static_texture(
+            element_id,
+            state.backend.renderer_ref().context_id(),
+            Point::<f64, Physical>::from((0.0, 0.0)),
+            texture,
+            1,
+            Transform::Normal,
+            None,
+            None,
+            Some(logical_size),
+            None,
+            smithay::backend::renderer::element::Kind::Unspecified,
+        ),
+    )]
+}
+
+fn blurred_wallpaper_element(
+    state: &mut Nekoland,
+    display_size: ShellSize,
+    scale: f64,
+) -> Vec<NekoElement> {
+    let config = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.clone())
+        .unwrap_or_default();
+    let base = if config.ui.wallpaper.as_os_str().is_empty() {
+        std::path::PathBuf::from("builtin:wallpaper")
+    } else {
+        config.ui.wallpaper.clone()
+    };
+    let path = std::path::PathBuf::from(format!("{}#blur", base.display()));
+    let width = (display_size.width * scale).ceil().max(1.0) as u32;
+    let height = (display_size.height * scale).ceil().max(1.0) as u32;
+    if state.ui.cache.request_image(&path, width, height) {
+        crate::loader::request_blurred_wallpaper(state, &base, width, height);
+        return Vec::new();
+    }
+    let Some((texture, element_id)) = cached_image_texture(state, &path, width, height) else {
+        return Vec::new();
+    };
+    let logical_size = Size::<i32, Logical>::from((
+        display_size.width.round().max(1.0) as i32,
+        display_size.height.round().max(1.0) as i32,
+    ));
+    vec![NekoElement::Texture(
+        TextureRenderElement::from_static_texture(
+            element_id,
+            state.backend.renderer_ref().context_id(),
+            Point::<f64, Physical>::from((0.0, 0.0)),
+            texture,
+            1,
+            Transform::Normal,
+            None,
+            None,
+            Some(logical_size),
+            None,
+            smithay::backend::renderer::element::Kind::Unspecified,
+        ),
+    )]
+}
+
+fn cached_image_texture(
+    state: &mut Nekoland,
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+) -> Option<(GlesTexture, ElementId)> {
+    let use_count = state.ui.cache.next_use();
+    let key = (path.to_owned(), width, height);
+    let mut image = state.ui.cache.images.remove(&key)?;
+    image.last_used = use_count;
+    if image.texture.is_none()
+        && let Some(rgba) = image.rgba.take()
+    {
+        let (image_width, image_height) = (image.width, image.height);
+        image.texture = state
+            .backend
+            .renderer()
+            .import_memory(
+                &rgba,
+                Fourcc::Abgr8888,
+                Size::<i32, smithay::utils::Buffer>::from((
+                    image_width as i32,
+                    image_height as i32,
+                )),
+                false,
+            )
+            .ok();
+    }
+    let texture = image.texture.clone();
+    let element_id = image.element_id.clone();
+    state.ui.cache.images.insert(key, image);
+    texture.map(|texture| (texture, element_id))
+}
+
+fn grip_elements(
+    state: &mut Nekoland,
+    windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+    scale: f64,
+    touchscreen: bool,
+) -> Vec<NekoElement> {
+    if !touchscreen {
+        return Vec::new();
+    }
+    let size = 20.0;
+    let physical = (size * scale).ceil().max(1.0) as u32;
+    let path = std::path::Path::new("builtin:grip");
+    if state.ui.cache.request_image(path, physical, physical) {
+        crate::loader::request_image(state, path, physical, physical);
+    }
+    let Some((texture, element_id)) = cached_image_texture(state, path, physical, physical) else {
+        return Vec::new();
+    };
+    let mut elements = Vec::new();
+    for (window, _, rect, offset, visual) in windows {
+        if state
+            .shell
+            .world()
+            .get::<TargetStates>(*window)
+            .is_some_and(|states| states.fullscreen)
+            || state.shell.world().get::<ParentWindow>(*window).is_some()
+        {
+            continue;
+        }
+        let x = rect.x + offset.x + visual.offset.x + rect.width - size - 6.0;
+        let y = rect.y + offset.y + visual.offset.y + rect.height - size - 6.0;
+        elements.push(NekoElement::Texture(
+            TextureRenderElement::from_static_texture(
+                element_id.clone(),
+                state.backend.renderer_ref().context_id(),
+                Point::<f64, Physical>::from(((x * scale).round(), (y * scale).round())),
+                texture.clone(),
+                1,
+                Transform::Normal,
+                Some(0.78),
+                None,
+                Some(Size::<i32, Logical>::from((size as i32, size as i32))),
+                None,
+                smithay::backend::renderer::element::Kind::Unspecified,
+            ),
+        ));
+    }
+    elements
+}
+
+fn push_layer_group(
+    elements: &mut Vec<NekoElement>,
+    state: &mut Nekoland,
+    layers: &[(LayerShellLayer, LayerSurface, Point<i32, Physical>)],
+    scale: f64,
+    group: LayerGroup,
+) {
+    let renderer = state.backend.renderer();
+    for (layer, surface, location) in layers {
+        let wanted = match group {
+            LayerGroup::Background => {
+                matches!(layer, LayerShellLayer::Background | LayerShellLayer::Bottom)
+            }
+            LayerGroup::Top => matches!(layer, LayerShellLayer::Top),
+            LayerGroup::Overlay => matches!(layer, LayerShellLayer::Overlay),
+        };
+        if !wanted {
+            continue;
+        }
+        let mut rendered =
+            surface.render_elements::<NekoElement>(renderer, *location, scale.into(), 1.0);
+        rendered.reverse();
+        elements.extend(rendered);
+    }
+}
+
+fn push_scene_windows(
+    elements: &mut Vec<NekoElement>,
+    state: &mut Nekoland,
+    visuals: &FrameVisuals,
+    chrome: Vec<NekoElement>,
+    top_bar: Vec<NekoElement>,
+) {
+    let touchscreen = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::components::InputDevices>()
+        .is_some_and(|devices| {
+            visuals.windows.iter().any(|(window, _, _, _, _)| {
+                state
+                    .shell
+                    .world()
+                    .get::<OnOutput>(*window)
+                    .is_some_and(|on| devices.touchscreens.values().any(|mapped| *mapped == on.0))
+            })
+        });
+    let grips = grip_elements(state, &visuals.windows, visuals.scale, touchscreen);
+    let Nekoland {
+        backend,
+        shell,
+        runtime,
+        ..
+    } = state;
+    let ui = &runtime.ui;
+    let modal_dim_buffer = &ui.modal_dim_buffer;
+    let renderer = backend.renderer();
+    let scale = visuals.scale;
+    let mut modal_dim_drawn = false;
+    for (window_entity, window, rect, offset, visual) in &visuals.windows {
+        if visuals.has_modal
+            && !modal_dim_drawn
+            && shell.world().get::<Modal>(*window_entity).is_some()
+        {
+            elements.push(
+                SolidColorRenderElement::from_buffer(
+                    modal_dim_buffer,
+                    Point::from((0, 0)),
+                    scale,
+                    1.0,
+                    smithay::backend::renderer::element::Kind::Unspecified,
+                )
+                .into(),
+            );
+            modal_dim_drawn = true;
+        }
+        let content_offset = window_content_offset(shell.world(), *window_entity, *rect);
+        let location = Point::<i32, Physical>::from((
+            ((rect.x + offset.x + visual.offset.x + content_offset.x) * scale) as i32,
+            ((rect.y + offset.y + visual.offset.y + content_offset.y) * scale) as i32,
+        ));
+        let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+            renderer,
+            location,
+            scale.into(),
+            visual.alpha.clamp(0.0, 1.0) as f32,
+        );
+        rendered.reverse();
+        if (visual.scale - 1.0).abs() > f64::EPSILON {
+            let origin = Point::<i32, Physical>::from((
+                (location.x as f64 + rect.width * scale * 0.5) as i32,
+                (location.y as f64 + rect.height * scale * 0.5) as i32,
+            ));
+            elements.extend(rendered.into_iter().map(|element| {
+                NekoElement::from(RescaleRenderElement::from_element(
+                    element,
+                    origin,
+                    visual.scale,
+                ))
+            }));
+        } else {
+            elements.extend(rendered.into_iter().map(NekoElement::from));
+        }
+    }
+    elements.extend(grips);
+    elements.extend(chrome);
+    elements.extend(top_bar);
+}
+
+fn push_snap_preview(
+    elements: &mut Vec<NekoElement>,
+    state: &mut Nekoland,
+    visuals: &FrameVisuals,
+) {
+    let Some(program) = state
+        .ui
+        .effects
+        .as_ref()
+        .map(|effects| effects.preview().clone())
+    else {
+        return;
+    };
+    let previews: Vec<(Entity, nekoland_shell::components::SnapPreview)> = state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::components::SnapPreview)>()
+        .map(|mut query| {
+            query
+                .iter(state.shell.world())
+                .filter(|(entity, _)| {
+                    state
+                        .shell
+                        .world()
+                        .get::<nekoland_shell::components::OnOutput>(*entity)
+                        .is_some_and(|on| {
+                            visuals.windows.iter().any(|(window, _, _, _, _)| {
+                                state
+                                    .shell
+                                    .world()
+                                    .get::<nekoland_shell::components::OnOutput>(*window)
+                                    .is_some_and(|window_on| window_on.0 == on.0)
+                            })
+                        })
+                })
+                .map(|(entity, preview)| (entity, *preview))
+                .collect()
+        })
+        .unwrap_or_default();
+    let accent = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .and_then(|config| nekoland_ui::parse_hex_color(&config.0.ui.accent))
+        .unwrap_or(egui::Color32::from_rgb(0x2f, 0x6f, 0xe0));
+    let accent = smithay::backend::renderer::Color32F::new(
+        accent.r() as f32 / 255.0,
+        accent.g() as f32 / 255.0,
+        accent.b() as f32 / 255.0,
+        1.0,
+    );
+    let workflows: Vec<(Entity, ShellRect)> = state
+        .shell
+        .world()
+        .try_query::<(Entity, &WorkArea, &OutputMode)>()
+        .map(|mut query| {
+            query
+                .iter(state.shell.world())
+                .map(|(output, area, _)| (output, area.0))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (_window, preview) in previews {
+        let output = state
+            .shell
+            .world()
+            .get::<nekoland_shell::components::OnOutput>(preview.window)
+            .map(|on| on.0)
+            .unwrap_or(Entity::PLACEHOLDER);
+        let Some((_, area)) = workflows.iter().find(|(entity, _)| *entity == output) else {
+            continue;
+        };
+        let rect = if preview.maximized {
+            *area
+        } else {
+            let vertical = area.height > area.width;
+            let (first, second) = nekoland_shell::stage::split_rects(
+                *area,
+                nekoland_shell::stage::Ratio::ONE_HALF,
+                vertical,
+            );
+            if preview.left { first } else { second }
+        };
+        let inset = ShellRect::new(
+            rect.x + 8.0,
+            rect.y + 8.0,
+            (rect.width - 16.0).max(1.0),
+            (rect.height - 16.0).max(1.0),
+        );
+        let location = smithay::utils::Point::<i32, smithay::utils::Physical>::from((
+            (inset.x * visuals.scale).round() as i32,
+            (inset.y * visuals.scale).round() as i32,
+        ));
+        let area = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::new(
+            smithay::utils::Point::from((0, 0)),
+            smithay::utils::Size::from((inset.width as i32, inset.height as i32)),
+        );
+        let uniforms = crate::ui_effects::UiEffects::preview_uniforms(
+            accent,
+            12.0,
+            2.0,
+            (location.x as f32, location.y as f32),
+        );
+        let element = smithay::backend::renderer::gles::element::PixelShaderElement::new(
+            program.clone(),
+            area,
+            None,
+            1.0,
+            uniforms,
+            smithay::backend::renderer::element::Kind::Unspecified,
+        );
+        let element =
+            smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
+                element,
+                location,
+                smithay::backend::renderer::element::utils::Relocate::Absolute,
+            );
+        elements.push(NekoElement::Shader(element));
+    }
+}
+
+fn push_lock_surface(
+    elements: &mut Vec<NekoElement>,
+    state: &mut Nekoland,
+    visuals: &FrameVisuals,
+) {
+    let renderer = state.backend.renderer();
+    if let Some(lock_surface) = &visuals.lock_surface {
+        let surface = lock_surface.wl_surface();
+        let rendered = smithay::wayland::compositor::with_states(surface, |states| {
+            WaylandSurfaceRenderElement::<GlesRenderer>::from_surface(
+                renderer,
+                surface,
+                states,
+                Point::<f64, Physical>::from((0.0, 0.0)),
+                1.0,
+                smithay::backend::renderer::element::Kind::Unspecified,
+            )
+        });
+        if let Ok(Some(element)) = rendered {
+            elements.push(element.into());
+        }
+        return;
+    }
+    elements.push(
+        SolidColorRenderElement::from_buffer(
+            &state.ui.lock_buffer,
+            Point::from((0, 0)),
+            visuals.scale,
+            1.0,
+            smithay::backend::renderer::element::Kind::Unspecified,
+        )
+        .into(),
+    );
+}
+
+fn push_rotation_snapshot(
+    elements: &mut Vec<NekoElement>,
+    state: &mut Nekoland,
+    display_size: ShellSize,
+    texture: &GlesTexture,
+    id: &ElementId,
+    elapsed: Duration,
+) {
+    let progress = (elapsed.as_secs_f64() / ROTATION_SNAPSHOT_FADE.as_secs_f64()).clamp(0.0, 1.0);
+    let alpha = ((1.0 - progress) * (1.0 - progress)) as f32;
+    let size = Size::<i32, Logical>::from((
+        display_size.width.round().max(1.0) as i32,
+        display_size.height.round().max(1.0) as i32,
+    ));
+    let renderer = state.backend.renderer();
+    elements.push(
+        TextureRenderElement::from_static_texture(
+            id.clone(),
+            renderer.context_id(),
+            Point::<f64, Physical>::from((0.0, 0.0)),
+            texture.clone(),
+            1,
+            Transform::Normal,
+            Some(alpha),
+            None,
+            Some(size),
+            None,
+            smithay::backend::renderer::element::Kind::Unspecified,
+        )
+        .into(),
+    );
+}
+
+fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<PreparedFrame>> {
+    let output_name = state
+        .shell
+        .world()
+        .get::<OutputInfo>(entity)
+        .map(|info| info.name.clone())
+        .ok_or_else(|| anyhow::anyhow!("unknown output entity"))?;
+    if state.backend.tty().is_some_and(|tty| tty.paused) {
+        return Ok(None);
+    }
+    let capture_needed = output_capture_needed(state, &output_name);
+    let windows = visible_windows(state, entity);
+    let layers = visible_layers(state, entity);
+    let display_size = output_display_size(state, entity);
+    let ui_scale = output_scale(state, entity);
+    let locked = session_locked(state);
+    let top_bar = build_top_bar(state, entity, display_size, ui_scale, locked);
+    let control_center = build_control_center(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let notification_center =
+        build_notification_center(state, entity, display_size, ui_scale, locked)
+            .map(|frame| frame.elements)
+            .unwrap_or_default();
+    let banner = build_banner(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let power_dialog = build_power_dialog(state, entity, display_size, ui_scale)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let launchpad = build_launchpad(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let window_list = build_window_list(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let switcher = build_switcher(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let osk = build_osk(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let active_menu = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::TopBarMenu>()
+        .and_then(|menu| menu.open);
+    state.ui.retain_menu_widgets(entity, active_menu);
+    let menu = super::menu::build_menu(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let osd = build_osd(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
+    let lock_surface = state.lock.surfaces.get(&entity).cloned();
+    resize_lock_buffer(state, display_size, locked, lock_surface.is_some());
+    let mut chrome = Vec::new();
+    for frame in build_title_bars(state, entity, display_size, ui_scale) {
+        chrome.extend(frame.elements);
+    }
+    let has_modal = resize_frame_buffers(state, &windows, display_size);
+    let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
+    let time = frame_clock_now(state, entity);
+    let start = std::time::Instant::now();
+    let waiting_for_frame = output_waiting_for_frame(&windows, locked);
+    let visuals = FrameVisuals {
+        windows,
+        layers,
+        lock_surface,
+        display_size,
+        scale: ui_scale,
+        locked,
+        has_modal,
+        snapshot,
+    };
+    let mut elements = state
+        .outputs
+        .element_buffers
+        .remove(&entity)
+        .unwrap_or_default();
+    elements.clear();
+    build_frame_elements(
+        state,
+        &visuals,
+        chrome,
+        top_bar.elements,
+        control_center,
+        notification_center,
+        banner,
+        power_dialog,
+        launchpad,
+        window_list,
+        switcher,
+        menu,
+        osd,
+        osk,
+        &mut elements,
+    );
+    Ok(Some(PreparedFrame {
+        output_name,
+        capture_needed,
+        visuals,
+        elements,
+        time,
+        start,
+        waiting_for_frame,
+        snapshot_animating,
+    }))
+}
+
+fn output_display_size(state: &Nekoland, entity: Entity) -> ShellSize {
+    state
+        .shell
+        .world()
+        .get::<OutputMode>(entity)
+        .map(|mode| mode.logical_size())
+        .unwrap_or_else(|| ShellSize::new(1.0, 1.0))
+}
+
+fn output_scale(state: &Nekoland, entity: Entity) -> f64 {
+    state
+        .shell
+        .world()
+        .get::<OutputMode>(entity)
+        .map(|mode| mode.scale.to_f64())
+        .unwrap_or(1.0)
+}
+
+fn session_locked(state: &Nekoland) -> bool {
+    state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::SessionLock>()
+        .is_some_and(|lock| lock.state != nekoland_shell::system::LockState::Unlocked)
+}
+
+fn resize_lock_buffer(
+    state: &mut Nekoland,
+    display_size: ShellSize,
+    locked: bool,
+    has_surface: bool,
+) {
+    if !locked || has_surface {
+        return;
+    }
+    state.ui.lock_buffer.resize((
+        display_size.width.round().max(1.0) as i32,
+        display_size.height.round().max(1.0) as i32,
+    ));
+}
+
+fn resize_frame_buffers(
+    state: &mut Nekoland,
+    windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+    display_size: ShellSize,
+) -> bool {
+    let has_modal = windows
+        .iter()
+        .any(|(window, _, _, _, _)| state.shell.world().get::<Modal>(*window).is_some());
+    if has_modal {
+        state.ui.modal_dim_buffer.resize((
+            display_size.width.round().max(1.0) as i32,
+            display_size.height.round().max(1.0) as i32,
+        ));
+    }
+    has_modal
+}
+
+fn frame_snapshot(
+    state: &mut Nekoland,
+    entity: Entity,
+) -> (Option<(GlesTexture, ElementId, Duration)>, bool) {
+    let now = state.clock_now();
+    let snapshot = state
+        .transaction
+        .rotation_snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.output == entity)
+        .and_then(|snapshot| {
+            snapshot.started.map(|started| {
+                (
+                    snapshot.texture.clone(),
+                    snapshot.id.clone(),
+                    now.saturating_sub(started),
+                )
+            })
+        });
+    let mut animating = false;
+    if let Some((_, _, elapsed)) = &snapshot {
+        if *elapsed >= ROTATION_SNAPSHOT_FADE {
+            state.transaction.rotation_snapshot = None;
+        } else {
+            animating = true;
+        }
+    }
+    (if animating { snapshot } else { None }, animating)
+}
+
+fn output_waiting_for_frame(
+    windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+    locked: bool,
+) -> bool {
+    !locked
+        && windows.iter().any(|(_, window, _, _, _)| {
+            window.wl_surface().is_some_and(|surface| {
+                smithay::wayland::compositor::with_states(&surface, |states| {
+                    !states
+                        .cached_state
+                        .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                        .current()
+                        .frame_callbacks
+                        .is_empty()
+                })
+            })
+        })
+}
+
+fn submit_frame(
+    state: &mut Nekoland,
+    output_name: &str,
+    elements: &[NekoElement],
+    start: std::time::Instant,
+    capture_needed: bool,
+    clear_color: Color32F,
+) -> anyhow::Result<FrameSubmit> {
+    match &mut state.backend {
+        Backend::Headless(backend) => {
+            let crate::backend::headless::HeadlessBackend {
+                renderer, outputs, ..
+            } = &mut **backend;
+            let output = outputs
+                .iter_mut()
+                .find(|output| output.name == output_name)
+                .ok_or_else(|| anyhow::anyhow!("missing headless output {output_name}"))?;
+            let age = output.back_buffer_age();
+            output.age = age;
+            let texture_index = 1 - output.front;
+            output.current = texture_index;
+            let mut framebuffer = renderer.bind(&mut output.textures[texture_index])?;
+            let render_result = output.damage.render_output(
+                renderer,
+                &mut framebuffer,
+                age,
+                elements,
+                clear_color,
+            )?;
+            let had_damage = render_result.damage.is_some();
+            let states = render_result.states;
+            drop(framebuffer);
+            output.record_frame_time(start.elapsed());
+            if had_damage {
+                output.present_frame();
+                output.frames_rendered = output.frames_rendered.saturating_add(1);
+            }
+            Ok(FrameSubmit {
+                had_damage,
+                states,
+                refresh: output.refresh,
+                frames_rendered: output.frames_rendered,
+            })
+        }
+        Backend::Tty(backend) => {
+            let crate::backend::tty::TtyBackend {
+                renderer, outputs, ..
+            } = &mut **backend;
+            let output = outputs
+                .iter_mut()
+                .find(|output| output.name == output_name)
+                .ok_or_else(|| anyhow::anyhow!("missing DRM output {output_name}"))?;
+            let (had_damage, states) =
+                output.render(renderer, elements, clear_color, capture_needed)?;
+            output.record_frame_time(start.elapsed());
+            let refresh = Duration::from_micros(1_000_000_000 / output.refresh_mhz.max(1) as u64);
+            Ok(FrameSubmit {
+                had_damage,
+                states,
+                refresh,
+                frames_rendered: output.frames_rendered,
+            })
+        }
+    }
+}
+
+fn update_redraw_after_submit(
+    state: &mut Nekoland,
+    entity: Entity,
+    waiting_for_frame: bool,
+    had_damage: bool,
+) {
+    if had_damage {
+        if waiting_for_frame {
+            state
+                .outputs
+                .redraw
+                .entry(entity)
+                .or_insert(RedrawState::Idle)
+                .rendered();
+        } else {
+            state.outputs.redraw.insert(entity, RedrawState::Idle);
+        }
+        return;
+    }
+    if waiting_for_frame {
+        state
+            .outputs
+            .redraw
+            .insert(entity, RedrawState::WaitingForEstimatedVBlank);
+    } else {
+        state
+            .outputs
+            .redraw
+            .entry(entity)
+            .or_insert(RedrawState::Idle)
+            .skip(false);
+    }
+}
+
+fn deliver_frame(state: &mut Nekoland, delivery: FrameDelivery) -> anyhow::Result<()> {
+    let FrameDelivery {
+        entity,
+        output_name,
+        windows,
+        states,
+        had_damage,
+        time,
+        refresh,
+        frames_rendered,
+    } = delivery;
+    let smithay_output = state
+        .outputs
+        .iter()
+        .find(|(id, _)| *id == entity)
+        .map(|(_, output)| output.clone())
+        .ok_or_else(|| anyhow::anyhow!("missing output {output_name}"))?;
+    for (_, window, _, _, _) in windows {
+        window.with_surfaces(|surface, surface_data| {
+            smithay::desktop::utils::update_surface_primary_scanout_output(
+                surface,
+                &smithay_output,
+                surface_data,
+                None,
+                states,
+                smithay::backend::renderer::element::default_primary_scanout_output_compare,
+            );
+        });
+    }
+    let mut feedback = smithay::desktop::utils::OutputPresentationFeedback::new(&smithay_output);
+    for (_, window, _, _, _) in windows {
+        window.take_presentation_feedback(
+            &mut feedback,
+            smithay::desktop::utils::surface_primary_scanout_output,
+            |surface, _| {
+                smithay::desktop::utils::surface_presentation_feedback_flags_from_states(
+                    surface, None, states,
+                )
+            },
+        );
+    }
+    if had_damage {
+        send_frame_callbacks(state, entity, output_name, windows);
+        state.outputs.pending_presentation.insert(
+            entity,
+            PendingPresentation {
+                feedback,
+                time,
+                refresh,
+                seq: frames_rendered,
+            },
+        );
+        if matches!(state.backend, Backend::Headless(_)) {
+            state.shell.arm_timer(
+                nekoland_shell::ops::TimerKey::HeadlessVBlank(entity.to_bits()),
+                refresh,
+            );
+        }
+    } else {
+        feedback.discarded();
+        if matches!(state.backend, Backend::Headless(_))
+            && state
+                .outputs
+                .redraw
+                .get(&entity)
+                .is_some_and(|redraw| *redraw == RedrawState::WaitingForEstimatedVBlank)
+        {
+            state.shell.arm_timer(
+                nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits()),
+                refresh,
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn render_output_inner(
+    state: &mut Nekoland,
+    entity: Entity,
+    _only_if_needed: Option<bool>,
+) -> anyhow::Result<bool> {
+    let Some(frame) = prepare_frame(state, entity)? else {
+        return Ok(false);
+    };
+    let PreparedFrame {
+        output_name,
+        capture_needed,
+        visuals,
+        elements,
+        time,
+        start,
+        waiting_for_frame,
+        snapshot_animating,
+    } = frame;
+
+    let power_on = state
+        .shell
+        .world()
+        .get::<OutputPower>(entity)
+        .is_none_or(|power| power.0 != PowerLevel::Off);
+    if !power_on {
+        state.outputs.redraw.insert(entity, RedrawState::Idle);
+        if visuals.locked {
+            confirm_lock_after_render(state, entity, true);
+        }
+        state.outputs.element_buffers.insert(entity, elements);
+        return Ok(false);
+    }
+    let clear_color = if visuals.locked {
+        Color32F::new(0.0, 0.0, 0.0, 1.0)
+    } else {
+        let color = state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .and_then(|config| nekoland_ui::parse_hex_color(&config.0.ui.wallpaper_color))
+            .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
+        Color32F::new(
+            color.r() as f32 / 255.0,
+            color.g() as f32 / 255.0,
+            color.b() as f32 / 255.0,
+            1.0,
+        )
+    };
+    let FrameSubmit {
+        had_damage,
+        states: render_states,
+        refresh,
+        frames_rendered,
+    } = submit_frame(
+        state,
+        &output_name,
+        &elements,
+        start,
+        capture_needed,
+        clear_color,
+    )?;
+    update_redraw_after_submit(state, entity, waiting_for_frame, had_damage);
+    tracing::debug!(
+        output = %output_name,
+        windows = visuals.windows.len(),
+        elements = elements.len(),
+        had_damage,
+        "rendered output frame"
+    );
+    confirm_lock_after_render(state, entity, had_damage || state.lock.pending.is_some());
+    deliver_frame(
+        state,
+        FrameDelivery {
+            entity,
+            output_name: &output_name,
+            windows: &visuals.windows,
+            states: &render_states,
+            had_damage,
+            time,
+            refresh,
+            frames_rendered,
+        },
+    )?;
+    if snapshot_animating {
+        state.queue_redraw(entity);
+    }
+    state.outputs.element_buffers.insert(entity, elements);
+    Ok(had_damage)
+}
+
+pub(crate) fn complete_estimated_vblank(state: &mut Nekoland, entity: Entity) {
+    if state.outputs.redraw.insert(entity, RedrawState::Idle)
+        != Some(RedrawState::WaitingForEstimatedVBlank)
+    {
+        return;
+    }
+    let output_name = state
+        .shell
+        .world()
+        .get::<OutputInfo>(entity)
+        .map(|info| info.name.clone())
+        .unwrap_or_default();
+    let windows = visible_windows(state, entity);
+    send_frame_callbacks(state, entity, &output_name, &windows);
+}
+
+pub(crate) fn present_headless_vblank(state: &mut Nekoland, entity: Entity) {
+    if let Some(mut pending) = state.outputs.pending_presentation.remove(&entity) {
+        pending.feedback.presented::<_, smithay::utils::Monotonic>(
+            pending.time,
+            smithay::wayland::presentation::Refresh::fixed(pending.refresh),
+            pending.seq,
+            smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
+        );
+    }
+}
+
+pub(crate) fn present_drm_vblank(
+    state: &mut Nekoland,
+    entity: Entity,
+    time: Duration,
+    seq: u64,
+    flags: smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+) {
+    if let Some(mut pending) = state.outputs.pending_presentation.remove(&entity) {
+        pending.feedback.presented::<_, smithay::utils::Monotonic>(
+            time,
+            smithay::wayland::presentation::Refresh::fixed(pending.refresh),
+            seq.max(pending.seq),
+            flags,
+        );
+    }
+}
+
+fn send_frame_callbacks(
+    state: &mut Nekoland,
+    output_entity: Entity,
+    output_name: &str,
+    windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+) {
+    let locked = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::SessionLock>()
+        .is_some_and(|lock| lock.state != nekoland_shell::system::LockState::Unlocked);
+    let Some((_, output)) = state
+        .outputs
+        .iter()
+        .find(|(entity, _)| *entity == output_entity)
+    else {
+        return;
+    };
+    let time = frame_clock_now(state, output_entity);
+    let OutputPower(power) = state
+        .shell
+        .world()
+        .get::<OutputPower>(output_entity)
+        .copied()
+        .unwrap_or(OutputPower(PowerLevel::On));
+    if locked {
+        if let Some(lock_surface) = state.lock.surfaces.get(&output_entity) {
+            smithay::wayland::compositor::with_states(lock_surface.wl_surface(), |states| {
+                let mut attributes = states
+                    .cached_state
+                    .get::<smithay::wayland::compositor::SurfaceAttributes>();
+                tracing::debug!(
+                    callbacks = attributes.current().frame_callbacks.len(),
+                    "sending locked frame callbacks"
+                );
+                for callback in attributes.current().frame_callbacks.drain(..) {
+                    callback.done(time.as_millis() as u32);
+                }
+            });
+        }
+        return;
+    }
+    if power == PowerLevel::Off {
+        return;
+    }
+    for (_, window, _, _, _) in windows {
+        window.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+            Some(output.clone())
+        });
+    }
+    for layer in layer_map_for_output(output).layers() {
+        layer.send_frame(output, time, Some(Duration::ZERO), |_, _| {
+            Some(output.clone())
+        });
+    }
+    let _ = output_name;
+}
+
+fn frame_clock_now(state: &Nekoland, output: Entity) -> Duration {
+    state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::time::FrameClock>()
+        .map(|clock| clock.next_present(output))
+        .unwrap_or_else(|| state.clock_now())
+}
+
+pub(crate) fn screenshot(
+    state: &mut Nekoland,
+    output: Option<&str>,
+    path: &str,
+) -> anyhow::Result<()> {
+    let name = output
+        .map(ToOwned::to_owned)
+        .or_else(|| state.outputs.first().map(|(_, output)| output.name()))
+        .ok_or_else(|| anyhow::anyhow!("no outputs"))?;
+    let entity = state
+        .outputs
+        .output_entities
+        .get(&name)
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("no such output: {name}"))?;
+    if state.backend.tty().is_some() {
+        if state.backend.tty().is_some_and(|tty| tty.paused) {
+            anyhow::bail!("output {name} is paused");
+        }
+        if let Some(tty) = state.backend.tty_mut() {
+            tty.request_capture(&name);
+        }
+        let result = render_output_inner(state, entity, Some(true));
+        if let Some(tty) = state.backend.tty_mut() {
+            tty.take_capture_request(&name);
+        }
+        result?;
+    }
+    let size = state
+        .backend
+        .output_size(&name)
+        .ok_or_else(|| anyhow::anyhow!("no such output: {name}"))?;
+    let texture = state
+        .backend
+        .output_texture(&name)
+        .ok_or_else(|| anyhow::anyhow!("screenshot is unavailable for DRM output {name}"))?;
+    let mapping = state.backend.renderer().copy_texture(
+        &texture,
+        Rectangle::from_size(Size::<i32, smithay::utils::Buffer>::from((size.w, size.h))),
+        Fourcc::Xrgb8888,
+    )?;
+    let bytes = state.backend.renderer().map_texture(&mapping)?;
+    write_png(path, size.w as u32, size.h as u32, bytes)?;
+    Ok(())
+}
+
+fn write_png(path: &str, width: u32, height: u32, bgra: &[u8]) -> anyhow::Result<()> {
+    let file = std::fs::File::create(path)?;
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for pixel in bgra.as_chunks::<4>().0 {
+        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+    }
+    writer.write_image_data(&rgba)?;
+    Ok(())
+}

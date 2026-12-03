@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>桌面底图</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: {{w}}px; height: {{h}}px; overflow: hidden; background: radial-gradient(60% 70% at 18% 30%, rgba(92, 110, 214, 0.42), rgba(92, 110, 214, 0) 70%), radial-gradient(50% 60% at 84% 78%, rgba(168, 92, 190, 0.34), rgba(168, 92, 190, 0) 70%), radial-gradient(38% 42% at 64% 16%, rgba(70, 150, 200, 0.22), rgba(70, 150, 200, 0) 70%), linear-gradient(135deg, #151B2B 0%, #2A2340 100%); font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <div style="position: absolute; left: {{edX}}px; top: {{edY}}px">
+    <dc-import name="Win" title="notes.md" kind="editor" focused="{{edFocused}}" size="{{size}}" w="{{edW}}" h="{{ 470 }}" grip="{{touch}}" cursor="{{cursor}}" color="#E0A030" hint-size="600px,470px"></dc-import>
+  </div>
+  <div style="position: absolute; left: {{ffX}}px; top: {{ffY}}px">
+    <dc-import name="Win" title="窗口管理 — Mozilla Firefox" kind="browser" focused="{{ffFocused}}" size="{{size}}" w="{{ 560 }}" h="{{ 500 }}" grip="{{touch}}" color="#E8663C" hint-size="560px,500px"></dc-import>
+  </div>
+  <div style="position: absolute; left: {{tmX}}px; top: {{tmY}}px">
+    <dc-import name="Win" title="misaka@yunluo: ~/ui-spike" kind="terminal" focused="{{ false }}" size="{{size}}" w="{{ 520 }}" h="{{ 380 }}" grip="{{touch}}" color="#30343C" hint-size="520px,380px"></dc-import>
+  </div>
+  <div style="position: absolute; left: 0; top: 0; width: 100%">
+    <dc-import name="TopBar" size="{{size}}" app="{{app}}" open="{{open}}" touch="{{touch}}" notch="{{notch}}" hint-size="100%,36px"></dc-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"size":{"editor":"enum","options":["comfortable","compact"],"default":"comfortable"},"focus":{"editor":"enum","options":["editor","browser"],"default":"editor"},"open":{"editor":"enum","options":["","system","app","window","osk","ime","wifi","battery","cc","clock"],"default":""},"touch":{"editor":"boolean","default":true},"notch":{"editor":"boolean","default":false},"cursor":{"editor":"boolean","default":false},"w":{"editor":"int","default":1333},"h":{"editor":"int","default":800},"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const size = this.props.size ?? 'comfortable';
+    const compact = size === 'compact';
+    const w = Number(this.props.w ?? 1333);
+    const h = Number(this.props.h ?? 800);
+    const notch = this.props.notch ?? false;
+    const barH = notch ? 32 : (compact ? 28 : 36);
+    const focus = this.props.focus ?? 'editor';
+    const wide = w > 1300;
+    return {
+      size, w, h, notch,
+      touch: this.props.touch ?? !compact,
+      open: this.props.open ?? '',
+      cursor: this.props.cursor ?? false,
+      app: focus === 'browser' ? 'Firefox' : '文本编辑器',
+      edFocused: focus === 'editor',
+      ffFocused: focus === 'browser',
+      edX: 56, edY: barH + 48, edW: wide ? 600 : 560,
+      ffX: wide ? 704 : 651, ffY: barH + 76,
+      tmX: w - 43, tmY: barH + 124
+    };
+  }
+}
+</script>
+</body>
+</html>

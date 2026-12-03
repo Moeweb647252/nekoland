@@ -1,0 +1,290 @@
+# 度量记录
+
+每个里程碑记录三项数据：空闲唤醒次数、RSS、每帧 CPU 时间（spec 11 §5）。数据来自
+`nekoland msg stats`；时间单位都是毫秒，除非另有说明。
+
+空闲轮次用同一条 IPC 长连接完成两次 `stats`；CLI 每次新建连接时额外的
+accept/read/flush 轮次不算空闲唤醒。
+
+## M0 — 2026-11-29
+
+- 环境：Debian 13 x86_64 QEMU 虚拟机，Mesa llvmpipe，headless 640×480@60。
+- 空闲唤醒：真实时钟下静止 5 秒，`loop_iterations` 只增加 1（处理测量请求本身），
+  主线程自愿上下文切换只增加 1，辅助线程没有新增唤醒。
+- RSS：约 40 MiB（启动后稳定，未计子进程）。
+- 每帧 CPU：单窗口首次渲染约 0.3–1.5 ms（`cpu_us_avg` / `cpu_us_max`）；
+  画面静止时不再渲染，`rendered` 不增加。
+
+## M1 — 2026-11-29
+
+- 环境：Debian 13 x86_64 QEMU，bochs-drm 的 `Virtual-1` 1280×800；tty 后端
+  （libseat + libinput + GBM/EGL + VBlank），软件渲染。
+- 输入：uinput 虚拟触摸屏注入 `down 160 64` / `up 0 0`
+  （`/tmp/tty-touch-report2.txt`）；控制台截图
+  `/tmp/nekoland-tty-typed.png` 显示 touch 后终端里出现输入。
+- 空闲：画面静止 5 秒，主线程只处理 `stats` IPC；
+  `llvmpipe-*`、`loader`、`dbus` 线程的 `voluntary_ctxt_switches` 全部不变。
+  另用 `strace -f` 跟踪 8 秒，未出现 DRM ioctl。
+- RSS：启动稳定后 `136944 KiB`；VT 切换恢复后 `150292 KiB`。
+- 每帧 CPU：VT 恢复后约 `59.3 ms` 平均、`1060 ms` 最大（1280×800 软件
+  KMS；首次建面时更高）。这是 bochs-drm 无 GPU 的路径，不代表真机目标。
+- 其他：VT 切换后截图 `/tmp/tty-after-vt.png`；aarch64 全 workspace
+  交叉构建通过。
+
+## M2 — 2026-11-29
+
+- 环境：与 M0 相同；headless 640×480@60、llvmpipe、手动时钟。
+- 测试：17 个 M2 集成测试通过，覆盖旋转/分屏、事务超时、底边与顶边手势、
+  快捷设置展开与收起、分隔条、layer 独占区、模态对话框、popup、快捷键、
+  后台帧回调暂停、配置热重载和输出模式热更新。当时 workspace 全量测试共 77 个。
+- update 基准：`nekoland-shell` 在 100 个窗口下单轮 update
+  `6.05–6.12 µs`（Criterion，30 samples；约 60 ns/窗口）；CI 使用的
+  `cargo bench -p nekoland-shell -- --test` smoke 通过。
+- 空闲唤醒：真实时钟下静止 5 秒，`loop_iterations` 只增加 1 次；M2 动画结束后
+  不再排队重画。
+- RSS：一个测试客户端、640×480 输出时约 113–116 MiB（含 17 个 llvmpipe 线程）。
+- 每帧 CPU：单窗口初次渲染 `cpu_us_avg` 约 3.76 ms，`cpu_us_max` 约 7.33 ms；
+  静止后 `rendered` 不增加。
+- 旋转：640×480 + 顶部 50 px layer 独占区旋转 90° 后，输出为 480×640，
+  工作区为 `[0, 50, 480, 590]`；有触点时会延迟到抬起后执行。
+
+## M3 — 2026-11-29
+
+- 环境：headless 1280×800@60、llvmpipe、真实时钟；Canvas、单窗口和 Overview
+  截图分别为 `/tmp/neko-m3-canvas.png`、`/tmp/neko-m3-single.png`、
+  `/tmp/neko-m3-overview.png`。
+- 测试：5 个 M3 集成测试通过；画布和多任务视图 golden 截图通过。
+- 空闲：停在 Canvas 时 5 秒内 `loop_iterations` 5→6，只增加处理 `stats` 的 1
+  轮；主线程自愿切换增加 1。
+- RSS：约 `139884 KiB`（136.6 MiB）；加载画布背景和缓存时约
+  `156284 KiB`。
+- 每帧 CPU：`cpu_us_avg` 约 `6.09 ms`、`cpu_us_max` 约 `6.70 ms`（1280×800
+  的内置 UI）；多窗口重绘时约 `4.18 ms` / `8.33 ms`。
+
+## M4 — 2026-11-29
+
+- 环境：fcitx5 `5.1.12`、fcitx5-chinese-addons；headless 640×480@60。
+- 测试：6 个 M4 集成测试通过，覆盖 text-input 提交、无 text-input 的按键路径、
+  密码不经过输入法、长按候选、下滑收起和退格重复。
+- 真实中文输入：注入 `n i h a o` 后候选栏出现“你好”，点击候选后 fcitx5 向
+  text-input 客户端提交 `commit:你好`
+  （`/tmp/neko-fcitx3/text-input2.log`、`/tmp/neko-fcitx3/nihao2.json`）。
+- GTK4 端到端：在隔离的私有 D-Bus 会话上启动真实 fcitx5 5.1.12（避免宿主
+  portal 的无关阻塞），GTK 4.18.6 的 `Gtk.Entry` 通过 text-input-v3 获得焦点；
+  屏幕键盘输入 `nihao` 后候选栏出现“你好”，点击后 Entry 的 `changed` 收到
+  `你好`。证据：`/tmp/neko-gtk4/entry-report.jsonl`、
+  `/tmp/neko-gtk4/nihao.png`、`/tmp/neko-gtk4/committed.png`、
+  `/tmp/neko-gtk4/summary.json`。
+- fcitx 协议：真实 fcitx5 在 `ShowVirtualKeyboard` 后创建
+  `org.fcitx.Fcitx5.VirtualKeyboardBackend`，候选大批量到达时只显示 9 个并横向
+  滚动；占用 `org.fcitx.Fcitx5.VirtualKeyboard` 的总线名不会破坏通知服务。
+- 空闲：收起 OSK、text-input 客户端保持连接时，5 秒内 `loop_iterations`
+  21→22，只增加 1；主线程切换 +1。
+- RSS：约 `141476 KiB`（138.2 MiB）。
+- 每帧 CPU：`cpu_us_avg` 约 `2.88 ms`、`cpu_us_max` 约 `6.54 ms`。
+
+## M5 — 2026-11-29
+
+- 环境：gtklock `4.0.0`、headless 1280×800@60；另有 60 秒真实时钟熄屏测试。
+- 测试：13 个 M5 集成测试通过；`powered_off_compositor_is_quiet_for_sixty_seconds`
+  通过，熄屏期间主线程和辅助线程都没有周期性唤醒。
+- 真实锁屏：`/tmp/neko-lock3/lock2.png` 只显示 gtklock 内容；锁屏程序被
+  `SIGKILL` 后保持黑屏锁定（`/tmp/neko-lock3/after-crash.png`），状态仍为
+  `Locked`。
+- OSK：电源键唤醒后显示锁屏键盘（`/tmp/neko-lock4/after-wake.png`）；点 `a`
+  后密码框出现圆点（`/tmp/neko-lock4/typed-one.png`）。为验证输入和 Unlock
+  状态切换临时使用 `pam_permit`，随后恢复了原 `/etc/pam.d/gtklock`；真实 PAM
+  密码认证仍需在真机/完整登录环境中复验。
+- 空闲（锁定并熄屏）：5 秒内 `loop_iterations` 23→24，只增加 1；主线程切换
+  +1，辅助线程无新增。
+- RSS：约 `152504 KiB`（148.9 MiB）。
+- 每帧 CPU：`cpu_us_avg` 约 `3.22 ms`、`cpu_us_max` 约 `6.54 ms`。
+- 已知外部限制：640×480 输出下 gtklock 申请至少 653×480 的 client buffer，
+  与锁屏 surface 尺寸冲突；1280×800 正常。这是 gtklock 的最小宽度限制，不是
+  合成器锁屏状态机的问题。
+
+## M6 — 2026-11-29
+
+- 环境：xwayland-satellite `0.8.3`（源码构建，`--test-listenfd-support` 返回
+  0）、Xwayland、xterm、grim `1.5.0`（源码构建）；headless 1280×800@60。
+- 测试：10 个 M6 集成测试通过，覆盖 image-copy-capture、通知替换/动作/横幅、
+  fcitx 名冲突、tablet-v2、内置界面手写笔、多输出迁移与截图、satellite
+  按需启动及退出后重听、IPC spawn 的 X11 环境。全 workspace 共 125 个测试通过。
+- XWayland 按需启动：默认配置带 fcitx5 autostart 时，启动 2 秒后只有
+  `nekoland` 和 `fcitx5`，没有 satellite/Xwayland；打开 xterm 后才出现两个
+  进程。xterm 显示 `HELLO X11`（`/tmp/neko-x11-fixed2.png`）。通过
+  `nekoland msg spawn` 启动 xterm 也走同一条路径，窗口正常出现
+  （`/tmp/neko-ipc-x11-1349489/ipc-xterm.png`）。
+- 触摸：注入 touch down/motion/up 后，X11 的 `xev` 记录 `ButtonPress`、
+  `MotionNotify`、`ButtonRelease`（`/tmp/neko-xev.log`）。
+- 退出重听：杀掉 satellite 后 `running=false`、两个 X11 socket 只剩合成器
+  监听；再次连接会启动新的 satellite/Xwayland，xterm 显示
+  `XWAYLAND RELAUNCHED`（`/tmp/neko-x11-relaunch.png`）。
+- 截图：上游 grim `1.5.0` 通过 `ext-image-copy-capture` 生成
+  `/tmp/neko-grim.png`。Debian 13 自带的 grim `1.4.0` 只支持
+  `zwlr_screencopy`，不能作为本协议的验收工具。
+- 空闲：xterm 显示静态文本时 5 秒内 `loop_iterations` 51→52，只增加 1；主
+  线程切换 +1，辅助线程无新增。
+- RSS：约 `153160 KiB`（149.6 MiB）。
+- 每帧 CPU：`cpu_us_avg` 约 `5.68 ms`、`cpu_us_max` 约 `11.06 ms`。
+
+## U0 完成 — 2026-12-02
+
+- 环境：Redmi Pad 2022（yunluo，MT6789，Mali-G57，Panfrost），DSI-1
+  `1200x2000@90`，内核 `7.3.3-cachyos-q25+ #194`；部署的 stripped 二进制
+  `19,586,960` bytes（sha256 `fb6ed4928397efde50fc6cc0c44d730635901210433c84c8e58fb3c80832e532`），
+  未 strip 的 aarch64 release 构建 `88,096,800` bytes。
+- 测试：workspace 全量 147 个测试通过，其中 `m0` 16/16、`m2` 17/17、
+  `m3` 4/4、`m4` 6/6、`m5` 14/14、`m6` 10/10、shell 50/50；新增真实时钟测试
+  验证动画连续推进时 calloop timer 始终只有 1 个。
+- 真机动画：用 aarch64 `animated` 客户端在 DSI-1 上跑 2 秒收到 198 个
+  frame callback；稳态间隔约 `9.2–11.1 ms`（约 90–100 Hz），没有第一帧直接
+  跳到终点。期间 calloop 注册的 timer 仍为 1 个，主循环 `rendered=216`。
+- U0-5 结构验收：`Nekoland` 只保留 smithay/Wayland 句柄、后端、`App`、
+  `TimerService` 和 `RuntimeState`；IPC、输入、输出、电源/锁屏、fcitx、
+  界面等状态已按子系统聚合。`state/` 不再直接访问 World，`state/mod.rs` 与
+  `bridge/` 中所有函数均不超过 100 行，`bridge/mod.rs` 保持约 530 行。
+- 空闲：转到 Canvas 后静止 5 秒，主循环 `32 -> 35`（两次 `stats` 请求）；
+  `rendered` 保持 `6`，无新帧；`registered_timers=1` 且
+  `timer_registration_total` 保持 `2`，说明没有每轮重复注册 timer。
+  `loader` 自愿切换保持 `5`，RSS 保持 `128240 KiB`。
+- 首帧 egui：顶栏绘制约 `5.2 ms`（`ui_stats.egui_paints.max_us=5218`）。
+- 熄屏/亮屏：`inject power-button tap` 后 `power.state=Off`、背光 `0.0`；
+  再次 tap 后恢复 `Active`、背光 `0.8`，截图仍为 1200x2000 的控制台/画布内容，
+  不是纯黑。
+- 触摸：注入顶栏触摸后快捷设置 `open=true`，再触摸面板外恢复 `open=false`；
+  截图和 dump 都正常。
+
+## U1 基线 — 2026-12-02
+
+- 部署二进制：`19,586,960` bytes，sha256
+  `fb6ed4928397efde50fc6cc0c44d730635901210433c84c8e58fb3c80832e532`。
+- 真机静止：RSS `145220 KiB`；5 秒内 `loop_iterations` `677 -> 680`（两次
+  `stats` 请求），`registered_timers=1`、`timer_registration_total` 保持 `94`，
+  `rendered` 保持 `307`。
+
+## U1 完成 — 2026-12-02
+
+- 部署二进制：`19,665,200` bytes，sha256
+  `b044b739dd4355b808f546714dafd7e57bc843a97d40f591ca91d8d910db0220`；
+  上一版备份为 `/opt/nekoland/bin/nekoland.bak-20261202T095225Z`。
+- 测试：workspace 全量 150 个测试通过（包含新增的 IME 菜单、
+  指针/键盘菜单规则、1.5 倍顶栏栅格化测试）；`cargo clippy --workspace
+  --all-targets -- -D warnings` 通过。
+- 真机顶栏：DSI-1 上顶栏逻辑尺寸 `1200x36`，egui 纹理同为 `1200x36`；
+  42 次重画累计 `58,254 µs`，最大 `5,458 µs`。
+- 输入：触摸系统菜单打开“关于 nekoland / 锁定屏幕 / 睡眠”，锁屏项在
+  未配置 locker 时正确置灰；控制中心按钮打开旧快捷设置；再点一次关闭。
+  顶部系统菜单截图 `/tmp/u1-menu.png`，控制中心截图 `/tmp/u1-cc.png`。
+- 熄屏/亮屏：注入电源键后 `power.state=Off`，再次注入后恢复 `Active`；
+  `/tmp/u1-on.png` 仍显示顶栏和画布内容，没有纯黑画面。
+- 空闲：关闭菜单后静止 5 秒，`loop_iterations` `272 -> 275`（两次 `stats`
+  请求），`registered_timers=1`、`timer_registration_total` 保持 `24`，
+  `rendered` 保持 `48`，RSS 保持 `141032 KiB`。
+- 修复：顶栏渲染曾把 `commit` 误传给 `TextureRenderElement` 的 `scale`，
+  commit 增大后纹理按 2×/3× 平铺；现在固定 `scale=1`，重画时换新
+  `ElementId` 触发 damage。真机截图已确认只剩一条顶栏。
+
+## U0-10 过渡接口基线 — 2026-12-02
+
+- 第三条 review 后重新计数：
+  `grep -rn "world_mut()\|app_mut()" crates/nekoland/src | wc -l` = `284`。
+- `app_mut()`：0 处调用；已改成 `#[deprecated]`，新增调用会产生警告。
+- `world_mut()`：284 处，全部是 U0-11 到 U0-14 要迁移的写路径。
+
+## U0-10 完成 — 2026-12-02
+
+- `Shell`、`FrameInput`、`UpdateOutput`、`Configure`、`OutputChange` 已加入 shell；运行时改为
+  `shell.update(&frame, &mut shell_out)`，`PendingOps` 和 `RedrawRequest` 每轮交进
+  `UpdateOutput`。
+- `app_mut()` 已标 `#[deprecated]`，并且 bin 内没有调用。
+- `WindowHandle`、`ToplevelWrap` 及新输出的 smithay 句柄已收进 `Nekoland::handles`；
+  输出查找/窗口渲染/事务开始均按 `Entity` 读 `Handles`。
+- timer 服务归 `Shell` 所有：Shell 自己执行 `ArmTimer`/`DisarmTimer`，只把后端 timer
+  （Headless/Estimated VBlank、事务截止、配置防抖）交给 bin。
+- 过渡接口调用数：`283`（`grep -rn "world_mut()\|app_mut()" crates/nekoland/src | wc -l`）。
+  下一步 U0-11 只允许减少这个数。
+
+## U0-11 检查点 — 2026-12-02
+
+- handler 的实体创建/销毁改走 `Shell::spawn_window`/`despawn`，stage 操作用
+  `remove_from_stage`/`set_unmapped`；`RuntimeHandle` 收进 `Handles`。
+- 输入设备增删和 D-Bus 的电池/网络/蓝牙/音量/背光状态都改发 `SystemMsg`，由
+  `policy::handle_messages` 写入资源；新增 `input_device_messages_update_capabilities`
+  测试。
+- 过渡接口调用数：`261`（比 U0-10 的 283 减少 22）。
+- 全量测试通过。
+
+## U0-12 开始 — 2026-12-02
+
+- 新增 `UiActionMsg`，由 `policy::handle_messages` 在 `IngestSet` 消费；控制中心的
+  `Close/ToggleControlCenter`、`NetworkPage`、`BluetoothPage`、`NetworkBack`、
+  `ToggleDoNotDisturb`、`ToggleRotationLock`、`CycleOsk` 已改为 Shell 负责状态。
+- `Shell::action` 改为发 Message，不再直接调用已弃用的 `apply_ui_action`。
+- 过渡接口调用数：`261`（本任务尚未下探到目标，后续动作迁移会继续减少）。
+## 已知问题（2026-12-02）
+
+- `m5::top_bar_pointer_keyboard_and_outside_click_follow_menu_rules` 在
+  `Battery` 菜单打开后没有关掉，根因尚未定位。功能实现先继续；U0-13 重做
+  统一的界面块输入路由时会一起覆盖这条路径。
+
+## U0-13 / U0-14 完成 — 2026-12-03
+
+- `grep -rn "world_mut()\|app_mut()" crates/nekoland/src | wc -l` = `0`；
+  `configure_all` = `0`；bin 直接调用 `nekoland_shell::layout::*` = `0`。
+- egui `Painter` 改为每个输出一个，界面块只保留自己的 `GlesTexture`；截图测试
+  `m5::surfaces_share_one_painter_and_keep_their_glyphs` 覆盖顶栏、控制中心、菜单
+  连续打开时文字完整。
+- egui 缩放改为每块 `RawInput.viewports.native_pixels_per_point`；删除
+  `OutputUi::set_pixels_per_point`。`ui_output::first_frame_after_scale_change...`
+  断言 1.0 → 1.5 后的第一帧排版尺寸正确。
+- OSK 纹理仍是全屏，但命中区域改成键盘矩形；控制中心里的密码框和“连接”按钮
+  不再被 OSK 全屏表面挡住（`m5::network_password_uses_osk...`）。
+
+## U5-1 屏幕键盘三种形态 — 2026-12-03
+
+- `Osk` 新增 `form: Floating | Docked | Split` 和 `position`；`osk.toml` 读写
+  `$XDG_STATE_HOME/nekoland/osk.toml`（默认 `~/.local/state/nekoland/osk.toml`），
+  启动时恢复、切换形态或拖动结束时保存。
+- 浮动：宽 480，居中偏下，可拖动并记住位置；停靠：全宽贴底，用 `us-wide`；分离：
+  两半左右分开，按键层可从 `split = [...]` 逐行指定左半边键数。
+- `resize_apps` 通过 `Osk::shrinks_work_area()` 统一判断，只有 `Docked` 且可见时
+  缩工作区；浮动和分离只覆盖画布。
+- 删除旧节点路径 `ui::spawn_osk`、`spawn_candidate` 和 `UiAction::OskResize`；
+  OSK 只剩 egui 绘制，触摸仍走 shell 的 `Osk` 状态机和按键命中表。
+- 测试：`cargo test -p nekoland-shell` 86 passed，`cargo test -p nekoland-ui` 8
+  passed，`cargo test -p nekoland --test m4` 7 passed，`cargo check --workspace`
+  通过。`m4::osk_form_switches_to_docked_us_wide_and_persists` 覆盖浮动 → 停靠、
+  `us-wide`、工作区缩小和 `osk.toml` 持久化。
+- 过渡接口调用数：`0`。
+
+## U6-2 真机复测 — 2026-12-03
+
+- 部署二进制：`14,832,432` bytes（stripped），sha256
+  `fa77194c804fe385d218ce9d6557dee1224fdb1f08f3b49799edcfed7464607b`；
+  U1 基线为 `19,665,200` bytes，减少约 `4.8 MB`，满足“体积不增加 3 MB”。
+- 空闲 RSS `135,904 KiB`；U1-1 基线为 `145,220 KiB`，增加约 `-9 MB`，
+  满足“不超过 30 MB”。
+- 真机静止 5 秒（Chrome + 屏幕键盘打开）：`loop_iterations` 只随两次 `stats`
+  请求增加，`registered_timers=0`，`armed_timers=[]`，`rendered` 不再增长。
+- 重画耗时（DSI-1）：顶栏 `1.478 ms`、标题栏 `1.541 ms`、屏幕键盘 `1.268 ms`、
+  Launchpad 首帧 `4.027 ms`；均低于验收上限（Launchpad ≤ 12 ms，
+  第一次打开 ≤ 16.7 ms）。
+- 标题栏首帧对齐：新开 Chrome 后 `windows.layout`、`windows.target` 与
+  `ui_stats.surfaces` 的 TitleBar 都是 `x=168, y=402`，截图一致。
+- 电源键：`tap` 后 `power.state=Off`、背光 `0.0`；再次 `tap` 恢复
+  `Active`、背光 `0.8`，截图仍是完整画面，不是纯黑。
+- 测试：`cargo test --workspace -- --test-threads=1` 全绿（213 个）；
+  `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  通过。
+- 贴边预览框（U3-3）已在真机验证：拖标题栏到左边缘时显示半屏预览框
+  （竖屏按 06 §3 的实际分屏方向显示为上半屏），松手后进入上下分屏，被拖
+  窗口落在预览的位置。窗口阴影按用户要求在 2026-12-03 去掉（平板 GPU 上
+  吃性能），spec 04 §9、07 §2.5、§3.4 已同步。
+- 最终部署二进制（含贴边预览框、无阴影）：`14,832,432` bytes，sha256
+  `40e753f354806b4a234eab53405bc0d79eab499aaa836a5032081ecec0d26792`。
+- 2026-12-03 追加部署（共用 Wi-Fi 控件 + 预模糊壁纸 + 分屏顺序修正）：
+  sha256 `52b541a22a99643716d44fb7f4b1923a1192ce3fef5052ce1ce9eca53d8118f9`。
+  Launchpad 背景使用预模糊壁纸，真机截图可见壁纸纹理且图标文字可读。
+- 新增 `m3::dragging_to_the_left_edge_shows_a_snap_preview` 和
+  `m3::title_bar_matches_the_window_rect_while_the_open_animation_settles` 两个回归测试。

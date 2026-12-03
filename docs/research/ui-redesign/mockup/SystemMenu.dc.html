@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>系统菜单（宽松）</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="comfortable" focus="editor" open="system" hint-size="1333px,800px"></dc-import>
+  <div style="position: absolute; left: 8px; top: 40px; width: 276px; box-sizing: border-box; padding: 6px; display: flex; flex-direction: column; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30); font-size: 15px; line-height: 22px">
+    <sc-for list="{{items}}" as="it" hint-placeholder-count="11">
+      <sc-if value="{{it.sep}}" hint-placeholder-val="{{ false }}">
+        <div aria-hidden="true" style="height: 1px; margin: 4px 10px; background: rgba(255, 255, 255, 0.08)"></div>
+      </sc-if>
+      <sc-if value="{{it.row}}" hint-placeholder-val="{{ true }}">
+        <button type="button" style="height: 44px; margin: 0; padding: 0 10px; border: 0; border-radius: 6px; background: {{it.bg}}; color: {{it.fg}}; font: inherit; display: flex; align-items: center; gap: 12px; text-align: left">
+          <span style="flex: 1; min-width: 0; white-space: nowrap">{{it.label}}</span>
+          <span style="flex: none; font-size: 13px; color: {{it.kc}}">{{it.key}}</span>
+        </button>
+      </sc-if>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const pressed = '窗口列表';
+    const rows = [
+      ['关于 nekoland', ''], null,
+      ['Launchpad', 'Super'], ['窗口列表', 'Super+W'], null,
+      ['锁定屏幕', ''], ['睡眠', ''], null,
+      ['重新启动…', ''], ['关机…', ''], ['退出登录…', '']
+    ];
+    const items = rows.map((r) => {
+      if (!r) return { sep: true, row: false };
+      const on = r[0] === pressed;
+      return {
+        sep: false, row: true, label: r[0], key: r[1],
+        bg: on ? '#2F6FE0' : 'transparent',
+        fg: on ? '#FFFFFF' : '#F2F4F8',
+        kc: on ? 'rgba(255, 255, 255, 0.85)' : '#A8AFBC'
+      };
+    });
+    return { items };
+  }
+}
+</script>
+</body>
+</html>

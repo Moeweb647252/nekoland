@@ -1,0 +1,30 @@
+name = "us-wide"
+
+[[layer]]
+id = "base"
+split = [5, 5, 4, 4, 4]
+rows = [
+  ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+  ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
+  ["a", "s", "d", "f", "g", "h", "j", "k", "l"],
+  [{ key = "shift", width = 1.5 }, "z", "x", "c", "v", "b", "n", "m", { key = "backspace", width = 1.5 }],
+  [{ key = "tab", width = 1.2 }, { key = "layer:symbols", label = "?123", width = 1.2 }, { key = "ime", label = "中/英" }, { key = "space", width = 3.6 }, { key = "left" }, { key = "down" }, { key = "up" }, { key = "right" }, { key = "enter", width = 1.5 }],
+]
+
+[[layer]]
+id = "symbols"
+split = [5, 5, 4, 2]
+rows = [
+  ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+  ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""],
+  [{ key = "layer:base", label = "ABC", width = 1.5 }, ",", "?", "!", "'", "+", "=", "%", { key = "backspace", width = 1.5 }],
+  [{ key = "tab", width = 1.5 }, { key = "space", width = 6 }, ".", { key = "enter", width = 2 }],
+]
+
+[alternates]
+e = ["é", "è", "ê", "ë"]
+a = ["à", "á", "â", "ä"]
+o = ["ó", "ò", "ô", "ö"]
+i = ["í", "ì", "î", "ï"]
+u = ["ú", "ù", "û", "ü"]
+n = ["ñ"]

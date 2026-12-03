@@ -1,0 +1,1210 @@
+use crate::cli::ClockKind;
+use bevy_ecs::prelude::*;
+use nekoland_ipc::{Command, OutputInfo, Rect, ScreenshotCommand, StageCommand, Stats, WindowInfo};
+use smithay::reexports::calloop::{Interest, Mode as CalloopMode, PostAction, generic::Generic};
+
+use super::*;
+
+trait Pipe: Sized {
+    fn pipe<T>(self, function: impl FnOnce(Self) -> T) -> T {
+        function(self)
+    }
+}
+
+impl<T> Pipe for T {}
+
+impl Nekoland {
+    pub fn accept_ipc(&mut self) -> anyhow::Result<()> {
+        if let Some(id) = self.ipc.accept()? {
+            let stream = self
+                .ipc
+                .connection_stream(id)?
+                .ok_or_else(|| anyhow::anyhow!("ipc client missing"))?;
+            let token = self.lh.insert_source(
+                Generic::new(stream, Interest::READ, CalloopMode::Level),
+                move |readiness, _, state: &mut Nekoland| {
+                    if readiness.readable {
+                        state.handle_ipc_connection(id);
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )?;
+            self.ipc.sources.insert(id, token);
+        }
+        Ok(())
+    }
+
+    pub fn handle_ipc_connection(&mut self, id: u64) {
+        let (requests, eof) = match self.ipc.read_requests(id) {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::debug!(%error, "ipc read failed");
+                self.remove_ipc_client(id);
+                return;
+            }
+        };
+        for request in requests {
+            let response = self.handle_command(request.id, request.cmd);
+            self.ipc.respond(id, response);
+        }
+        if eof {
+            self.remove_ipc_client(id);
+        }
+    }
+
+    fn remove_ipc_client(&mut self, id: u64) {
+        if let Some(token) = self.ipc.sources.remove(&id) {
+            self.lh.remove(token);
+        }
+        self.ipc.remove(id);
+    }
+
+    pub fn handle_command(&mut self, id: u64, command: Command) -> nekoland_ipc::Response {
+        match command {
+            Command::Version => nekoland_ipc::Response::ok(
+                id,
+                serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "smithay": "54cf9c10fe214066f2e69f43784aafde0d921682",
+                    "protocol": nekoland_ipc::PROTOCOL_VERSION,
+                }),
+            ),
+            Command::Outputs => nekoland_ipc::Response::ok(id, self.outputs_info()),
+            Command::Windows => nekoland_ipc::Response::ok(id, self.windows_info()),
+            Command::Screenshot(ScreenshotCommand { output, path }) => {
+                match crate::bridge::screenshot(self, output.as_deref(), &path) {
+                    Ok(()) => nekoland_ipc::Response::empty(id),
+                    Err(error) => nekoland_ipc::Response::err(id, error.to_string()),
+                }
+            }
+            Command::Stats => nekoland_ipc::Response::ok(id, self.stats_json()),
+            Command::Quit => {
+                self.loop_signal.stop();
+                nekoland_ipc::Response::empty(id)
+            }
+            Command::ClockAdvance { ms } => self.clock_advance(id, ms),
+            Command::Close { id: window_id } => match crate::bridge::entity_from_bits(window_id) {
+                Some(entity) => {
+                    crate::bridge::close_window(self, entity);
+                    nekoland_ipc::Response::empty(id)
+                }
+                None => nekoland_ipc::Response::err(id, "no such window"),
+            },
+            Command::Spawn { argv } => self.spawn(id, argv),
+            Command::Stage(command) => self.handle_stage_command(id, command),
+            Command::Launchpad { action } => {
+                self.handle_launchpad_command(action);
+                nekoland_ipc::Response::empty(id)
+            }
+            Command::Inject(inject) => match crate::bridge::inject(self, inject) {
+                Ok(()) => nekoland_ipc::Response::empty(id),
+                Err(error) => nekoland_ipc::Response::err(id, error),
+            },
+            Command::Osk(command) => self.handle_osk_command(id, command),
+            Command::ReloadConfig => match self.reload_config() {
+                Ok(()) => nekoland_ipc::Response::empty(id),
+                Err(error) => nekoland_ipc::Response::err(id, error),
+            },
+            Command::Focus { id: window_id } => match crate::bridge::entity_from_bits(window_id) {
+                Some(entity) if self.shell.world().get_entity(entity).is_ok() => {
+                    crate::bridge::focus_window(self, entity);
+                    nekoland_ipc::Response::empty(id)
+                }
+                _ => nekoland_ipc::Response::err(id, "no such window"),
+            },
+            Command::MoveWindow {
+                id: window_id,
+                output,
+            } => match crate::bridge::entity_from_bits(window_id) {
+                Some(entity) => crate::bridge::move_window(self, entity, &output),
+                None => Err("no such window".to_owned()),
+            }
+            .map(|()| nekoland_ipc::Response::empty(id))
+            .unwrap_or_else(|error| nekoland_ipc::Response::err(id, error)),
+            Command::Rotate { output, transform } => {
+                crate::bridge::rotate_output(self, &output, transform)
+                    .map(|()| nekoland_ipc::Response::empty(id))
+                    .unwrap_or_else(|error| nekoland_ipc::Response::err(id, error))
+            }
+            Command::RotationLock { on } => {
+                let mut rotation = *self
+                    .shell
+                    .world()
+                    .get_resource::<nekoland_shell::Rotation>()
+                    .unwrap_or(&nekoland_shell::Rotation::default());
+                rotation.locked = on;
+                self.shell.set_rotation(rotation);
+                nekoland_ipc::Response::empty(id)
+            }
+            Command::Dump => nekoland_ipc::Response::ok(id, self.dump_world()),
+        }
+    }
+
+    fn clock_advance(&mut self, id: u64, ms: u64) -> nekoland_ipc::Response {
+        if self.clock.kind != ClockKind::Manual {
+            return nekoland_ipc::Response::err(id, "clock advance requires manual clock");
+        }
+        self.clock.manual += Duration::from_millis(ms);
+        self.shell.advance_clock(Duration::from_millis(ms));
+        nekoland_ipc::Response::empty(id)
+    }
+
+    fn spawn(&mut self, id: u64, argv: Vec<String>) -> nekoland_ipc::Response {
+        let Some((program, args)) = argv.split_first() else {
+            return nekoland_ipc::Response::err(id, "empty argv");
+        };
+        let environment = crate::bridge::application_environment(self);
+        let refs: Vec<(&str, &str)> = environment
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        match crate::spawn::spawn_detached(program, args, &refs) {
+            Ok(()) => nekoland_ipc::Response::empty(id),
+            Err(error) => nekoland_ipc::Response::err(id, error.to_string()),
+        }
+    }
+
+    fn handle_osk_command(
+        &mut self,
+        id: u64,
+        command: nekoland_ipc::OskCommand,
+    ) -> nekoland_ipc::Response {
+        let Some(output) = self.outputs.first().map(|(entity, _)| *entity) else {
+            return nekoland_ipc::Response::err(id, "no outputs");
+        };
+        match command {
+            nekoland_ipc::OskCommand::Show => self.shell.osk_manual_show(),
+            nekoland_ipc::OskCommand::Hide => self.shell.osk_manual_hide(),
+            nekoland_ipc::OskCommand::Toggle => self.shell.osk_manual_toggle(),
+        }
+        crate::bridge::refresh_osk_work_area(self, output);
+        self.queue_all_outputs();
+        nekoland_ipc::Response::empty(id)
+    }
+
+    fn outputs_info(&mut self) -> Vec<OutputInfo> {
+        self.outputs
+            .iter()
+            .filter_map(|(entity, output)| {
+                let info = self
+                    .shell
+                    .world()
+                    .get::<nekoland_shell::components::OutputInfo>(*entity)?;
+                let mode = self
+                    .shell
+                    .world()
+                    .get::<nekoland_shell::components::OutputMode>(*entity)?;
+                let area = self.shell.world().get::<WorkArea>(*entity)?;
+                let stage = self.shell.world().get::<OutputStage>(*entity)?;
+                Some(OutputInfo {
+                    name: info.name.clone(),
+                    make: info.make.clone(),
+                    model: info.model.clone(),
+                    size_mm: info.size_mm,
+                    internal: info.internal,
+                    mode: format!(
+                        "{}x{}@{}",
+                        mode.size_px.width,
+                        mode.size_px.height,
+                        mode.refresh_mhz / 1000
+                    ),
+                    scale: mode.scale.to_f64(),
+                    transform: transform_name(output.current_transform()).to_owned(),
+                    work_area: Rect::new(
+                        area.0.x as i32,
+                        area.0.y as i32,
+                        area.0.width as i32,
+                        area.0.height as i32,
+                    ),
+                    stage: stage_name(stage.0.mode.kind()).to_owned(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn reload_config(&mut self) -> Result<(), String> {
+        let config = nekoland_config::load(self.paths.output_config.as_deref())
+            .map_err(|error| error.to_string())?;
+        self.shell.apply_config(config.clone());
+        crate::loader::reload_fonts(self, config.ui.font.clone(), config.ui.font_cjk.clone());
+        self.reload_keyboard(&config);
+        self.apply_output_config(&config)?;
+        self.queue_all_outputs();
+        Ok(())
+    }
+
+    fn reload_keyboard(&mut self, config: &nekoland_config::Config) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let xkb = smithay::input::keyboard::XkbConfig {
+            rules: &config.input.keyboard.rules,
+            model: &config.input.keyboard.model,
+            layout: &config.input.keyboard.layout,
+            variant: &config.input.keyboard.variant,
+            options: Some(config.input.keyboard.options.clone()),
+        };
+        if let Err(error) = keyboard.set_xkb_config(self, xkb) {
+            tracing::warn!(%error, "failed to apply keyboard config");
+        }
+        keyboard.change_repeat_info(
+            config.input.keyboard.repeat_rate as i32,
+            config.input.keyboard.repeat_delay as i32,
+        );
+    }
+
+    fn handle_stage_command(&mut self, id: u64, command: StageCommand) -> nekoland_ipc::Response {
+        match command {
+            StageCommand::Canvas => {
+                for entity in self
+                    .outputs
+                    .iter()
+                    .map(|(entity, _)| *entity)
+                    .collect::<Vec<_>>()
+                {
+                    self.shell.send(nekoland_shell::policy::UiActionMsg {
+                        output: entity,
+                        surface: None,
+                        opened_by: nekoland_shell::ui::InputKind::Keyboard,
+                        action: nekoland_shell::ui::UiAction::CloseWindowList,
+                    });
+                    self.shell.dispatch();
+                    self.queue_redraw(entity);
+                }
+                nekoland_ipc::Response::empty(id)
+            }
+            StageCommand::Overview => {
+                self.stage_overview();
+                nekoland_ipc::Response::empty(id)
+            }
+            StageCommand::Single { id: window_id } => self.stage_single(id, window_id),
+            StageCommand::Split {
+                first,
+                second,
+                ratio,
+            } => self.stage_split(id, first, second, ratio),
+        }
+    }
+
+    fn stage_overview(&mut self) {
+        let outputs: Vec<Entity> = self.outputs.iter().map(|(entity, _)| *entity).collect();
+        for entity in outputs {
+            self.shell.send(nekoland_shell::policy::UiActionMsg {
+                output: entity,
+                surface: None,
+                opened_by: nekoland_shell::ui::InputKind::Keyboard,
+                action: nekoland_shell::ui::UiAction::Overview,
+            });
+            self.shell.dispatch();
+            self.queue_redraw(entity);
+        }
+    }
+
+    fn handle_launchpad_command(&mut self, command: nekoland_ipc::LaunchpadCommand) {
+        let open = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::apps::Launchpad>()
+            .is_some_and(|launchpad| launchpad.open);
+        let send = match command {
+            nekoland_ipc::LaunchpadCommand::Show => !open,
+            nekoland_ipc::LaunchpadCommand::Hide => open,
+            nekoland_ipc::LaunchpadCommand::Toggle => true,
+        };
+        if !send {
+            return;
+        }
+        let action = if open && matches!(command, nekoland_ipc::LaunchpadCommand::Hide) {
+            nekoland_shell::ui::UiAction::CloseLaunchpad
+        } else {
+            nekoland_shell::ui::UiAction::OpenLaunchpad
+        };
+        let outputs: Vec<Entity> = self.outputs.iter().map(|(entity, _)| *entity).collect();
+        for output in outputs {
+            self.shell.send(nekoland_shell::policy::UiActionMsg {
+                output,
+                surface: None,
+                opened_by: nekoland_shell::ui::InputKind::Keyboard,
+                action: action.clone(),
+            });
+            self.shell.dispatch();
+            self.queue_redraw(output);
+        }
+    }
+
+    fn stage_single(&mut self, id: u64, window_id: u64) -> nekoland_ipc::Response {
+        let Some(entity) = crate::bridge::entity_from_bits(window_id) else {
+            return nekoland_ipc::Response::err(id, "no such window");
+        };
+        let Some(output) = self.shell.world().get::<OnOutput>(entity).map(|on| on.0) else {
+            return nekoland_ipc::Response::err(id, "window has no output");
+        };
+        crate::transaction::finish(self, "superseded by single");
+        self.shell.activate_single(output, entity);
+        crate::bridge::raise_window(self, entity);
+        crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(entity));
+        self.shell.relayout();
+        crate::transaction::begin(self, output, "single", None);
+        self.queue_redraw(output);
+        nekoland_ipc::Response::empty(id)
+    }
+
+    fn stage_split(
+        &mut self,
+        id: u64,
+        first: u64,
+        second: u64,
+        ratio: Option<nekoland_ipc::SplitRatio>,
+    ) -> nekoland_ipc::Response {
+        let (Some(first), Some(second)) = (
+            crate::bridge::entity_from_bits(first),
+            crate::bridge::entity_from_bits(second),
+        ) else {
+            return nekoland_ipc::Response::err(id, "no such window");
+        };
+        let Some(output) = self.shell.world().get::<OnOutput>(first).map(|on| on.0) else {
+            return nekoland_ipc::Response::err(id, "window has no output");
+        };
+        crate::transaction::finish(self, "superseded by split");
+        let ratio = match ratio {
+            Some(nekoland_ipc::SplitRatio::Third) => nekoland_shell::stage::Ratio::ONE_THIRD,
+            Some(nekoland_ipc::SplitRatio::TwoThirds) => nekoland_shell::stage::Ratio::TWO_THIRDS,
+            Some(nekoland_ipc::SplitRatio::Half) | None => nekoland_shell::stage::Ratio::ONE_HALF,
+        };
+        let area = self
+            .shell
+            .world()
+            .get::<WorkArea>(output)
+            .map(|area| area.0)
+            .unwrap_or_default();
+        let vertical = area.height > area.width;
+        let (first_rect, second_rect) = nekoland_shell::stage::split_rects(area, ratio, vertical);
+        if !self.split_fits(first, second, first_rect, second_rect, vertical) {
+            return nekoland_ipc::Response::err(
+                id,
+                "split would make a window smaller than 320 px",
+            );
+        }
+        self.shell.split(output, first, second, ratio);
+        crate::bridge::raise_window(self, first);
+        crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(first));
+        self.shell.relayout();
+        crate::transaction::begin(self, output, "split", None);
+        self.queue_redraw(output);
+        nekoland_ipc::Response::empty(id)
+    }
+
+    fn split_fits(
+        &self,
+        first: Entity,
+        second: Entity,
+        first_rect: ShellRect,
+        second_rect: ShellRect,
+        vertical: bool,
+    ) -> bool {
+        let minimum = |entity| {
+            let hint = self
+                .shell
+                .world()
+                .get::<SizeHints>(entity)
+                .map(|hints| {
+                    if vertical {
+                        hints.min.height
+                    } else {
+                        hints.min.width
+                    }
+                })
+                .unwrap_or(0.0);
+            320.0_f64.max(hint)
+        };
+        if vertical {
+            first_rect.height >= minimum(first) && second_rect.height >= minimum(second)
+        } else {
+            first_rect.width >= minimum(first) && second_rect.width >= minimum(second)
+        }
+    }
+
+    fn dump_world(&mut self) -> serde_json::Value {
+        let mut value = self.dump_status();
+        self.insert_world_state(value.as_object_mut().expect("dump object"));
+        value
+    }
+
+    fn dump_status(&mut self) -> serde_json::Value {
+        let osd = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ui::Osd>()
+            .cloned()
+            .unwrap_or_default();
+        let power_menu = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ui::PowerMenu>()
+            .cloned()
+            .unwrap_or_default();
+        let osk = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::osk::Osk>()
+            .cloned()
+            .unwrap_or_default();
+        let notifications = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::system::NotificationCenter>()
+            .cloned()
+            .unwrap_or_default();
+        let notification_banner = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::system::NotificationBanner>()
+            .cloned()
+            .unwrap_or_default();
+        let system = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::system::SystemStatus>()
+            .cloned()
+            .unwrap_or_default();
+        let control_center = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ControlCenter>()
+            .cloned()
+            .unwrap_or_default();
+        let power = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::system::Power>()
+            .copied()
+            .unwrap_or_default();
+        let lock = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::system::SessionLock>()
+            .copied()
+            .unwrap_or_default();
+        let xwayland = self.session.xwayland.as_ref().map(|xwayland| {
+            serde_json::json!({
+                "display": xwayland.display,
+                "running": xwayland.running,
+                "satellite": xwayland.satellite,
+            })
+        });
+        let osk_json = self.dump_osk(&osk);
+        let internal_field = self.dump_internal_field();
+        dump_system(DumpSystemInput {
+            system: &system,
+            control_center,
+            power,
+            lock,
+            locker_pid: self.lock.process.as_ref().map(|locker| locker.id()),
+            osd: &osd,
+            power_menu: &power_menu,
+            notifications: &notifications,
+            banner: &notification_banner,
+            xwayland,
+            osk: osk_json,
+            internal_field,
+        })
+    }
+
+    fn insert_world_state(&mut self, object: &mut serde_json::Map<String, serde_json::Value>) {
+        let config = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| config.0.clone())
+            .unwrap_or_default();
+        let input_devices = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::components::InputDevices>()
+            .cloned()
+            .unwrap_or_default();
+        let control_center = *self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ControlCenter>()
+            .unwrap_or(&nekoland_shell::ControlCenter::default());
+        let notification_center = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::system::NotificationPanel>()
+            .cloned()
+            .unwrap_or_default();
+        let (windows, outputs, ui_nodes) = {
+            let Nekoland { shell, runtime, .. } = self;
+            let world = shell.world();
+            (
+                dump_windows(world),
+                dump_outputs(world),
+                dump_ui(world, runtime.ui.widgets()),
+            )
+        };
+        let launchpad = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::apps::Launchpad>()
+            .cloned()
+            .unwrap_or_default();
+        let app_list = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::apps::AppList>()
+            .cloned()
+            .unwrap_or_default();
+        let window_list = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::components::WindowListState>()
+            .copied()
+            .unwrap_or_default();
+        let switcher = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::switcher::Switcher>()
+            .copied()
+            .unwrap_or_default();
+        let input = dump_input(&input_devices, &self.outputs.output_entities);
+        let ui_stats = self.dump_ui_stats();
+        let transaction = self.dump_transaction();
+        object.insert(
+            "control_center".to_owned(),
+            serde_json::json!({
+                "open": control_center.open,
+                "progress": control_center.progress,
+            }),
+        );
+        object.insert(
+            "launchpad".to_owned(),
+            serde_json::json!({
+                "open": launchpad.open,
+                "progress": launchpad.progress,
+                "page": launchpad.page,
+                "query": launchpad.query,
+                "context": launchpad.context_app,
+                "apps": app_list.entries.iter().map(|entry| serde_json::json!({
+                    "id": entry.id,
+                    "name": entry.name,
+                    "icon": entry.icon,
+                    "icon_path": entry.icon_path,
+                    "hidden": entry.hidden,
+                })).collect::<Vec<_>>(),
+            }),
+        );
+        object.insert(
+            "window_list".to_owned(),
+            serde_json::json!({
+                "progress": window_list.progress,
+                "thumbnails": windows.iter().filter_map(|window| {
+                    let id = window["id"].as_u64()?;
+                    let entity = crate::bridge::entity_from_bits(id)?;
+                    self.shell
+                        .world()
+                        .get::<nekoland_shell::components::ThumbnailRect>(entity)
+                        .map(|rect| serde_json::json!({
+                            "window": id,
+                            "rect": [rect.0.x, rect.0.y, rect.0.width, rect.0.height],
+                        }))
+                }).collect::<Vec<_>>(),
+            }),
+        );
+        object.insert(
+            "switcher".to_owned(),
+            serde_json::json!({
+                "active": switcher.active,
+                "visible": switcher.visible,
+                "selected": switcher.selected,
+            }),
+        );
+        object.insert(
+            "notification_center".to_owned(),
+            serde_json::json!({
+                "open": notification_center.open,
+                "progress": notification_center.progress,
+            }),
+        );
+        object.insert("windows".to_owned(), serde_json::json!(windows));
+        object.insert("outputs".to_owned(), serde_json::json!(outputs));
+        object.insert("ui".to_owned(), serde_json::json!(ui_nodes));
+        object.insert("input".to_owned(), input);
+        object.insert("ui_stats".to_owned(), ui_stats);
+        object.insert("transaction".to_owned(), transaction);
+        object.insert(
+            "keyboard_focus".to_owned(),
+            serde_json::json!(format!(
+                "{:?}",
+                self.shell
+                    .world()
+                    .get_resource::<nekoland_shell::KeyboardFocus>()
+                    .copied()
+                    .unwrap_or_default()
+                    .0
+            )),
+        );
+        object.insert(
+            "top_bar_menu".to_owned(),
+            serde_json::json!({
+                "open": self
+                    .shell.world()
+                    .get_resource::<nekoland_shell::ui::TopBarMenu>()
+                    .and_then(|menu| menu.open)
+                    .map(|menu| format!("{menu:?}")),
+                "opened_by": self
+                    .shell.world()
+                    .get_resource::<nekoland_shell::ui::TopBarMenu>()
+                    .map(|menu| format!("{:?}", menu.opened_by)),
+            }),
+        );
+        object.insert(
+            "config".to_owned(),
+            serde_json::json!({
+                "gestures": {
+                    "bottom_edge": config.gestures.bottom_edge,
+                    "top_edge": config.gestures.top_edge,
+                },
+            }),
+        );
+        object.insert(
+            "ui_cache".to_owned(),
+            serde_json::json!({
+                "icon_bytes": self.ui.cache.icon_bytes(),
+                "current_iteration": self.debug.stats.loop_iterations,
+            }),
+        );
+    }
+
+    fn dump_osk(&self, osk: &nekoland_shell::osk::Osk) -> serde_json::Value {
+        let geometry = self.outputs.first().and_then(|(entity, _)| {
+            self.shell.world().get::<OutputMode>(*entity).map(|mode| {
+                nekoland_shell::osk::geometry(
+                    ShellRect::new(
+                        0.0,
+                        0.0,
+                        mode.logical_size().width,
+                        mode.logical_size().height,
+                    ),
+                    osk,
+                )
+            })
+        });
+        serde_json::json!({
+            "visible": osk.visible,
+            "mode": format!("{:?}", osk.mode),
+            "form": format!("{:?}", osk.form),
+            "position": osk.position.map(|position| [position.x, position.y]),
+            "purpose": format!("{:?}", osk.purpose),
+            "sensitive": osk.sensitive,
+            "text_input_active": osk.text_input_active,
+            "focused_has_text_input": osk.focused_has_text_input,
+            "fcitx_available": osk.fcitx_available,
+            "preedit": osk.preedit,
+            "preedit_caret": osk.preedit_caret,
+            "candidates": osk.candidates,
+            "candidate_page": osk.candidate_page,
+            "candidate_selected": osk.candidate_selected,
+            "ime_name": osk.ime_name,
+            "ime_group": osk.ime_group,
+            "current_ime": osk.current_ime,
+            "layout": osk.layout.name,
+            "layer": osk.layer,
+            "shift": osk.shift,
+            "caps_lock": osk.caps_lock,
+            "preview": if osk.sensitive {
+                None
+            } else {
+                osk.pressed.and_then(|key| osk.label(key))
+            },
+            "alternate": osk.alternate.as_ref().map(|popup| {
+                serde_json::json!({
+                    "selected": popup.selected,
+                    "options": popup.options,
+                })
+            }),
+            "keys": geometry.map(|geometry| {
+                geometry.keys.into_iter().map(|key| {
+                    serde_json::json!({
+                        "label": key.label,
+                        "rect": Rect::new(
+                            key.rect.x as i32,
+                            key.rect.y as i32,
+                            key.rect.width as i32,
+                            key.rect.height as i32,
+                        ),
+                        "action": format!("{:?}", osk.action(key.id)),
+                    })
+                }).collect::<Vec<_>>()
+            }),
+        })
+    }
+
+    fn dump_internal_field(&self) -> serde_json::Value {
+        self.shell
+            .world()
+            .get_resource::<nekoland_shell::system::InternalFocus>()
+            .and_then(|focus| focus.0)
+            .and_then(|entity| {
+                self.shell
+                    .world()
+                    .get::<nekoland_shell::ui::UiTextField>(entity)
+                    .map(|field| {
+                        serde_json::json!({
+                            "focused": true,
+                            "length": field.value.chars().count(),
+                            "secret": field.secret,
+                        })
+                    })
+            })
+            .unwrap_or_else(|| serde_json::json!({ "focused": false }))
+    }
+
+    fn dump_transaction(&self) -> serde_json::Value {
+        self.transaction
+            .transactions
+            .active()
+            .map(|active| {
+                serde_json::json!({
+                    "id": active.id,
+                    "output": active.output.to_bits(),
+                    "reason": active.reason,
+                    "transform": active.transform.map(|transform| format!("{transform:?}")),
+                })
+            })
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    fn dump_ui_stats(&self) -> serde_json::Value {
+        let pixels: HashMap<Entity, (u32, u32)> = self.ui.top_bar_pixels().into_iter().collect();
+        let texture_sizes: HashMap<Entity, (u32, u32)> =
+            self.ui.top_bar_texture_sizes().into_iter().collect();
+        serde_json::json!({
+            "fonts_loaded": self.ui.fonts_loaded,
+            "top_bar_registered": self.ui.widget_count(),
+            "top_bars": self.ui.top_bar_rects().into_iter().map(|(output, rect)| {
+                serde_json::json!({
+                    "output": output.to_bits(),
+                    "rect": Rect::new(
+                        rect.x as i32,
+                        rect.y as i32,
+                        rect.width as i32,
+                        rect.height as i32,
+                    ),
+                    "pixels": pixels.get(&output).map(|pixels| [pixels.0, pixels.1]),
+                    "texture": texture_sizes.get(&output).map(|size| [size.0, size.1]),
+                })
+            }).collect::<Vec<_>>(),
+            "surfaces": self.ui.surface_stats().into_iter().map(
+                |(entity, output, kind, rect)| {
+                    serde_json::json!({
+                        "id": entity.to_bits(),
+                        "output": output.to_bits(),
+                        "kind": kind.name(),
+                        "rect": Rect::new(
+                            rect.x as i32,
+                            rect.y as i32,
+                            rect.width as i32,
+                            rect.height as i32,
+                        ),
+                    })
+                }
+            ).collect::<Vec<_>>(),
+            "egui_paints": self.ui.paint_stats().into_iter().map(
+                |(output, kind, paints, total_us, max_us, last_iteration)| {
+                    serde_json::json!({
+                        "output": output.to_bits(),
+                        "kind": kind.name(),
+                        "paints": paints,
+                        "total_us": total_us,
+                        "max_us": max_us,
+                        "last_iteration": last_iteration,
+                    })
+                }
+            ).collect::<Vec<_>>(),
+        })
+    }
+
+    fn windows_info(&mut self) -> Vec<WindowInfo> {
+        let Nekoland { shell, runtime, .. } = self;
+        let world = shell.world();
+        let windows: Vec<_> = world
+            .try_query_filtered::<
+                (Entity, &AppInfo, &OnOutput, &LayoutRect, &TargetStates),
+                (With<nekoland_shell::components::Window>, Without<Unmapped>),
+            >()
+            .map(|mut query| query.iter(world).collect())
+            .unwrap_or_default();
+        let output_names: HashMap<Entity, String> = runtime
+            .outputs
+            .iter()
+            .filter_map(|(entity, _)| {
+                world
+                    .get::<nekoland_shell::components::OutputInfo>(*entity)
+                    .map(|info| (*entity, info.name.clone()))
+            })
+            .collect();
+        windows
+            .into_iter()
+            .map(|(entity, app, output, layout, states)| WindowInfo {
+                id: entity.to_bits(),
+                app_id: app.app_id.clone(),
+                title: app.title.clone(),
+                output: output_names.get(&output.0).cloned().unwrap_or_default(),
+                rect: Rect::new(
+                    layout.0.x as i32,
+                    layout.0.y as i32,
+                    layout.0.width as i32,
+                    layout.0.height as i32,
+                ),
+                states: state_list(*states),
+            })
+            .collect()
+    }
+
+    fn stats_json(&mut self) -> Stats {
+        let mut result = self.debug.stats.clone();
+        result.armed_timers = self.shell.timer_mut().armed_names();
+        result.registered_timers = self.loop_timer.registered();
+        result.timer_registration_total = self.loop_timer.registration_total();
+        result.layout_updates = self.shell.layout_updates();
+        result.rss_kb = rss_kb();
+        result.threads = thread_stats();
+        result.frames = frame_stats(&self.backend);
+        result
+    }
+}
+
+struct DumpSystemInput<'a> {
+    system: &'a nekoland_shell::system::SystemStatus,
+    control_center: nekoland_shell::ControlCenter,
+    power: nekoland_shell::system::Power,
+    lock: nekoland_shell::system::SessionLock,
+    locker_pid: Option<u32>,
+    osd: &'a nekoland_shell::ui::Osd,
+    power_menu: &'a nekoland_shell::ui::PowerMenu,
+    notifications: &'a nekoland_shell::system::NotificationCenter,
+    banner: &'a nekoland_shell::system::NotificationBanner,
+    xwayland: Option<serde_json::Value>,
+    osk: serde_json::Value,
+    internal_field: serde_json::Value,
+}
+
+fn dump_system(input: DumpSystemInput<'_>) -> serde_json::Value {
+    let DumpSystemInput {
+        system,
+        control_center,
+        power,
+        lock,
+        locker_pid,
+        osd,
+        power_menu,
+        notifications,
+        banner,
+        xwayland,
+        osk,
+        internal_field,
+    } = input;
+    serde_json::json!({
+        "system": {
+            "battery": {
+                "present": system.battery.present,
+                "percent": system.battery.percent,
+                "state": format!("{:?}", system.battery.state),
+            },
+            "network": {
+                "available": system.network.available,
+                "enabled": system.network.enabled,
+                "connected": system.network.connected,
+                "strength": system.network.strength,
+                "scanning": system.network.scanning,
+                "connecting": system.network.connecting,
+                "networks": system.network.networks,
+                "error": system.network.error,
+            },
+            "bluetooth": {
+                "available": system.bluetooth.available,
+                "enabled": system.bluetooth.enabled,
+            },
+            "volume": {
+                "available": system.volume.available,
+                "percent": system.volume.percent,
+                "muted": system.volume.muted,
+            },
+            "backlight": {
+                "available": system.backlight.available,
+                "percent": system.backlight.percent,
+            },
+            "page": format!("{:?}", control_center.page),
+            "password_ssid": system.password_ssid,
+            "do_not_disturb": system.do_not_disturb,
+        },
+        "power": {
+            "state": format!("{:?}", power.state),
+            "inhibited": power.inhibited,
+        },
+        "lock": {
+            "state": format!("{:?}", lock.state),
+            "pid": locker_pid,
+        },
+        "osd": {
+            "visible": osd.visible,
+            "text": osd.text,
+            "value": osd.value,
+        },
+        "power_menu": {
+            "open": power_menu.open,
+        },
+        "notifications": {
+            "items": notifications.items.iter().map(|notification| serde_json::json!({
+                "id": notification.id,
+                "app_name": notification.app_name,
+                "summary": notification.summary,
+                "body": notification.body,
+                "urgency": notification.urgency,
+                "actions": notification.actions,
+            })).collect::<Vec<_>>(),
+            "banner": banner.visible,
+            "banner_id": banner.notification.as_ref().map(|notification| notification.id),
+        },
+        "xwayland": xwayland,
+        "osk": osk,
+        "internal_field": internal_field,
+    })
+}
+
+fn dump_windows(world: &bevy_ecs::prelude::World) -> Vec<serde_json::Value> {
+    world
+        .try_query_filtered::<(
+            Entity,
+            &AppInfo,
+            &OnOutput,
+            Option<&TargetRect>,
+            Option<&LayoutRect>,
+            &TargetStates,
+        ), (With<nekoland_shell::components::Window>, Without<Unmapped>)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .map(|(entity, app, output, target, layout, states)| {
+                    serde_json::json!({
+                        "id": entity.to_bits(),
+                        "app_id": app.app_id,
+                        "title": app.title,
+                        "output": output.0.to_bits(),
+                        "target": target.map(|rect| Rect::new(
+                            rect.0.x as i32,
+                            rect.0.y as i32,
+                            rect.0.width as i32,
+                            rect.0.height as i32,
+                        )),
+                        "layout": layout.map(|rect| Rect::new(
+                            rect.0.x as i32,
+                            rect.0.y as i32,
+                            rect.0.width as i32,
+                            rect.0.height as i32,
+                        )),
+                        "states": state_list(*states),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn dump_outputs(world: &bevy_ecs::prelude::World) -> Vec<serde_json::Value> {
+    world
+        .try_query::<(Entity, &OutputStage, &WorkArea)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .map(|(entity, stage, area)| {
+                    serde_json::json!({
+                    "id": entity.to_bits(),
+                    "stage": stage_name(stage.0.mode.kind()),
+                    "work_area": Rect::new(
+                        area.0.x as i32,
+                        area.0.y as i32,
+                        area.0.width as i32,
+                        area.0.height as i32,
+                    ),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn dump_ui<'a>(
+    world: &bevy_ecs::prelude::World,
+    widgets: impl Iterator<Item = (nekoland_shell::ui::SurfaceKind, &'a nekoland_ui::Widget)>,
+) -> Vec<serde_json::Value> {
+    let _ = world;
+    widgets
+        .map(|(kind, widget)| {
+            serde_json::json!({
+                "id": 0,
+                "layer": kind.layer(),
+                "z": 0,
+                "rect": Rect::new(
+                    widget.rect.min.x as i32,
+                    widget.rect.min.y as i32,
+                    widget.rect.width() as i32,
+                    widget.rect.height() as i32,
+                ),
+                "visible": true,
+                "fill": null,
+                "text": widget.text,
+                "image": null,
+                "action": widget.action_label,
+            })
+        })
+        .collect()
+}
+
+fn dump_input(
+    devices: &nekoland_shell::components::InputDevices,
+    output_entities: &HashMap<String, Entity>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "physical_keyboard": devices.has_physical_keyboard(),
+        "touchscreens": devices.touchscreens.iter().map(|(device, output)| {
+            serde_json::json!({
+                "device": device,
+                "output": output_entities.iter().find_map(|(name, entity)| {
+                    (*entity == *output).then_some(name.clone())
+                }),
+            })
+        }).collect::<Vec<_>>(),
+        "pointer": devices.pointer,
+        "tablet_tools": devices.tablet_tools.len(),
+    })
+}
+
+fn frame_stats(backend: &Backend) -> std::collections::BTreeMap<String, nekoland_ipc::FrameStats> {
+    match backend {
+        Backend::Headless(backend) => backend
+            .outputs
+            .iter()
+            .map(|output| {
+                (
+                    output.name.clone(),
+                    nekoland_ipc::FrameStats {
+                        rendered: output.frames_rendered,
+                        skipped: output.frames_skipped,
+                        cpu_us_avg: output.cpu_us_avg(),
+                        cpu_us_max: output.cpu_us_max,
+                    },
+                )
+            })
+            .collect(),
+        Backend::Tty(backend) => backend
+            .outputs
+            .iter()
+            .map(|output| {
+                (
+                    output.name.clone(),
+                    nekoland_ipc::FrameStats {
+                        rendered: output.frames_rendered,
+                        skipped: output.frames_skipped,
+                        cpu_us_avg: output.cpu_us_avg(),
+                        cpu_us_max: output.cpu_us_max,
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+fn transform_name(transform: Transform) -> &'static str {
+    match transform {
+        Transform::Normal => "normal",
+        Transform::_90 => "90",
+        Transform::_180 => "180",
+        Transform::_270 => "270",
+        Transform::Flipped => "flipped",
+        Transform::Flipped90 => "flipped-90",
+        Transform::Flipped180 => "flipped-180",
+        Transform::Flipped270 => "flipped-270",
+    }
+}
+
+fn stage_name(kind: nekoland_shell::stage::StageKind) -> &'static str {
+    match kind {
+        nekoland_shell::stage::StageKind::Canvas => "canvas",
+        nekoland_shell::stage::StageKind::Single => "single",
+        nekoland_shell::stage::StageKind::Split => "split",
+        nekoland_shell::stage::StageKind::Overview => "overview",
+    }
+}
+
+fn state_list(states: TargetStates) -> Vec<String> {
+    let mut result = Vec::new();
+    if states.activated {
+        result.push("activated".to_owned());
+    }
+    if states.fullscreen {
+        result.push("fullscreen".to_owned());
+    }
+    if states.maximized {
+        result.push("maximized".to_owned());
+    }
+    if states.tiled {
+        result.push("tiled".to_owned());
+    }
+    if states.suspended {
+        result.push("suspended".to_owned());
+    }
+    result
+}
+
+fn rss_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|text| {
+            text.split_whitespace()
+                .nth(1)
+                .and_then(|value| value.parse::<u64>().ok())
+                .map(|pages| pages * 4)
+        })
+        .unwrap_or(0)
+}
+
+fn thread_stats() -> Vec<nekoland_ipc::ThreadStats> {
+    let mut stats = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
+        return stats;
+    };
+    for entry in entries.flatten() {
+        let tid = entry
+            .file_name()
+            .to_string_lossy()
+            .parse::<u32>()
+            .unwrap_or(0);
+        let name = entry
+            .path()
+            .join("comm")
+            .pipe(std::fs::read_to_string)
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_default();
+        let ctxt = entry
+            .path()
+            .join("status")
+            .pipe(std::fs::read_to_string)
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("voluntary_ctxt_switches:"))
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .and_then(|value| value.parse().ok())
+            })
+            .unwrap_or(0);
+        stats.push(nekoland_ipc::ThreadStats {
+            tid,
+            name,
+            voluntary_ctxt_switches: ctxt,
+        });
+    }
+    stats
+}

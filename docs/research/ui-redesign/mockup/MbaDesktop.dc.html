@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MacBook Air 桌面和通知气泡</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1280px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="compact" focus="editor" touch="{{ false }}" w="{{ 1280 }}" h="{{ 800 }}" hint-size="1280px,800px"></dc-import>
+
+  <div style="position: absolute; right: 8px; top: 36px; width: 360px; box-sizing: border-box; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30)">
+    <button type="button" aria-label="关闭通知" style="position: absolute; left: -9px; top: -9px; width: 22px; height: 22px; margin: 0; padding: 0; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 11px; background: #323743; color: #F2F4F8; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4)">
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+    </button>
+    <div style="display: flex; gap: 10px">
+      <span aria-hidden="true" style="flex: none; width: 36px; height: 36px; border-radius: 8px; background: #E8663C; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+        <div style="display: flex; justify-content: space-between; font-size: 11px; line-height: 14px; color: #A8AFBC"><span>Firefox</span><span>现在</span></div>
+        <div style="margin-top: 2px; font-size: 13px; line-height: 18px; font-weight: 600">下载完成</div>
+        <div style="font-size: 13px; line-height: 18px; color: #CDD1D9">Inter-4.1.zip 已保存到“下载”。</div>
+      </div>
+    </div>
+    <div style="display: flex; gap: 8px">
+      <button type="button" style="flex: 1; height: 28px; margin: 0; padding: 0 12px; border: 0; border-radius: 8px; background: #272B34; color: #F2F4F8; font: inherit; font-size: 13px">打开</button>
+      <button type="button" style="flex: 1; height: 28px; margin: 0; padding: 0 12px; border: 0; border-radius: 8px; background: #272B34; color: #F2F4F8; font: inherit; font-size: 13px">在文件夹中显示</button>
+    </div>
+  </div>
+
+  <svg aria-hidden="true" width="22" height="26" viewBox="0 0 22 26" style="position: absolute; left: 1068px; top: 70px"><path d="M2 2l15 11.2-6.6 1.1 3.9 7.8-2.9 1.4-3.9-7.9L2 20.3z" fill="#FFFFFF" stroke="#000000" stroke-width="1.3" stroke-linejoin="round"></path></svg>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

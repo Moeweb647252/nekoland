@@ -1,0 +1,194 @@
+use std::os::unix::io::AsFd;
+
+use anyhow::Context;
+use wayland_client::{
+    Connection, Dispatch, QueueHandle,
+    protocol::{
+        wl_buffer, wl_compositor, wl_display, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    },
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+
+struct State {
+    running: bool,
+    configured: bool,
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    surface: Option<wl_surface::WlSurface>,
+    buffer: Option<wl_buffer::WlBuffer>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for State {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+        {
+            match interface.as_str() {
+                "wl_compositor" => {
+                    state.compositor =
+                        Some(registry.bind::<wl_compositor::WlCompositor, _, _>(name, 4, qh, ()));
+                }
+                "wl_shm" => {
+                    state.shm = Some(registry.bind::<wl_shm::WlShm, _, _>(name, 1, qh, ()));
+                }
+                "zwlr_layer_shell_v1" => {
+                    state.layer_shell = Some(
+                        registry.bind::<zwlr_layer_shell_v1::ZwlrLayerShellV1, _, _>(
+                            name,
+                            4,
+                            qh,
+                            (),
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_shell_v1::ZwlrLayerShellV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &zwlr_layer_shell_v1::ZwlrLayerShellV1,
+        _: zwlr_layer_shell_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
+                layer.ack_configure(serial);
+                state.configured = true;
+                if let (Some(surface), Some(buffer)) = (&state.surface, &state.buffer) {
+                    surface.attach(Some(buffer), 0, 0);
+                    surface.damage(0, 0, 640, 50);
+                    surface.commit();
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => state.running = false,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_display::WlDisplay, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_display::WlDisplay,
+        _: wl_display::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore wl_compositor::WlCompositor);
+wayland_client::delegate_noop!(State: ignore wl_surface::WlSurface);
+wayland_client::delegate_noop!(State: ignore wl_shm::WlShm);
+wayland_client::delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
+wayland_client::delegate_noop!(State: ignore wl_buffer::WlBuffer);
+
+fn main() -> anyhow::Result<()> {
+    let mut exclusive = 50;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--exclusive" => exclusive = args.next().context("--exclusive")?.parse()?,
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+    }
+
+    let connection = Connection::connect_to_env().context("connect to Wayland")?;
+    let mut queue = connection.new_event_queue();
+    let qh = queue.handle();
+    connection.display().get_registry(&qh, ());
+    let mut state = State {
+        running: true,
+        configured: false,
+        compositor: None,
+        shm: None,
+        layer_shell: None,
+        surface: None,
+        buffer: None,
+    };
+    for _ in 0..3 {
+        queue.roundtrip(&mut state)?;
+    }
+    let compositor = state.compositor.clone().context("wl_compositor missing")?;
+    let shm = state.shm.clone().context("wl_shm missing")?;
+    let shell = state.layer_shell.clone().context("layer shell missing")?;
+    let surface = compositor.create_surface(&qh, ());
+    let layer = shell.get_layer_surface(
+        &surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Top,
+        "neko.layer".to_owned(),
+        &qh,
+        (),
+    );
+    layer.set_size(640, 50);
+    layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top);
+    layer.set_exclusive_zone(exclusive);
+    layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
+    surface.commit();
+    state.surface = Some(surface);
+    state.buffer = Some(make_buffer(&shm, &qh));
+
+    while state.running && !state.configured {
+        queue.blocking_dispatch(&mut state)?;
+    }
+    while state.running {
+        queue.blocking_dispatch(&mut state)?;
+    }
+    Ok(())
+}
+
+fn make_buffer(shm: &wl_shm::WlShm, qh: &QueueHandle<State>) -> wl_buffer::WlBuffer {
+    let width = 640usize;
+    let height = 50usize;
+    let stride = width * 4;
+    let size = stride * height;
+    let mut file = tempfile::tempfile().unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let mut writer = std::io::BufWriter::new(&mut file);
+        for _ in 0..width * height {
+            writer.write_all(&[40, 220, 80, 255]).unwrap();
+        }
+        writer.flush().unwrap();
+    }
+    let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
+    pool.create_buffer(
+        0,
+        width as i32,
+        height as i32,
+        stride as i32,
+        wl_shm::Format::Argb8888,
+        qh,
+        (),
+    )
+}

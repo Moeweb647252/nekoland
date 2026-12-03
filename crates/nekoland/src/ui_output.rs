@@ -1,0 +1,564 @@
+//! Per-output egui context shared by every compositor-drawn surface.
+
+use std::time::Duration;
+
+use egui::{ClippedPrimitive, Pos2, RawInput, Rect, TexturesDelta, Vec2, ViewportId, ViewportInfo};
+use nekoland_shell::{UiAction, ui::Density};
+
+use crate::{ui_renderer::UiPainter, ui_runtime::SurfaceKey};
+
+pub struct PaintResult {
+    pub rect: Rect,
+    pub pixels: (u32, u32),
+    pub pixels_per_point: f32,
+    pub primitives: Vec<ClippedPrimitive>,
+    pub textures_delta: TexturesDelta,
+    pub repaint_delay: Duration,
+    pub widgets: Vec<nekoland_ui::Widget>,
+}
+
+pub struct OutputUi {
+    ctx: egui::Context,
+    painter: Option<UiPainter>,
+    fonts: nekoland_ui::FontSet,
+    icons: nekoland_ui::IconCache,
+    system_theme: egui::Theme,
+    mutation: u64,
+    density: Density,
+    theme: nekoland_ui::Theme,
+    time: f64,
+    max_texture_side: usize,
+}
+
+impl OutputUi {
+    pub fn new(painter: UiPainter) -> Self {
+        let max_texture_side = painter.max_texture_side().max(512);
+        Self {
+            ctx: egui::Context::default(),
+            painter: Some(painter),
+            fonts: nekoland_ui::FontSet::default(),
+            icons: nekoland_ui::IconCache::default(),
+            system_theme: egui::Theme::Dark,
+            mutation: 0,
+            density: Density::Compact,
+            theme: nekoland_ui::Theme::resolve(&Default::default(), true),
+            time: 0.0,
+            max_texture_side,
+        }
+    }
+
+    pub fn context(&self) -> &egui::Context {
+        &self.ctx
+    }
+
+    pub fn painter_mut(&mut self) -> &mut UiPainter {
+        self.painter.as_mut().expect("output has an egui painter")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_without_painter() -> Self {
+        Self {
+            ctx: egui::Context::default(),
+            painter: None,
+            fonts: nekoland_ui::FontSet::default(),
+            icons: nekoland_ui::IconCache::default(),
+            system_theme: egui::Theme::Dark,
+            mutation: 0,
+            density: Density::Compact,
+            theme: nekoland_ui::Theme::resolve(&Default::default(), true),
+            time: 0.0,
+            max_texture_side: 2048,
+        }
+    }
+
+    pub fn set_fonts(&mut self, fonts: nekoland_ui::FontSet) {
+        if self.fonts == fonts {
+            return;
+        }
+        self.fonts = fonts;
+        self.mutation = self.mutation.saturating_add(1);
+        if self.fonts.any() {
+            self.ctx.set_fonts(self.fonts.definitions());
+        }
+    }
+
+    pub fn mutation(&self) -> u64 {
+        self.mutation
+    }
+
+    pub fn set_system_theme(&mut self, theme: egui::Theme) {
+        if self.system_theme == theme {
+            return;
+        }
+        self.system_theme = theme;
+        self.mutation = self.mutation.saturating_add(1);
+    }
+
+    pub fn set_theme(&mut self, theme: nekoland_ui::Theme, density: Density) {
+        if self.theme == theme && self.density == density {
+            return;
+        }
+        self.theme = theme;
+        self.density = density;
+        self.ctx
+            .set_visuals(nekoland_ui::theme_visuals(theme, density));
+    }
+
+    pub fn set_time(&mut self, time: Duration) {
+        self.time = time.as_secs_f64();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        key: SurfaceKey,
+        size: Vec2,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+        track_hover: bool,
+        paint: impl FnMut(
+            &mut egui::Ui,
+            Density,
+            nekoland_ui::Theme,
+            &mut Vec<nekoland_ui::Widget>,
+            &mut Vec<UiAction>,
+            &mut nekoland_ui::IconCache,
+            bool,
+        ),
+    ) -> (PaintResult, Vec<UiAction>) {
+        self.run_at(
+            ViewportId::from_hash_of(key),
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            track_hover,
+            paint,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_at(
+        &mut self,
+        viewport: ViewportId,
+        size: Vec2,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+        track_hover: bool,
+        mut paint: impl FnMut(
+            &mut egui::Ui,
+            Density,
+            nekoland_ui::Theme,
+            &mut Vec<nekoland_ui::Widget>,
+            &mut Vec<UiAction>,
+            &mut nekoland_ui::IconCache,
+            bool,
+        ),
+    ) -> (PaintResult, Vec<UiAction>) {
+        self.set_theme(theme, density);
+        let mut raw = RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(self.time),
+            predicted_dt: 1.0 / 60.0,
+            focused: true,
+            events: std::mem::take(events),
+            max_texture_side: Some(self.max_texture_side),
+            ..Default::default()
+        };
+        raw.viewports.insert(
+            viewport,
+            ViewportInfo {
+                native_pixels_per_point: Some(scale.max(0.1)),
+                inner_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        );
+        let mut widgets = Vec::new();
+        let mut clicked = Vec::new();
+        let mut icons = std::mem::take(&mut self.icons);
+        let out = self.ctx.run_ui(raw, |ui| {
+            paint(
+                ui,
+                density,
+                theme,
+                &mut widgets,
+                &mut clicked,
+                &mut icons,
+                track_hover,
+            )
+        });
+        self.icons = icons;
+        let repaint_delay = out
+            .viewport_output
+            .get(&viewport)
+            .map(|output| output.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        let primitives = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        (
+            PaintResult {
+                rect: Rect::from_min_size(Pos2::ZERO, size),
+                pixels: (
+                    (size.x * out.pixels_per_point).ceil() as u32,
+                    (size.y * out.pixels_per_point).ceil() as u32,
+                ),
+                pixels_per_point: out.pixels_per_point,
+                primitives,
+                textures_delta: out.textures_delta,
+                repaint_delay,
+                widgets,
+            },
+            clicked,
+        )
+    }
+
+    pub fn top_bar(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::TopBarState,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let height = nekoland_ui::top_bar_height(view, self.density);
+        let track_hover = events
+            .iter()
+            .any(|event| matches!(event, egui::Event::PointerMoved(_)));
+        self.run(
+            key,
+            Vec2::new(view.width, height),
+            self.density,
+            self.theme,
+            scale,
+            events,
+            track_hover,
+            |ui, density, theme, widgets, clicked, icons, track_hover| {
+                nekoland_ui::paint_top_bar(
+                    ui,
+                    view,
+                    density,
+                    theme,
+                    widgets,
+                    clicked,
+                    track_hover,
+                    icons,
+                );
+            },
+        )
+    }
+
+    pub fn control_center(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::ControlCenterState,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_control_center(
+                    ui, view, density, theme, widgets, clicked, false,
+                );
+            },
+        )
+    }
+
+    pub fn notification_center(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::NotificationCenterState,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_notification_center(
+                    ui, view, density, theme, widgets, clicked, false,
+                );
+            },
+        )
+    }
+
+    pub fn menu(
+        &mut self,
+        key: SurfaceKey,
+        model: &nekoland_shell::ui::MenuModel,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(model.width(), model.height().max(1.0));
+        self.run(
+            key,
+            size,
+            model.density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_menu(ui, model, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn osd(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::OsdView,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_osd(ui, view, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn banner(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::BannerView,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_banner(ui, view, density, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn power_dialog(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::PowerDialogView,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            view.density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_power_dialog(ui, view, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn title_bar(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::TitleBarView,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            true,
+            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_title_bar(ui, view, density, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn launchpad(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::LaunchpadState,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_launchpad(ui, view, density, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn window_list(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::WindowListView,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            true,
+            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_window_list(ui, view, density, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn switcher(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::SwitcherView,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_switcher(ui, view, theme, widgets, clicked);
+            },
+        )
+    }
+
+    pub fn osk(
+        &mut self,
+        key: SurfaceKey,
+        view: &nekoland_ui::OskView,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+    ) -> (PaintResult, Vec<UiAction>) {
+        let size = Vec2::new(view.width, view.height);
+        self.run(
+            key,
+            size,
+            density,
+            theme,
+            scale,
+            events,
+            false,
+            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+                nekoland_ui::paint_osk(ui, view, density, theme, widgets, clicked);
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekoland_shell::ui::SurfaceKind;
+
+    #[test]
+    fn first_frame_after_scale_change_uses_new_layout_size() {
+        let mut output = OutputUi::new_without_painter();
+        let key = SurfaceKey {
+            output: nekoland_shell::bevy_ecs::prelude::Entity::PLACEHOLDER,
+            kind: SurfaceKind::TopBar,
+        };
+        let mut first_rect = None;
+        for scale in [1.0, 1.5] {
+            let mut events = Vec::new();
+            let (mut paint, _) = output.run_at(
+                ViewportId::from_hash_of(key),
+                Vec2::new(320.0, 28.0),
+                Density::Comfortable,
+                nekoland_ui::Theme::resolve(&Default::default(), true),
+                scale,
+                &mut events,
+                false,
+                |ui, _, _, _, _, _, _| {
+                    first_rect = Some(ui.available_rect_before_wrap());
+                },
+            );
+            paint.textures_delta.clear();
+            assert_eq!(
+                paint.pixels,
+                if scale == 1.0 { (320, 28) } else { (480, 42) }
+            );
+        }
+        let space = first_rect.unwrap().size();
+        assert!(
+            (space.x - 320.0).abs() < 0.5,
+            "first layout after 1.5 was {space:?}"
+        );
+        assert!(
+            (space.y - 28.0).abs() < 0.5,
+            "first layout after 1.5 was {space:?}"
+        );
+    }
+}

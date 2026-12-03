@@ -1,0 +1,598 @@
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{Compositor, assert_golden, ensure_testclient_by_name};
+use nekoland_ipc::{InjectCommand, TouchCommand};
+
+fn pointer(compositor: &Compositor, command: nekoland_ipc::PointerCommand) {
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Pointer(command),
+        ))
+        .unwrap();
+}
+
+#[test]
+fn canvas_matches_golden() {
+    let compositor = Compositor::start(&[]).unwrap();
+    compositor.clock_advance(16).unwrap();
+    let shot = compositor.runtime_dir().join("canvas-m3.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    assert_golden(&shot, "canvas.png").unwrap();
+}
+
+#[test]
+fn touch_output_shows_a_resize_grip_on_floating_windows() {
+    let compositor = Compositor::start_with_output(&[], "640x480@60:touch").unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.grip",
+                "--title",
+                "Grip",
+                "--color",
+                "30,90,200,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.grip"))
+        .unwrap();
+    let rect = windows
+        .iter()
+        .find(|window| window.app_id == "neko.grip")
+        .unwrap()
+        .rect;
+    compositor
+        .wait_until(
+            |dump| {
+                dump["ui_cache"]["icon_bytes"]
+                    .as_u64()
+                    .is_some_and(|bytes| bytes > 0)
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let shot = compositor.runtime_dir().join("touch-grip.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let right = (rect.x + rect.width).clamp(0, width as i32) as u32;
+    let bottom = (rect.y + rect.height).clamp(0, height as i32) as u32;
+    let grip_visible = (bottom.saturating_sub(26)..bottom).any(|y| {
+        (right.saturating_sub(26)..right).any(|x| {
+            let offset = ((y * width + x) * 4) as usize;
+            pixels[offset..offset + 4]
+                .iter()
+                .take(3)
+                .all(|channel| *channel > 150)
+        })
+    });
+    assert!(
+        grip_visible,
+        "touch output did not draw the resize grip at the window corner"
+    );
+}
+
+#[test]
+fn overview_matches_golden_and_shows_window_preview() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.overview",
+                "--title",
+                "Overview Window",
+                "--color",
+                "220,90,60,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.overview")
+        })
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Overview,
+        ))
+        .unwrap();
+    compositor
+        .wait_for_stage_with("overview", |dump| {
+            dump.get("windows")
+                .and_then(|windows| windows.as_array())
+                .is_some_and(|windows| {
+                    !windows.is_empty()
+                        && windows.iter().all(|window| {
+                            window
+                                .get("states")
+                                .and_then(|states| states.as_array())
+                                .is_some_and(|states| {
+                                    !states.iter().any(|state| state == "activated")
+                                })
+                        })
+                })
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let shot = compositor.runtime_dir().join("overview-m3.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    assert_golden(&shot, "overview.png").unwrap();
+}
+
+#[test]
+fn overview_card_tap_restores_floating_window() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.card",
+                "--title",
+                "Card",
+                "--color",
+                "80,120,220,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.card"))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Overview,
+        ))
+        .unwrap();
+    compositor.wait_for_stage("overview").unwrap();
+    let dump = compositor
+        .wait_for_stage_with("overview", |dump| {
+            dump["window_list"]["thumbnails"]
+                .as_array()
+                .is_some_and(|thumbnails| !thumbnails.is_empty())
+        })
+        .unwrap();
+    let thumb = &dump["window_list"]["thumbnails"][0];
+    let rect = serde_json::from_value::<[f64; 4]>(thumb["rect"].clone()).unwrap();
+    let x = rect[0] + rect[2] * 0.5;
+    let y = rect[1] + rect[3] * 0.5;
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(TouchCommand::Down { slot: 0, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor.wait_for_stage("canvas").unwrap();
+}
+
+#[test]
+fn pointer_drags_the_title_bar_and_double_click_maximizes() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.pointer",
+                "--title",
+                "Pointer",
+                "--color",
+                "70,140,90,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.pointer"))
+        .unwrap();
+    let before = windows
+        .iter()
+        .find(|window| window.app_id == "neko.pointer")
+        .unwrap()
+        .rect;
+    compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces.iter().any(|surface| {
+                            surface["kind"]
+                                .as_str()
+                                .is_some_and(|kind| kind.starts_with("TitleBar"))
+                        })
+                    })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let title_bar_paints = |dump: &serde_json::Value| {
+        dump["ui_stats"]["egui_paints"]
+            .as_array()
+            .and_then(|paints| paints.iter().find(|paint| paint["kind"] == "TitleBar"))
+            .and_then(|paint| paint["paints"].as_u64())
+            .unwrap_or(0)
+    };
+    let shot = compositor.runtime_dir().join("title-bar-pointer.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-artifacts/title-bar-pointer.png");
+    std::fs::copy(&shot, &artifact).unwrap();
+    let x = before.x as f64 + before.width as f64 * 0.5;
+    let y = before.y as f64 + 20.0;
+    pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+    compositor.clock_advance(16).unwrap();
+    let paints_before_drag = title_bar_paints(&compositor.dump().unwrap());
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion {
+            x: x + 80.0,
+            y: y + 60.0,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    let moved = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.app_id == "neko.pointer")
+                .is_some_and(|window| window.rect.x > before.x + 40)
+        })
+        .unwrap();
+    let moved = moved
+        .iter()
+        .find(|window| window.app_id == "neko.pointer")
+        .unwrap()
+        .rect;
+    let after_dump = compositor.dump().unwrap();
+    assert_eq!(
+        title_bar_paints(&after_dump),
+        paints_before_drag,
+        "moving a window repainted its title bar"
+    );
+    let x = moved.x as f64 + moved.width as f64 * 0.5;
+    let y = moved.y as f64 + 20.0;
+    for _ in 0..2 {
+        pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+        pointer(
+            &compositor,
+            nekoland_ipc::PointerCommand::Button {
+                button: "left".to_owned(),
+                action: nekoland_ipc::ButtonAction::Press,
+            },
+        );
+        pointer(
+            &compositor,
+            nekoland_ipc::PointerCommand::Button {
+                button: "left".to_owned(),
+                action: nekoland_ipc::ButtonAction::Release,
+            },
+        );
+    }
+    compositor.wait_for_stage("single").unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui"].as_array().is_some_and(|nodes| {
+                    nodes.iter().any(|node| {
+                        node["layer"] == "TitleBar" && node["text"].as_str() == Some("▢")
+                    })
+                })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let origin = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces.iter().find(|surface| {
+                surface["kind"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("TitleBar"))
+            })
+        })
+        .and_then(|surface| {
+            Some((
+                surface["rect"]["x"].as_f64()?,
+                surface["rect"]["y"].as_f64()?,
+            ))
+        })
+        .unwrap();
+    let restore = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["layer"] == "TitleBar" && node["text"].as_str() == Some("▢"))
+        .unwrap();
+    let restore_x = origin.0
+        + restore["rect"]["x"].as_f64().unwrap()
+        + restore["rect"]["width"].as_f64().unwrap() * 0.5;
+    let restore_y = origin.1
+        + restore["rect"]["y"].as_f64().unwrap()
+        + restore["rect"]["height"].as_f64().unwrap() * 0.5;
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion {
+            x: restore_x,
+            y: restore_y,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    compositor.wait_for_stage("canvas").unwrap();
+}
+
+#[test]
+fn title_bar_matches_the_window_rect_while_the_open_animation_settles() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.align",
+                "--title",
+                "Align",
+                "--color",
+                "70,140,90,255",
+            ],
+        )
+        .unwrap();
+    for _ in 0..40 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let windows = compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.align"))
+        .unwrap();
+    let rect = windows
+        .iter()
+        .find(|window| window.app_id == "neko.align")
+        .unwrap()
+        .rect;
+    let dump = compositor.dump().unwrap();
+    let title = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]
+        .clone();
+    let title_rect = nekoland_ipc::Rect::new(
+        title["x"].as_i64().unwrap() as i32,
+        title["y"].as_i64().unwrap() as i32,
+        title["width"].as_i64().unwrap() as i32,
+        title["height"].as_i64().unwrap() as i32,
+    );
+    assert_eq!(
+        title_rect.x, rect.x,
+        "title bar x is offset from the window"
+    );
+    assert_eq!(
+        title_rect.y, rect.y,
+        "title bar y is offset from the window"
+    );
+    assert_eq!(title_rect.width, rect.width, "title bar width differs");
+
+    let shot = compositor.runtime_dir().join("title-bar-align.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let pixel = |x: i32, y: i32| {
+        let offset = ((y as u32 * width + x as u32) * 4) as usize;
+        pixels[offset..offset + 4]
+            .try_into()
+            .map(|rgba: [u8; 4]| rgba)
+            .unwrap()
+    };
+    let center_x = rect.x + rect.width / 2;
+    let top = rect.y;
+    let title = pixel(center_x, top + 8);
+    assert!(
+        title[0] < 120 && title[1] < 120 && title[2] < 120,
+        "title bar is missing at the window's top edge: {title:?}"
+    );
+    let outside = pixel(center_x, (top - 8).max(0));
+    assert!(
+        outside != title,
+        "title bar is shifted {top}px down from the window's top edge"
+    );
+    let _ = height;
+}
+
+#[test]
+fn dragging_to_the_left_edge_shows_a_snap_preview() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.snap",
+                "--title",
+                "Snap",
+                "--color",
+                "70,140,90,255",
+            ],
+        )
+        .unwrap();
+    let _windows = compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.snap"))
+        .unwrap();
+    let _second = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.snap-other",
+                "--title",
+                "Snap Other",
+                "--color",
+                "140,90,70,255",
+            ],
+        )
+        .unwrap();
+    let all = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.snap-other")
+        })
+        .unwrap();
+    let dragged = all
+        .iter()
+        .find(|window| window.app_id == "neko.snap-other")
+        .unwrap()
+        .clone();
+    let rect = dragged.rect;
+    let x = rect.x as f64 + rect.width as f64 * 0.5;
+    let y = rect.y as f64 + 15.0;
+    pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion { x: 6.0, y },
+    );
+    compositor.clock_advance(16).unwrap();
+    let shot = compositor.runtime_dir().join("snap-preview.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-artifacts/snap-preview.png");
+    std::fs::copy(&shot, &artifact).unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let mut accent_pixels = 0;
+    for y in 0..height {
+        for x in 0..width / 2 {
+            let offset = ((y * width + x) * 4) as usize;
+            let [r, g, b, _] = &pixels[offset..offset + 4] else {
+                continue;
+            };
+            if *b > *r && *b > *g && (*g as u16) < 140 {
+                accent_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        accent_pixels > 400,
+        "left-edge snap preview did not render ({accent_pixels} accent pixels)"
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    let output = compositor
+        .wait_for_stage("split")
+        .expect("left-edge drop did not enter split");
+    let work = output[0].work_area;
+    let vertical = work.height > work.width;
+    let window = compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.id == dragged.id
+                    && if vertical {
+                        window.rect.y == work.y && window.rect.height == work.height / 2
+                    } else {
+                        window.rect.x == work.x && window.rect.width == work.width / 2
+                    }
+            })
+        })
+        .unwrap()
+        .into_iter()
+        .find(|window| window.id == dragged.id)
+        .unwrap();
+    if vertical {
+        assert_eq!(window.rect.y, work.y);
+        assert_eq!(window.rect.height, work.height / 2);
+        assert_eq!(window.rect.x, work.x);
+        assert_eq!(window.rect.width, work.width);
+    } else {
+        assert_eq!(window.rect.x, work.x);
+        assert_eq!(window.rect.width, work.width / 2);
+        assert_eq!(window.rect.y, work.y);
+        assert_eq!(window.rect.height, work.height);
+    }
+}
+
+#[test]
+fn long_power_press_opens_menu_framework() {
+    let compositor = Compositor::start(&[]).unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(InjectCommand::PowerButton(
+            nekoland_ipc::PowerButtonCommand::Press,
+        )))
+        .unwrap();
+    compositor.clock_advance(900).unwrap();
+    compositor.msg(nekoland_ipc::Command::Dump).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let dump = compositor.dump().unwrap();
+        if dump["power_menu"]["open"].as_bool() == Some(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["power_menu"]["open"].as_bool(), Some(true));
+    compositor
+        .msg(nekoland_ipc::Command::Inject(InjectCommand::PowerButton(
+            nekoland_ipc::PowerButtonCommand::Release,
+        )))
+        .unwrap();
+    let shot = compositor.runtime_dir().join("power-menu.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let (_, _, pixels) = common::read_png(&shot).unwrap();
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[0] > 120 && pixel[1] < 90 && pixel[2] < 90),
+        "power menu did not render"
+    );
+}

@@ -1,0 +1,10 @@
+# Started by nekoland-session after nekoland exits (09 §9).
+# Ported from niri's resources/niri-shutdown.target. niri is licensed under
+# GPL-3.0.
+[Unit]
+Description=Shutdown running nekoland session
+DefaultDependencies=no
+StopWhenUnneeded=true
+
+Conflicts=graphical-session.target graphical-session-pre.target
+After=graphical-session.target graphical-session-pre.target

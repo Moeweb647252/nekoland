@@ -1,0 +1,46 @@
+GL: llvmpipe (LLVM 19.1.7, 256 bits) / OpenGL ES 3.2 Mesa 25.0.7-2+deb13u1
+
+== compact (2000x1200 @ 1.5) ==
+surface        size(px)     cold cpu/gpu ms   redraw cpu/gpu ms   one-change cpu/gpu ms
+TopBar          2000x42       0.72 / 0.61         0.02 / 0.40          0.02 / 0.45  
+WifiMenu         534x459      0.91 / 1.30         0.03 / 1.04          0.07 / 1.07  
+ControlCenter    594x465      0.49 / 1.60         0.03 / 1.55          0.03 / 1.59  
+Launchpad       2000x1200     4.74 / 4.21         0.06 / 1.57          0.07 / 1.54  
+
+== comfortable (2000x1200 @ 1.5) ==
+surface        size(px)     cold cpu/gpu ms   redraw cpu/gpu ms   one-change cpu/gpu ms
+TopBar          2000x54       0.49 / 0.55         0.02 / 0.44          0.03 / 0.51  
+WifiMenu         534x687      0.96 / 1.43         0.03 / 1.32          0.08 / 1.33  
+ControlCenter    594x555      0.46 / 1.70         0.04 / 1.79          0.04 / 1.83  
+Launchpad       2000x1200     3.16 / 3.35         0.07 / 1.79          0.07 / 1.79  
+
+-- viewports --
+[compact] font atlas upload on each surface's first pass: TopBar: 5510 px (partial); WifiMenu: 13870 px (partial); ControlCenter: 5660 px (partial); Launchpad: 524288 px (full atlas)
+[compact] control-centre focus before/after other viewports ran: Some(id_A0E2) / Some(id_A0E2)
+[comfortable] font atlas upload on each surface's first pass: TopBar: 7843 px (partial); WifiMenu: 18538 px (partial); ControlCenter: 7480 px (partial); Launchpad: 524288 px (full atlas)
+[comfortable] control-centre focus before/after other viewports ran: Some(id_A0E2) / Some(id_A0E2)
+
+-- idle --
+[compact] frames until repaint_delay == MAX: no input 3, after a toggle 17, after hovering a bar item 3
+[comfortable] frames until repaint_delay == MAX: no input 3, after a toggle 17, after hovering a bar item 3
+
+-- GL state --
+[compact] composite before vs after an egui paint: 0 differing bytes of 9600000
+[comfortable] composite before vs after an egui paint: 0 differing bytes of 9600000
+
+-- input parity --
+[compact] Touch: wifi=false dnd=true brightness=0.75 wifi_menu=true launched=Some("终端") (frames: 2/2/2)
+[compact] Pointer: wifi=false dnd=true brightness=0.75 wifi_menu=true launched=Some("终端") (frames: 2/2/2)
+[compact] Keyboard: wifi=false dnd=true brightness=0.75 wifi_menu=true launched=Some("终端") (frames: 2/3/8)
+[compact] same outcome across touch / pointer / keyboard: true (keyboard search launched something: true)
+[comfortable] Touch: wifi=false dnd=true brightness=0.75 wifi_menu=true launched=Some("终端") (frames: 2/2/2)
+[comfortable] Pointer: wifi=false dnd=true brightness=0.75 wifi_menu=true launched=Some("终端") (frames: 2/2/2)
+[comfortable] Keyboard: wifi=false dnd=true brightness=0.75 wifi_menu=true launched=Some("终端") (frames: 2/3/8)
+[comfortable] same outcome across touch / pointer / keyboard: true (keyboard search launched something: true)
+
+-- memory (RSS / PSS, MiB) --
+start            3.1 / 1.4
+after EGL+GLES   87.7 / 84.4
+after font mmap  87.8 / 84.6
+after compact     178.9 / 175.6
+after comfortable 197.4 / 194.1

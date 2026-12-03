@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>顶栏</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 100%; height: {{h}}px; box-sizing: border-box; padding: 0 {{edge}}px; display: flex; align-items: center; justify-content: space-between; background: rgba(0, 0, 0, 0.25); color: #FFFFFF; font-family: Inter, 'Noto Sans SC', sans-serif; font-size: {{fs}}px; line-height: 1">
+  <div style="display: flex; align-items: center; gap: 2px; height: 100%">
+    <button type="button" aria-label="系统菜单" style="width: {{iw}}px; height: {{ih}}px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: {{bgSys}}; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center">
+      <svg aria-hidden="true" width="{{logo}}" height="{{logo}}" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M4 19V4.6l4.7 3.9a9 9 0 0 1 6.6 0L20 4.6V19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM7.6 14a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0-2.8 0zM13.6 14a1.4 1.4 0 1 0 2.8 0a1.4 1.4 0 1 0-2.8 0z"></path></svg>
+    </button>
+    <button type="button" style="height: {{ih}}px; margin: 0; padding: 0 {{ipx}}px; border: 0; border-radius: 6px; background: {{bgApp}}; color: inherit; font: inherit; font-weight: 600; display: flex; align-items: center; white-space: nowrap">{{app}}</button>
+    <button type="button" style="height: {{ih}}px; margin: 0; padding: 0 {{ipx}}px; border: 0; border-radius: 6px; background: {{bgWin}}; color: inherit; font: inherit; display: flex; align-items: center; white-space: nowrap">窗口</button>
+  </div>
+  <sc-if value="{{notch}}" hint-placeholder-val="{{ false }}">
+    <div aria-hidden="true" style="position: absolute; left: 50%; top: 0; width: 184px; height: 32px; margin-left: -92px; background: #000000; border-radius: 0 0 12px 12px"></div>
+  </sc-if>
+  <div style="display: flex; align-items: center; gap: 2px; height: 100%">
+    <sc-if value="{{touch}}" hint-placeholder-val="{{ true }}">
+      <button type="button" aria-label="屏幕键盘" style="width: {{iw}}px; height: {{ih}}px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: {{bgOsk}}; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center">
+        <svg aria-hidden="true" width="{{ic}}" height="{{ic}}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M10 13h4"></path></svg>
+      </button>
+    </sc-if>
+    <button type="button" aria-label="输入法：中文" style="width: {{iw}}px; height: {{ih}}px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: {{bgIme}}; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center">中</button>
+    <button type="button" aria-label="Wi-Fi：Home-5G" style="width: {{iw}}px; height: {{ih}}px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: {{bgWifi}}; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center">
+      <svg aria-hidden="true" width="{{ic}}" height="{{ic}}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"></path></svg>
+    </button>
+    <button type="button" aria-label="电量 76%" style="width: {{batW}}px; height: {{ih}}px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: {{bgBat}}; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; gap: 6px; font-variant-numeric: tabular-nums">
+      <span>76%</span>
+      <svg aria-hidden="true" width="{{bw}}" height="{{bh}}" viewBox="0 0 28 14"><rect x="1" y="1" width="23" height="12" rx="3.5" fill="none" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.6"></rect><rect x="3.2" y="3.2" width="14.4" height="7.6" rx="1.8" fill="currentColor"></rect><path d="M26.2 5.2v3.6" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.8" stroke-linecap="round"></path></svg>
+    </button>
+    <button type="button" aria-label="控制中心" style="width: {{iw}}px; height: {{ih}}px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: {{bgCc}}; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center">
+      <svg aria-hidden="true" width="{{ic}}" height="{{ic}}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12a3 3 0 0 1 0 6H6a3 3 0 0 1 0-6zM6 14h12a3 3 0 0 1 0 6H6a3 3 0 0 1 0-6z"></path><circle cx="16" cy="7" r="1.2" fill="currentColor"></circle><circle cx="8" cy="17" r="1.2" fill="currentColor"></circle></svg>
+    </button>
+    <button type="button" aria-label="通知中心" style="width: {{clockW}}px; height: {{ih}}px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: {{bgClock}}; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; white-space: nowrap; font-variant-numeric: tabular-nums">12月2日 周三 14:32</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"size":{"editor":"enum","options":["comfortable","compact"],"default":"comfortable"},"app":{"editor":"text","default":"文本编辑器"},"open":{"editor":"enum","options":["","system","app","window","osk","ime","wifi","battery","cc","clock"],"default":""},"touch":{"editor":"boolean","default":true},"notch":{"editor":"boolean","default":false},"$preview":{"width":1333,"height":36}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const compact = (this.props.size ?? 'comfortable') === 'compact';
+    const notch = this.props.notch ?? false;
+    const open = this.props.open ?? '';
+    const bg = (k) => (open === k ? 'rgba(255, 255, 255, 0.24)' : 'transparent');
+    return {
+      h: notch ? 32 : (compact ? 28 : 36),
+      fs: compact ? 13 : 15,
+      ih: compact ? 22 : 30,
+      iw: compact ? 28 : 40,
+      ipx: compact ? 8 : 10,
+      ic: compact ? 16 : 18,
+      edge: compact ? 6 : 8,
+      logo: compact ? 16 : 19,
+      bw: compact ? 22 : 25,
+      bh: compact ? 11 : 12.5,
+      batW: compact ? 70 : 84,
+      clockW: compact ? 146 : 168,
+      app: this.props.app ?? '文本编辑器',
+      touch: this.props.touch ?? true,
+      notch,
+      bgSys: bg('system'), bgApp: bg('app'), bgWin: bg('window'),
+      bgOsk: bg('osk'), bgIme: bg('ime'), bgWifi: bg('wifi'),
+      bgBat: bg('battery'), bgCc: bg('cc'), bgClock: bg('clock')
+    };
+  }
+}
+</script>
+</body>
+</html>

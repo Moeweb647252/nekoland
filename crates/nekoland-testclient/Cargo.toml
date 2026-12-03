@@ -1,0 +1,52 @@
+[package]
+name = "nekoland-testclient"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+tempfile.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+zbus.workspace = true
+
+[[bin]]
+name = "toplevel"
+path = "src/bin/toplevel.rs"
+
+[[bin]]
+name = "idle"
+path = "src/bin/idle.rs"
+
+[[bin]]
+name = "animated"
+path = "src/bin/animated.rs"
+
+[[bin]]
+name = "layer"
+path = "src/bin/layer.rs"
+
+[[bin]]
+name = "uinput-touch"
+path = "src/bin/uinput_touch.rs"
+
+[[bin]]
+name = "dbus-mock"
+path = "src/bin/dbus_mock.rs"
+
+[[bin]]
+name = "lock-client"
+path = "src/bin/lock_client.rs"
+
+[[bin]]
+name = "image-copy-client"
+path = "src/bin/image_copy_client.rs"
+
+[[bin]]
+name = "name-owner"
+path = "src/bin/name_owner.rs"

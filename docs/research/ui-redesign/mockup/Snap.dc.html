@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>拖到左边缘分屏</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; background: radial-gradient(60% 70% at 18% 30%, rgba(92, 110, 214, 0.42), rgba(92, 110, 214, 0) 70%), radial-gradient(50% 60% at 84% 78%, rgba(168, 92, 190, 0.34), rgba(168, 92, 190, 0) 70%), radial-gradient(38% 42% at 64% 16%, rgba(70, 150, 200, 0.22), rgba(70, 150, 200, 0) 70%), linear-gradient(135deg, #151B2B 0%, #2A2340 100%); font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <div style="position: absolute; left: 704px; top: 112px">
+    <dc-import name="Win" title="notes.md" kind="editor" focused="{{ false }}" size="comfortable" w="{{ 560 }}" h="{{ 470 }}" grip="{{ true }}" color="#D99528" hint-size="560px,470px"></dc-import>
+  </div>
+  <div style="position: absolute; left: 1290px; top: 160px">
+    <dc-import name="Win" title="misaka@yunluo: ~/ui-spike" kind="terminal" focused="{{ false }}" size="comfortable" w="{{ 520 }}" h="{{ 380 }}" grip="{{ true }}" color="#30343C" hint-size="520px,380px"></dc-import>
+  </div>
+
+  <div aria-hidden="true" style="position: absolute; left: 8px; top: 44px; width: 650px; height: 748px; box-sizing: border-box; border-radius: 12px; background: rgba(47, 111, 224, 0.18); border: 2px solid rgba(91, 147, 240, 0.85)"></div>
+
+  <div style="position: absolute; left: -150px; top: 150px; opacity: 0.94">
+    <dc-import name="Win" title="窗口管理 — Mozilla Firefox" kind="browser" focused="{{ true }}" size="comfortable" w="{{ 560 }}" h="{{ 500 }}" grip="{{ true }}" color="#E8663C" hint-size="560px,500px"></dc-import>
+  </div>
+
+  <div style="position: absolute; left: 0; top: 0; width: 100%">
+    <dc-import name="TopBar" size="comfortable" app="Firefox" touch="{{ true }}" hint-size="100%,36px"></dc-import>
+  </div>
+
+  <div aria-hidden="true" style="position: absolute; left: 4px; top: 148px; width: 44px; height: 44px; box-sizing: border-box; border-radius: 22px; background: rgba(255, 255, 255, 0.22); border: 2px solid rgba(255, 255, 255, 0.75)"></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

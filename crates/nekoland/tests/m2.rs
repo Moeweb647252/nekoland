@@ -1,0 +1,1223 @@
+mod common;
+
+use nekoland_ipc::{Command, SplitRatio, StageCommand, TransformArg};
+
+fn spawn_pair(compositor: &common::Compositor) -> (common::TestChild, common::TestChild) {
+    let client = common::ensure_testclient().unwrap();
+    let first = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.split.first", "--color", "220,40,40,255"],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.split.first")
+        })
+        .unwrap();
+    let second = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.split.second", "--color", "40,80,220,255"],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.split.second")
+        })
+        .unwrap();
+    (first, second)
+}
+
+fn window_rects(dump: &serde_json::Value, id: u64) -> (nekoland_ipc::Rect, nekoland_ipc::Rect) {
+    let window = dump["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|window| window["id"].as_u64() == Some(id))
+        .unwrap();
+    let read =
+        |key: &str| serde_json::from_value::<nekoland_ipc::Rect>(window[key].clone()).unwrap();
+    (read("target"), read("layout"))
+}
+
+fn bring_to_single(compositor: &common::Compositor, app_id: &str) {
+    let id = compositor
+        .windows()
+        .unwrap()
+        .iter()
+        .find(|window| window.app_id == app_id)
+        .unwrap()
+        .id;
+    compositor
+        .msg(Command::Stage(StageCommand::Single { id }))
+        .unwrap();
+}
+
+#[test]
+fn split_layout_and_rotation_use_physical_mode_size() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let (mut first_client, mut second_client) = spawn_pair(&compositor);
+    let windows = compositor.wait_for(|windows| windows.len() == 2).unwrap();
+    let first = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.first")
+        .unwrap();
+    let second = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.second")
+        .unwrap();
+
+    compositor
+        .msg(Command::Stage(StageCommand::Split {
+            first: first.id,
+            second: second.id,
+            ratio: Some(SplitRatio::Half),
+        }))
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.app_id == "neko.split.first")
+                .is_some_and(|window| window.rect.width == 640)
+        })
+        .unwrap();
+    let first = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.first")
+        .unwrap();
+    let second = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.second")
+        .unwrap();
+    assert_eq!(first.rect, nekoland_ipc::Rect::new(0, 28, 640, 772));
+    assert_eq!(second.rect, nekoland_ipc::Rect::new(652, 28, 628, 772));
+
+    compositor
+        .msg(Command::Rotate {
+            output: "headless-1".to_owned(),
+            transform: TransformArg::Rotate90,
+        })
+        .unwrap();
+    let outputs = compositor
+        .wait_for_outputs(|outputs| {
+            outputs[0].work_area.to_array() == [0, 28, 800, 1252] && outputs[0].transform == "90"
+        })
+        .unwrap();
+    assert_eq!(outputs[0].mode, "1280x800@60");
+    assert_eq!(outputs[0].transform, "90");
+    assert_eq!(outputs[0].work_area.to_array(), [0, 28, 800, 1252]);
+
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.app_id == "neko.split.first")
+                .is_some_and(|window| window.rect == nekoland_ipc::Rect::new(0, 28, 800, 626))
+        })
+        .unwrap();
+    let first = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.first")
+        .unwrap();
+    let second = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.second")
+        .unwrap();
+    assert_eq!(first.rect, nekoland_ipc::Rect::new(0, 28, 800, 626));
+    assert_eq!(second.rect, nekoland_ipc::Rect::new(0, 666, 800, 614));
+
+    let rotated = compositor.runtime_dir().join("rotated.png");
+    compositor.screenshot(Some("headless-1"), &rotated).unwrap();
+    let (width, height, _) = common::read_png(&rotated).unwrap();
+    assert_eq!((width, height), (800, 1280));
+
+    compositor
+        .msg(Command::Rotate {
+            output: "headless-1".to_owned(),
+            transform: TransformArg::Rotate180,
+        })
+        .unwrap();
+    let outputs = compositor
+        .wait_for_outputs(|outputs| outputs[0].transform == "180")
+        .unwrap();
+    assert_eq!(outputs[0].mode, "1280x800@60");
+    assert_eq!(outputs[0].work_area.to_array(), [0, 28, 1280, 772]);
+
+    let upright = compositor.runtime_dir().join("upright.png");
+    compositor.screenshot(Some("headless-1"), &upright).unwrap();
+    let (width, height, _) = common::read_png(&upright).unwrap();
+    assert_eq!((width, height), (1280, 800));
+
+    let _ = first_client.kill();
+    let _ = first_client.wait();
+    let _ = second_client.kill();
+    let _ = second_client.wait();
+}
+
+#[test]
+fn rotation_waits_for_touches_and_preserves_layer_work_area() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let layer_client = common::ensure_testclient_by_name("layer").unwrap();
+    let mut layer = compositor
+        .spawn_client(&layer_client, &["--exclusive", "50"])
+        .unwrap();
+    compositor
+        .wait_for_outputs(|outputs| outputs[0].work_area.to_array() == [0, 50, 640, 430])
+        .unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut window = compositor
+        .spawn_client(&client, &["--app-id", "neko.rotate.touch"])
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.rotate.touch")
+        })
+        .unwrap();
+    let window_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.rotate.touch")
+        .unwrap()
+        .id;
+    assert!(
+        windows
+            .iter()
+            .find(|window| window.id == window_id)
+            .unwrap()
+            .rect
+            .width
+            < 640
+    );
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 320.0,
+            y: 260.0,
+        })
+        .unwrap();
+    compositor
+        .msg(Command::Rotate {
+            output: "headless-1".to_owned(),
+            transform: TransformArg::Rotate90,
+        })
+        .unwrap();
+    let outputs = compositor.outputs().unwrap();
+    assert_eq!(outputs[0].transform, "normal");
+    assert_eq!(outputs[0].work_area.to_array(), [0, 50, 640, 430]);
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let outputs = compositor
+        .wait_for_outputs(|outputs| {
+            outputs[0].transform == "90" && outputs[0].work_area.to_array() == [0, 50, 480, 590]
+        })
+        .unwrap();
+    assert_eq!(outputs[0].work_area.to_array(), [0, 50, 480, 590]);
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.id == window_id)
+                .is_some_and(|window| window.rect.width < 480)
+        })
+        .unwrap();
+    assert!(
+        windows
+            .iter()
+            .find(|window| window.id == window_id)
+            .unwrap()
+            .rect
+            .height
+            < 640
+    );
+
+    let _ = window.kill();
+    let _ = window.wait();
+    let _ = layer.kill();
+    let _ = layer.wait();
+}
+
+#[test]
+fn transaction_deadline_releases_unresponsive_client() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut first = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.late",
+                "--ignore-configure",
+                "--color",
+                "200,60,60,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.late"))
+        .unwrap();
+    let mut second = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.ready", "--color", "60,60,200,255"],
+        )
+        .unwrap();
+    let windows = compositor.wait_for(|windows| windows.len() == 2).unwrap();
+    let late = windows
+        .iter()
+        .find(|window| window.app_id == "neko.late")
+        .unwrap()
+        .id;
+    let ready = windows
+        .iter()
+        .find(|window| window.app_id == "neko.ready")
+        .unwrap()
+        .id;
+    compositor
+        .msg(Command::Stage(StageCommand::Split {
+            first: late,
+            second: ready,
+            ratio: Some(SplitRatio::Half),
+        }))
+        .unwrap();
+
+    let initial = compositor.msg(Command::Dump).unwrap();
+    let (_, initial_late_layout) = window_rects(&initial, late);
+    let (_, initial_ready_layout) = window_rects(&initial, ready);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        let dump = compositor.msg(Command::Dump).unwrap();
+        let (target, _) = window_rects(&dump, late);
+        if target.width == 640 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let dump = compositor.msg(Command::Dump).unwrap();
+    let (late_target, late_layout) = window_rects(&dump, late);
+    let (_, ready_layout) = window_rects(&dump, ready);
+    assert_eq!(late_target, nekoland_ipc::Rect::new(0, 28, 640, 772));
+    assert_eq!(late_layout, initial_late_layout);
+    assert_eq!(ready_layout, initial_ready_layout);
+
+    compositor.clock_advance(299).unwrap();
+    let dump = compositor.msg(Command::Dump).unwrap();
+    assert_eq!(window_rects(&dump, late).1.width, initial_late_layout.width);
+
+    compositor.clock_advance(1).unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.id == late)
+                .is_some_and(|window| window.rect.width == 640)
+        })
+        .unwrap();
+    assert_eq!(
+        windows
+            .iter()
+            .find(|window| window.id == ready)
+            .unwrap()
+            .rect,
+        nekoland_ipc::Rect::new(652, 28, 628, 772)
+    );
+
+    let _ = first.kill();
+    let _ = first.wait();
+    let _ = second.kill();
+    let _ = second.wait();
+}
+
+fn bottom_swipe(compositor: &common::Compositor, start: (f64, f64), end: (f64, f64)) {
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: start.0,
+            y: start.1,
+        })
+        .unwrap();
+    compositor.clock_advance(100).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: end.0,
+            y: end.1,
+        })
+        .unwrap();
+    compositor.clock_advance(100).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+}
+
+#[test]
+fn bottom_edge_swipe_returns_to_canvas_without_reaching_client() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let report = compositor.runtime_dir().join("gesture-touch.txt");
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.gesture",
+                "--touch-report",
+                report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.gesture"))
+        .unwrap();
+
+    bottom_swipe(&compositor, (320.0, 470.0), (320.0, 240.0));
+    let outputs = compositor
+        .wait_for_outputs(|outputs| outputs[0].stage == "canvas")
+        .unwrap();
+    assert_eq!(outputs[0].stage, "canvas");
+    assert!(
+        !report.exists(),
+        "system gesture was forwarded to the client"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn paused_bottom_swipe_opens_overview() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(&client, &["--app-id", "neko.pause"])
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.pause"))
+        .unwrap();
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 320.0,
+            y: 470.0,
+        })
+        .unwrap();
+    compositor.clock_advance(200).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 320.0,
+            y: 430.0,
+        })
+        .unwrap();
+    compositor.clock_advance(200).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 320.0,
+            y: 420.0,
+        })
+        .unwrap();
+    compositor.clock_advance(160).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+
+    let outputs = compositor
+        .wait_for_outputs(|outputs| outputs[0].stage == "overview")
+        .unwrap();
+    assert_eq!(outputs[0].stage, "overview");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn background_animated_window_stops_receiving_frames() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let animated = common::ensure_testclient_by_name("animated").unwrap();
+    let report = compositor.runtime_dir().join("animated-background.txt");
+    let mut animated_child = compositor
+        .spawn_client(
+            &animated,
+            &["--animated", "--report", report.to_str().unwrap()],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.animated")
+        })
+        .unwrap();
+    let animated_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.animated")
+        .unwrap()
+        .id;
+
+    for _ in 0..20 {
+        if report.exists() && std::fs::read_to_string(&report).unwrap().lines().count() >= 2 {
+            break;
+        }
+        compositor.clock_advance(20).unwrap();
+    }
+    assert!(report.exists(), "animated client never received a frame");
+
+    let client = common::ensure_testclient().unwrap();
+    let mut cover = compositor
+        .spawn_client(&client, &["--app-id", "neko.cover"])
+        .unwrap();
+    let cover_id = compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.cover"))
+        .unwrap()
+        .into_iter()
+        .find(|window| window.app_id == "neko.cover")
+        .unwrap()
+        .id;
+    compositor
+        .msg(Command::Stage(StageCommand::Single { id: cover_id }))
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.app_id == "neko.animated" && window.states.iter().any(|s| s == "suspended")
+            })
+        })
+        .unwrap();
+    for _ in 0..10 {
+        compositor.clock_advance(20).unwrap();
+    }
+    let before = std::fs::read_to_string(&report).unwrap().lines().count();
+    for _ in 0..3 {
+        compositor.clock_advance(20).unwrap();
+    }
+    let after = std::fs::read_to_string(&report).unwrap().lines().count();
+    assert!(
+        after <= before + 1,
+        "background client kept receiving frames: {before} -> {after}"
+    );
+
+    compositor
+        .msg(Command::Stage(StageCommand::Single { id: animated_id }))
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.app_id == "neko.animated"
+                    && !window.states.iter().any(|state| state == "suspended")
+            })
+        })
+        .unwrap();
+    for _ in 0..20 {
+        compositor.clock_advance(20).unwrap();
+        if std::fs::read_to_string(&report).unwrap().lines().count() > after {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let resumed = std::fs::read_to_string(&report).unwrap().lines().count();
+    assert!(resumed > after, "foreground client did not resume frames");
+
+    let _ = animated_child.kill();
+    let _ = animated_child.wait();
+    let _ = cover.kill();
+    let _ = cover.wait();
+}
+
+#[test]
+fn divider_drag_snaps_and_collapses_split() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let (mut first_client, mut second_client) = spawn_pair(&compositor);
+    let windows = compositor.wait_for(|windows| windows.len() == 2).unwrap();
+    let first = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.first")
+        .unwrap()
+        .id;
+    let second = windows
+        .iter()
+        .find(|window| window.app_id == "neko.split.second")
+        .unwrap()
+        .id;
+    compositor
+        .msg(Command::Stage(StageCommand::Split {
+            first,
+            second,
+            ratio: Some(SplitRatio::Half),
+        }))
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.id == first)
+                .is_some_and(|window| window.rect.width == 640)
+        })
+        .unwrap();
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 640.0,
+            y: 400.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 820.0,
+            y: 400.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.id == first)
+                .is_some_and(|window| window.rect.width == 853)
+        })
+        .unwrap();
+    assert_eq!(
+        windows
+            .iter()
+            .find(|window| window.id == second)
+            .unwrap()
+            .rect,
+        nekoland_ipc::Rect::new(865, 28, 415, 772)
+    );
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 853.0,
+            y: 400.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 1240.0,
+            y: 400.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let outputs = compositor
+        .wait_for_outputs(|outputs| outputs[0].stage == "single")
+        .unwrap();
+    assert_eq!(outputs[0].stage, "single");
+
+    let _ = first_client.kill();
+    let _ = first_client.wait();
+    let _ = second_client.kill();
+    let _ = second_client.wait();
+}
+
+#[test]
+fn touching_split_side_moves_keyboard_focus() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let first_report = compositor.runtime_dir().join("split-first-keys.txt");
+    let second_report = compositor.runtime_dir().join("split-second-keys.txt");
+    let mut first = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.focus.first",
+                "--report",
+                first_report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    let mut second = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.focus.second",
+                "--report",
+                second_report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    let windows = compositor.wait_for(|windows| windows.len() == 2).unwrap();
+    let first_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.focus.first")
+        .unwrap()
+        .id;
+    let second_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.focus.second")
+        .unwrap()
+        .id;
+    compositor
+        .msg(Command::Stage(StageCommand::Split {
+            first: first_id,
+            second: second_id,
+            ratio: Some(SplitRatio::Half),
+        }))
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.id == first_id)
+                .is_some_and(|window| window.rect.width == 640)
+        })
+        .unwrap();
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 700.0,
+            y: 300.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor.inject_key("h").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !second_report.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second split side did not receive keyboard focus"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!first_report.exists());
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 1,
+            x: 200.0,
+            y: 300.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 1 })
+        .unwrap();
+    compositor.inject_key("i").unwrap();
+    while !first_report.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first split side did not regain keyboard focus"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let _ = first.kill();
+    let _ = first.wait();
+    let _ = second.kill();
+    let _ = second.wait();
+}
+
+#[test]
+fn top_edge_swipe_opens_control_center() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.quick", "--color", "40,140,50,255"],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.quick"))
+        .unwrap();
+    let before = compositor.runtime_dir().join("quick-before.png");
+    compositor.screenshot(Some("headless-1"), &before).unwrap();
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 320.0,
+            y: 4.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 320.0,
+            y: 240.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let dump = compositor.msg(Command::Dump).unwrap();
+        if dump["control_center"]["open"].as_bool() == Some(true) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "control center did not open: {dump}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    compositor.clock_advance(20).unwrap();
+
+    let opened = compositor.runtime_dir().join("quick-open.png");
+    compositor.screenshot(Some("headless-1"), &opened).unwrap();
+    let (width, _, before_pixels) = common::read_png(&before).unwrap();
+    let (_, _, opened_pixels) = common::read_png(&opened).unwrap();
+    let dump = compositor.msg(Command::Dump).unwrap();
+    let panel = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .cloned()
+        .expect("control center surface");
+    let panel_x = panel["rect"]["x"].as_f64().unwrap();
+    let panel_y = panel["rect"]["y"].as_f64().unwrap();
+    let panel_width = panel["rect"]["width"].as_f64().unwrap();
+    let panel_height = panel["rect"]["height"].as_f64().unwrap();
+    let sample_x = (panel_x + panel_width * 0.5) as usize;
+    let sample_y = (panel_y + panel_height * 0.5) as usize;
+    let before_panel = &before_pixels[(sample_y * width as usize + sample_x) * 4..][..4];
+    let opened_panel = &opened_pixels[(sample_y * width as usize + sample_x) * 4..][..4];
+    assert!(
+        opened_panel != before_panel,
+        "control center panel did not cover the window: {opened_panel:?}"
+    );
+    assert_ne!(before_panel, opened_panel);
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 1,
+            x: 320.0,
+            y: 300.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 1,
+            x: 320.0,
+            y: 140.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 1 })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let dump = compositor.msg(Command::Dump).unwrap();
+        if dump["control_center"]["open"].as_bool() == Some(false) {
+            assert_eq!(dump["control_center"]["progress"].as_f64(), Some(0.0));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "control center did not close: {dump}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    compositor.clock_advance(20).unwrap();
+    let closed = compositor.runtime_dir().join("quick-closed.png");
+    compositor.screenshot(Some("headless-1"), &closed).unwrap();
+    let (_, _, closed_pixels) = common::read_png(&closed).unwrap();
+    let closed_panel = &closed_pixels[(sample_y * width as usize + sample_x) * 4..][..4];
+    assert!(
+        closed_panel
+            .iter()
+            .zip(before_panel)
+            .all(|(closed, before)| closed.abs_diff(*before) <= 2),
+        "control center panel was not erased after closing: {closed_panel:?}"
+    );
+    assert!(
+        closed_panel != opened_panel,
+        "control center screenshot did not change after closing"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn config_hot_reload_is_debounced_and_keeps_last_good_value() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("config.toml");
+    std::fs::write(&config_path, "[gestures]\nbottom_edge = 20\n").unwrap();
+    let compositor =
+        common::Compositor::start(&["--config", config_path.to_str().unwrap()]).unwrap();
+    let dump = compositor.msg(Command::Dump).unwrap();
+    assert_eq!(dump["config"]["gestures"]["bottom_edge"], 20);
+
+    std::fs::write(&config_path, "[gestures]\nbottom_edge = 32\n").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        compositor.clock_advance(150).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let dump = compositor.msg(Command::Dump).unwrap();
+        if dump["config"]["gestures"]["bottom_edge"] == 32 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "config was not reloaded: {dump}"
+        );
+    }
+
+    std::fs::write(&config_path, "[gestures]\nbottom_edge = \"bad\"\n").unwrap();
+    for _ in 0..5 {
+        compositor.clock_advance(150).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let dump = compositor.msg(Command::Dump).unwrap();
+    assert_eq!(dump["config"]["gestures"]["bottom_edge"], 32);
+}
+
+#[test]
+fn output_config_applies_at_startup_and_hot_reload() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "[output.internal]\nscale = 2.0\nposition = [10, 20]\n",
+    )
+    .unwrap();
+    let compositor =
+        common::Compositor::start(&["--config", config_path.to_str().unwrap()]).unwrap();
+    let outputs = compositor.outputs().unwrap();
+    assert_eq!(outputs[0].scale, 2.0);
+    assert_eq!(outputs[0].work_area.to_array(), [0, 28, 320, 212]);
+
+    std::fs::write(
+        &config_path,
+        "[output.internal]\nscale = 1.0\nmode = \"800x600@60\"\ntransform = \"90\"\nposition = [30, 40]\n",
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        compositor.clock_advance(150).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let outputs = compositor.outputs().unwrap();
+        if outputs[0].scale == 1.0
+            && outputs[0].mode == "800x600@60"
+            && outputs[0].transform == "90"
+        {
+            assert_eq!(outputs[0].work_area.to_array(), [0, 28, 600, 772]);
+            let shot = compositor.runtime_dir().join("output-reload.png");
+            compositor.screenshot(Some("headless-1"), &shot).unwrap();
+            let (width, height, _) = common::read_png(&shot).unwrap();
+            assert_eq!((width, height), (600, 800));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "output config was not applied: {outputs:?}"
+        );
+    }
+}
+
+fn key_event(compositor: &common::Compositor, key: &str, pressed: bool) {
+    let command = if pressed {
+        nekoland_ipc::KeyCommand::Press {
+            key: key.to_owned(),
+        }
+    } else {
+        nekoland_ipc::KeyCommand::Release {
+            key: key.to_owned(),
+        }
+    };
+    compositor
+        .msg(Command::Inject(nekoland_ipc::InjectCommand::Key(command)))
+        .unwrap();
+}
+
+#[test]
+fn super_q_closes_foreground_window() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut window_child = compositor
+        .spawn_client(&client, &["--app-id", "neko.shortcut"])
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.shortcut")
+        })
+        .unwrap();
+
+    key_event(&compositor, "Super_L", true);
+    key_event(&compositor, "q", true);
+    key_event(&compositor, "q", false);
+    key_event(&compositor, "Super_L", false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let windows = compositor.windows().unwrap();
+        if windows.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Super+Q did not close the foreground window"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = window_child.wait();
+}
+
+#[test]
+fn alt_tab_switches_to_previous_window() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut first = compositor
+        .spawn_client(&client, &["--app-id", "neko.red", "--color", "255,0,0,255"])
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.red"))
+        .unwrap();
+    let mut second = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.blue", "--color", "0,0,255,255"],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.blue"))
+        .unwrap();
+    bring_to_single(&compositor, "neko.blue");
+    let before = compositor.runtime_dir().join("before-alt-tab.png");
+    compositor.screenshot(Some("headless-1"), &before).unwrap();
+    let (_, _, pixels) = common::read_png(&before).unwrap();
+    let blue_pixels = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[2] > 150 && pixel[0] < 80)
+        .count();
+    assert!(
+        blue_pixels > 1000,
+        "expected blue foreground: {blue_pixels}"
+    );
+
+    key_event(&compositor, "Alt_L", true);
+    key_event(&compositor, "Tab", true);
+    key_event(&compositor, "Tab", false);
+    key_event(&compositor, "Alt_L", false);
+    let after = compositor.runtime_dir().join("after-alt-tab.png");
+    compositor.screenshot(Some("headless-1"), &after).unwrap();
+    let (_, _, pixels) = common::read_png(&after).unwrap();
+    let red_pixels = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[0] > 150 && pixel[2] < 80)
+        .count();
+    assert!(red_pixels > 1000, "expected red foreground: {red_pixels}");
+
+    let _ = first.kill();
+    let _ = first.wait();
+    let _ = second.kill();
+    let _ = second.wait();
+}
+
+#[test]
+fn layer_shell_exclusive_zone_shrinks_work_area_and_renders() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let layer = common::ensure_testclient_by_name("layer").unwrap();
+    let mut child = compositor
+        .spawn_client(&layer, &["--exclusive", "50"])
+        .unwrap();
+    let outputs = compositor
+        .wait_for_outputs(|outputs| outputs[0].work_area.to_array() == [0, 50, 640, 430])
+        .unwrap();
+    assert_eq!(outputs[0].work_area.to_array(), [0, 50, 640, 430]);
+
+    let shot = compositor.runtime_dir().join("layer.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let (_, _, pixels) = common::read_png(&shot).unwrap();
+    // The layer occupies the top 50 px; sample below the compositor's 28 px
+    // compact top bar so this test checks layer rendering, not stacking.
+    let pixel = &pixels[(40 * 640 + 20) * 4..][..4];
+    assert!(
+        pixel[1] > 150 && pixel[0] < 100,
+        "layer did not render: {pixel:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn parented_dialog_is_centered_and_rendered_above_parent() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.dialog",
+                "--dialog",
+                "--modal",
+                "--color",
+                "255,0,0,255",
+                "--dialog-color",
+                "0,255,0,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.dialog.dialog")
+        })
+        .unwrap();
+    let parent = windows
+        .iter()
+        .find(|window| window.app_id == "neko.dialog")
+        .unwrap();
+    let dialog = windows
+        .iter()
+        .find(|window| window.app_id == "neko.dialog.dialog")
+        .unwrap();
+    assert!(parent.rect.width < 640);
+    assert!(
+        (dialog.rect.x - (parent.rect.x + (parent.rect.width - dialog.rect.width) / 2)).abs() <= 2
+    );
+    assert!(
+        (dialog.rect.y - (parent.rect.y + (parent.rect.height - dialog.rect.height) / 2)).abs()
+            <= 2
+    );
+
+    let shot = compositor.runtime_dir().join("dialog.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let (_, _, pixels) = common::read_png(&shot).unwrap();
+    let dialog_center = (
+        dialog.rect.x + dialog.rect.width / 2,
+        dialog.rect.y + dialog.rect.height / 2,
+    );
+    let pixel = &pixels[(dialog_center.1 as usize * 640 + dialog_center.0 as usize) * 4..][..4];
+    assert!(
+        pixel[1] > 150 && pixel[0] < 100,
+        "dialog did not render above parent: {pixel:?}"
+    );
+    let parent_center = (
+        parent.rect.x + parent.rect.width / 8,
+        parent.rect.y + parent.rect.height / 2,
+    );
+    let dimmed_parent =
+        &pixels[(parent_center.1 as usize * 640 + parent_center.0 as usize) * 4..][..4];
+    assert!(
+        dimmed_parent[0] > 80 && dimmed_parent[0] < 220 && dimmed_parent[1] < 20,
+        "modal dialog did not dim its parent: {dimmed_parent:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn popup_is_positioned_and_rendered() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.popup",
+                "--popup",
+                "--color",
+                "60,60,60,255",
+                "--popup-color",
+                "240,150,20,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.popup"))
+        .unwrap();
+
+    let shot = compositor.runtime_dir().join("popup.png");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        compositor.clock_advance(20).unwrap();
+        compositor.screenshot(Some("headless-1"), &shot).unwrap();
+        let (_, _, pixels) = common::read_png(&shot).unwrap();
+        let popup_pixels = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > 180 && pixel[1] > 100 && pixel[2] < 90)
+            .count();
+        if popup_pixels > 1000 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "popup did not render: matching pixels={popup_pixels}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn fullscreen_window_uses_entire_output() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let layer_client = common::ensure_testclient_by_name("layer").unwrap();
+    let mut layer = compositor
+        .spawn_client(&layer_client, &["--exclusive", "50"])
+        .unwrap();
+    compositor
+        .wait_for_outputs(|outputs| outputs[0].work_area.to_array() == [0, 50, 640, 430])
+        .unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut window_child = compositor
+        .spawn_client(&client, &["--app-id", "neko.fullscreen", "--fullscreen"])
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.app_id == "neko.fullscreen"
+                    && window.states.iter().any(|state| state == "fullscreen")
+            })
+        })
+        .unwrap();
+    compositor.clock_advance(320).unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.app_id == "neko.fullscreen"
+                    && window.rect == nekoland_ipc::Rect::new(0, 0, 640, 480)
+            })
+        })
+        .unwrap();
+    let window_info = windows
+        .iter()
+        .find(|window| window.app_id == "neko.fullscreen")
+        .unwrap();
+    assert_eq!(window_info.rect, nekoland_ipc::Rect::new(0, 0, 640, 480));
+    assert!(window_info.states.iter().any(|state| state == "fullscreen"));
+
+    let _ = layer.kill();
+    let _ = layer.wait();
+    let _ = window_child.kill();
+    let _ = window_child.wait();
+}

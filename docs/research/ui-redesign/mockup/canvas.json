@@ -1,0 +1,63 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-02T10:00:00Z"},
+  "title": "nekoland 内置界面视觉稿",
+  "launch": {"view": "canvas", "page": "tablet"},
+  "pages": [
+    {"id": "tablet", "name": "平板"},
+    {"id": "mba", "name": "MacBook Air"},
+    {"id": "parts", "name": "组件"}
+  ],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1333, "h": 800, "title": "01 桌面", "page": "tablet"},
+    "SystemMenu.dc.html": {"x": 1413, "y": 0, "w": 1333, "h": 800, "title": "02 系统菜单（手指打开：宽松）", "page": "tablet"},
+    "WindowMenu.dc.html": {"x": 2826, "y": 0, "w": 1333, "h": 800, "title": "03 窗口菜单（指针打开：紧凑）", "page": "tablet"},
+    "WifiMenu.dc.html": {"x": 0, "y": 920, "w": 1333, "h": 800, "title": "04 Wi-Fi 菜单", "page": "tablet"},
+    "ControlCenter.dc.html": {"x": 1413, "y": 920, "w": 1333, "h": 800, "title": "05 控制中心（可以点）", "page": "tablet", "is_interactive": true},
+    "NotificationCenter.dc.html": {"x": 2826, "y": 920, "w": 1333, "h": 800, "title": "06 通知中心", "page": "tablet"},
+    "Launchpad.dc.html": {"x": 0, "y": 1840, "w": 1333, "h": 800, "title": "07 Launchpad（可以搜索）", "page": "tablet", "is_interactive": true},
+    "WindowList.dc.html": {"x": 1413, "y": 1840, "w": 1333, "h": 800, "title": "08 窗口列表", "page": "tablet"},
+    "Switcher.dc.html": {"x": 2826, "y": 1840, "w": 1333, "h": 800, "title": "09 窗口切换器（Alt+Tab）", "page": "tablet"},
+    "Snap.dc.html": {"x": 0, "y": 2760, "w": 1333, "h": 800, "title": "10 拖到左边缘分屏", "page": "tablet"},
+    "Osd.dc.html": {"x": 1413, "y": 2760, "w": 1333, "h": 800, "title": "11 音量 OSD", "page": "tablet"},
+    "Power.dc.html": {"x": 2826, "y": 2760, "w": 1333, "h": 800, "title": "12 长按电源键", "page": "tablet"},
+    "OskFloating.dc.html": {"x": 0, "y": 3680, "w": 1333, "h": 800, "title": "13 屏幕键盘：浮动", "page": "tablet"},
+    "OskDocked.dc.html": {"x": 1413, "y": 3680, "w": 1333, "h": 800, "title": "14 屏幕键盘：停靠（缩小应用）", "page": "tablet"},
+    "OskSplit.dc.html": {"x": 2826, "y": 3680, "w": 1333, "h": 800, "title": "15 屏幕键盘：分离", "page": "tablet"},
+    "MbaDesktop.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "16 桌面和通知气泡（紧凑）", "page": "mba"},
+    "MbaNotch.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 832, "title": "17 打开刘海显示，控制中心", "page": "mba", "is_interactive": true},
+    "TopBar.dc.html": {"x": 0, "y": 0, "w": 1333, "h": 36, "title": "顶栏", "page": "parts"},
+    "Win.dc.html": {"x": 0, "y": 156, "w": 640, "h": 420, "title": "窗口（合成器画的标题栏）", "page": "parts"},
+    "CC.dc.html": {"x": 720, "y": 156, "w": 320, "h": 372, "title": "控制中心面板", "page": "parts", "is_interactive": true},
+    "Desk.dc.html": {"x": 0, "y": 696, "w": 1333, "h": 800, "title": "桌面底图", "page": "parts"}
+  },
+  "order": [
+    "Main.dc.html",
+    "SystemMenu.dc.html",
+    "WindowMenu.dc.html",
+    "WifiMenu.dc.html",
+    "ControlCenter.dc.html",
+    "NotificationCenter.dc.html",
+    "Launchpad.dc.html",
+    "WindowList.dc.html",
+    "Switcher.dc.html",
+    "Snap.dc.html",
+    "Osd.dc.html",
+    "Power.dc.html",
+    "OskFloating.dc.html",
+    "OskDocked.dc.html",
+    "OskSplit.dc.html",
+    "MbaDesktop.dc.html",
+    "MbaNotch.dc.html",
+    "TopBar.dc.html",
+    "Win.dc.html",
+    "CC.dc.html",
+    "Desk.dc.html"
+  ],
+  "notes": {
+    "tTitle": {"x": 0, "y": -300, "text": "平板：2000×1200，缩放 1.5（1333×800 逻辑像素）", "kind": "title1", "maxW": 4159, "page": "tablet"},
+    "mTitle": {"x": 0, "y": -300, "text": "MacBook Air（Asahi）：2560×1600，缩放 2（1280×800）", "kind": "title1", "maxW": 2640, "page": "mba"},
+    "pTitle": {"x": 0, "y": -300, "text": "组件", "kind": "title1", "maxW": 1333, "page": "parts"}
+  },
+  "designSystems": []
+}

@@ -1,0 +1,202 @@
+//! Pure shell policy. This crate must not depend on smithay, calloop or any
+//! wayland crate (R-CRATE-1).
+
+pub mod animation;
+pub mod apps;
+pub mod components;
+pub mod export;
+pub mod focus;
+pub mod geometry;
+pub mod gesture;
+pub mod layout;
+pub mod ops;
+pub mod osk;
+pub mod policy;
+mod shell;
+pub mod stage;
+pub mod switcher;
+pub mod system;
+pub mod time;
+pub mod ui;
+
+pub use bevy_app;
+pub use bevy_ecs;
+
+pub use components::*;
+pub use focus::KeyboardFocus;
+pub use ops::{PendingOps, PendingTransaction, RedrawRequest};
+pub use shell::{Configure, FrameInput, OutputChange, Shell, TouchOwner, UpdateOutput};
+pub use stage::Stage;
+pub use ui::*;
+
+pub use nekoland_config as config;
+
+use bevy_app::{App, Plugin};
+use bevy_ecs::prelude::Resource;
+
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct ShellConfig(pub config::Config);
+
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct ControlCenter {
+    pub open: bool,
+    pub progress: f64,
+    pub page: system::QuickPage,
+    pub focus: usize,
+    pub opened_by: ui::InputKind,
+}
+use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
+pub enum IngestSet {
+    Ingest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
+pub enum PolicySet {
+    Input,
+    Stage,
+    Layout,
+    Focus,
+    Animate,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
+pub enum BridgeSet {
+    Configure,
+    Output,
+    Damage,
+}
+
+pub struct ShellPlugin;
+
+impl Plugin for ShellPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PendingOps>()
+            .init_resource::<ops::PendingConfigures>()
+            .init_resource::<ops::PendingOutputChanges>()
+            .init_resource::<ShellConfig>()
+            .init_resource::<RedrawRequest>()
+            .init_resource::<PendingTransaction>()
+            .init_resource::<ops::LayoutStats>()
+            .init_resource::<KeyboardFocus>()
+            .init_resource::<components::InputDevices>()
+            .init_resource::<ControlCenter>()
+            .init_resource::<components::Rotation>()
+            .init_resource::<system::SystemStatus>()
+            .init_resource::<system::Power>()
+            .init_resource::<system::SessionLock>()
+            .init_resource::<system::NotificationCenter>()
+            .init_resource::<system::NotificationPanel>()
+            .init_resource::<system::NotificationBanner>()
+            .init_resource::<system::StatusBarReveal>()
+            .init_resource::<system::InternalFocus>()
+            .init_resource::<policy::SystemInput>()
+            .init_resource::<policy::Gestures>()
+            .init_resource::<apps::AppList>()
+            .init_resource::<apps::Launchpad>()
+            .init_resource::<components::WindowListState>()
+            .init_resource::<switcher::Switcher>()
+            .init_resource::<ui::Osd>()
+            .init_resource::<ui::PowerMenu>()
+            .init_resource::<ui::TopBarMenu>()
+            .init_resource::<ui::UiPasswordDraft>()
+            .init_resource::<osk::Osk>()
+            .init_resource::<time::FrameClock>()
+            .init_resource::<policy::EdgeGestureStart>()
+            .add_message::<time::TimerFired>()
+            .add_message::<policy::SystemMsg>()
+            .add_message::<policy::UiActionMsg>()
+            .add_message::<policy::UserActivity>()
+            .add_message::<policy::OwnedTouch>()
+            .add_message::<policy::OwnedPointer>()
+            .add_message::<apps::AppListMsg>()
+            .add_message::<switcher::SwitcherMsg>()
+            .add_message::<policy::SwipeMsg>()
+            .configure_sets(bevy_app::PreUpdate, IngestSet::Ingest)
+            .configure_sets(
+                bevy_app::Update,
+                (
+                    PolicySet::Input,
+                    PolicySet::Stage,
+                    PolicySet::Layout,
+                    PolicySet::Focus,
+                    PolicySet::Animate,
+                    PolicySet::System,
+                )
+                    .chain(),
+            )
+            .configure_sets(
+                bevy_app::PostUpdate,
+                (BridgeSet::Configure, BridgeSet::Output, BridgeSet::Damage).chain(),
+            )
+            .add_systems(
+                bevy_app::Update,
+                (
+                    layout::layout_single,
+                    layout::layout_thumbnails,
+                    layout::sync_layout_rects,
+                )
+                    .chain()
+                    .in_set(PolicySet::Layout),
+            )
+            .add_systems(
+                bevy_app::PostUpdate,
+                ui::sync_ui_surfaces.before(BridgeSet::Configure),
+            )
+            .add_systems(
+                bevy_app::PostUpdate,
+                export::export_configures.in_set(BridgeSet::Configure),
+            )
+            .add_systems(
+                bevy_app::PostUpdate,
+                export::export_outputs.in_set(BridgeSet::Output),
+            )
+            .add_systems(
+                bevy_app::PostUpdate,
+                export::export_damage.in_set(BridgeSet::Damage),
+            )
+            .add_systems(
+                bevy_app::Update,
+                (focus::update_focus, focus::suspend_background)
+                    .chain()
+                    .in_set(PolicySet::Focus),
+            )
+            .add_systems(
+                bevy_app::Update,
+                animation::advance_visual_animations.in_set(PolicySet::Animate),
+            )
+            .add_systems(
+                bevy_app::Update,
+                (policy::handle_messages, policy::handle_timers)
+                    .chain()
+                    .in_set(PolicySet::Input),
+            )
+            .add_systems(
+                bevy_app::Update,
+                policy::ingest_input.in_set(PolicySet::Input),
+            )
+            .add_systems(
+                bevy_app::Update,
+                osk::apply_shell_config_system.in_set(PolicySet::System),
+            );
+    }
+}
+
+pub fn shell_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(ShellPlugin);
+    app
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shell_app_updates_without_external_resources() {
+        let mut app = super::shell_app();
+        app.finish();
+        app.cleanup();
+        app.update();
+    }
+}

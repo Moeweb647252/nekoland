@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>控制中心（平板）</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="comfortable" focus="editor" open="cc" hint-size="1333px,800px"></dc-import>
+  <div style="position: absolute; right: 178px; top: 40px; width: 320px">
+    <dc-import name="CC" size="comfortable" touch="{{ true }}" accel="{{ true }}" hint-size="320px,372px"></dc-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# Started by nekoland-session (09 §9).
+# Ported from niri's resources/niri.service. niri is licensed under GPL-3.0.
+[Unit]
+Description=nekoland Wayland compositor
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+
+[Service]
+Slice=session.slice
+Type=notify
+ExecStart=/usr/bin/nekoland

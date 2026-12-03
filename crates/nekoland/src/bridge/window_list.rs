@@ -1,0 +1,341 @@
+use super::*;
+use nekoland_shell::components::ThumbnailRect;
+use nekoland_ui::{WindowListEntry, WindowListView};
+use std::hash::{Hash, Hasher};
+
+pub(super) struct WindowListFrame {
+    pub(super) elements: Vec<NekoElement>,
+}
+
+struct WindowListInput {
+    view: WindowListView,
+    hash: u64,
+    density: nekoland_shell::ui::Density,
+    theme: nekoland_ui::Theme,
+}
+
+pub(super) fn build_window_list(
+    state: &mut Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    scale: f64,
+    locked: bool,
+) -> Option<WindowListFrame> {
+    if locked || !state.ui.fonts_loaded {
+        return None;
+    }
+    let stage = state
+        .shell
+        .world()
+        .get::<OutputStage>(output)
+        .map(|stage| stage.0.clone())?;
+    if stage.mode.kind() != StageKind::Overview {
+        return None;
+    }
+    let config = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.clone())
+        .unwrap_or_default();
+    let touchscreen = state
+        .shell
+        .world()
+        .get_resource::<InputDevices>()
+        .is_some_and(|devices| {
+            devices
+                .touchscreens
+                .values()
+                .any(|mapped| *mapped == output)
+        });
+    let surface_rect = state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(state.shell.world())
+                .find(|(_, surface)| {
+                    surface.output == output
+                        && surface.kind == nekoland_shell::ui::SurfaceKind::WindowList
+                })
+                .map(|(_, surface)| surface.clone())
+        });
+    let density = surface_rect
+        .as_ref()
+        .map(|surface| surface.density)
+        .unwrap_or_else(|| nekoland_shell::ui::Density::resolve(&config, touchscreen, true));
+    let origin_y = surface_rect
+        .as_ref()
+        .map(|surface| surface.rect.y)
+        .unwrap_or(0.0);
+    let mut entries = Vec::new();
+    for item in &stage.recents {
+        for window in item.windows() {
+            let Some(thumb) = state
+                .shell
+                .world()
+                .get::<ThumbnailRect>(window)
+                .map(|rect| rect.0)
+            else {
+                continue;
+            };
+            let info = state
+                .shell
+                .world()
+                .get::<AppInfo>(window)
+                .cloned()
+                .unwrap_or_default();
+            let title = if info.title.is_empty() {
+                info.app_id
+            } else {
+                info.title
+            };
+            entries.push(WindowListEntry {
+                window,
+                rect: egui::Rect::from_min_size(
+                    egui::pos2(
+                        (thumb.x - surface_rect.as_ref().map_or(0.0, |surface| surface.rect.x))
+                            as f32,
+                        (thumb.y - origin_y) as f32,
+                    ),
+                    egui::vec2(thumb.width as f32, thumb.height as f32),
+                ),
+                title,
+            });
+        }
+    }
+    let view = WindowListView {
+        width: display_size.width as f32,
+        height: (display_size.height - origin_y) as f32,
+        density,
+        entries,
+        touchscreen,
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    view.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    let theme = nekoland_ui::Theme::resolve(&config, true);
+    let input = WindowListInput {
+        view,
+        hash: hasher.finish(),
+        density,
+        theme,
+    };
+    let entity = {
+        let Nekoland {
+            shell,
+            backend,
+            runtime,
+            ..
+        } = state;
+        match runtime.ui.ensure_surface(
+            shell.world(),
+            backend.renderer(),
+            output,
+            nekoland_shell::ui::SurfaceKind::WindowList,
+        ) {
+            Ok(Some(entity)) => entity,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "failed to initialize window list");
+                return None;
+            }
+        }
+    };
+    refresh_window_list(state, output, entity, &input, scale);
+    let now = state.clock_now();
+    let target = if stage.mode.kind() == StageKind::Overview {
+        1.0
+    } else {
+        0.0
+    };
+    let animating = state
+        .ui
+        .surface_mut(entity)
+        .is_some_and(|surface| surface.advance_progress(now, target));
+    if animating {
+        state.queue_redraw(output);
+    }
+    let previews = window_previews(state, entity, &input.view, scale);
+    let mut elements = previews;
+    elements.extend(window_list_elements(state, entity, scale));
+    Some(WindowListFrame { elements })
+}
+
+fn refresh_window_list(
+    state: &mut Nekoland,
+    output: Entity,
+    entity: Entity,
+    input: &WindowListInput,
+    scale: f64,
+) {
+    let now = state.clock_now();
+    let iteration = state.debug.stats.loop_iterations;
+    let dirty = state.ui.surface(entity).is_some_and(|surface| {
+        surface.rendered.dirty
+            || surface.rendered.view_hash != Some(input.hash)
+            || surface.has_input()
+    });
+    if !dirty {
+        return;
+    }
+    let mut events = state
+        .ui
+        .surface_mut(entity)
+        .map(|surface| std::mem::take(surface.events_mut()))
+        .unwrap_or_default();
+    let Some(ui_output) = state.ui.output_ui_mut(output) else {
+        return;
+    };
+    ui_output.set_theme(input.theme, input.density);
+    ui_output.set_time(now);
+    let key = crate::ui_runtime::SurfaceKey {
+        output,
+        kind: nekoland_shell::ui::SurfaceKind::WindowList,
+    };
+    let (mut layout, actions) = ui_output.window_list(
+        key,
+        &input.view,
+        input.density,
+        input.theme,
+        scale as f32,
+        &mut events,
+    );
+    let repaint_delay = layout.repaint_delay;
+    let paint_us = {
+        let Nekoland {
+            backend, runtime, ..
+        } = state;
+        match runtime.ui.paint_surface(
+            backend.renderer(),
+            entity,
+            layout.pixels,
+            layout.pixels_per_point,
+            &layout.primitives,
+            &mut layout.textures_delta,
+        ) {
+            Ok(paint_us) => paint_us,
+            Err(error) => {
+                tracing::warn!(%error, "window list render failed");
+                if let Some(surface) = runtime.ui.surface_mut(entity) {
+                    surface.rendered.dirty = true;
+                }
+                return;
+            }
+        }
+    };
+    if let Some(surface) = state.ui.surface_mut(entity) {
+        surface.record_paint(paint_us, iteration);
+        surface.rendered.dirty = false;
+        surface.rendered.view_hash = Some(input.hash);
+        surface.rendered.widgets = layout.widgets;
+    }
+    for action in actions {
+        match action {
+            nekoland_shell::UiAction::OpenWindow(window) => {
+                super::ui_actions::handle_window_list_open(state, output, window);
+            }
+            nekoland_shell::UiAction::CloseWindow(window) => {
+                crate::bridge::close_window(state, window);
+            }
+            action => state.ui.push_action(output, action),
+        }
+    }
+    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
+    if repaint_delay.is_zero() {
+        state.queue_redraw(output);
+    } else if repaint_delay != std::time::Duration::MAX {
+        state.shell.arm_timer(key, repaint_delay);
+    } else {
+        state.shell.timer_mut().disarm(&key);
+    }
+}
+
+fn window_previews(
+    state: &mut Nekoland,
+    entity: Entity,
+    view: &WindowListView,
+    scale: f64,
+) -> Vec<NekoElement> {
+    let mut elements = Vec::new();
+    let origin = state
+        .ui
+        .surface(entity)
+        .map(|surface| surface.rect)
+        .unwrap_or_default();
+    let renderer = state.backend.renderer();
+    for entry in &view.entries {
+        let Some(handle) = state.handles.windows.get(&entry.window).cloned() else {
+            continue;
+        };
+        let geometry = handle.geometry();
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            continue;
+        }
+        let rendered: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = handle.render_elements(
+            renderer,
+            Point::<i32, Physical>::from((0, 0)),
+            scale.into(),
+            1.0,
+        );
+        let reference = Rectangle::new(
+            Point::<i32, Physical>::from((0, 0)),
+            Size::<i32, Physical>::from((
+                (geometry.size.w as f64 * scale).round() as i32,
+                (geometry.size.h as f64 * scale).round() as i32,
+            )),
+        );
+        let rect = ShellRect::new(
+            origin.x + entry.rect.min.x as f64,
+            origin.y + entry.rect.min.y as f64,
+            entry.rect.width() as f64,
+            entry.rect.height() as f64,
+        );
+        let crop = super::frame::physical_ui_rect(rect, scale);
+        elements.extend(
+            constrain_render_elements(
+                rendered,
+                Point::<i32, Physical>::from((0, 0)),
+                crop,
+                reference,
+                ConstrainScaleBehavior::Fit,
+                ConstrainAlign::CENTER,
+                scale,
+            )
+            .map(NekoElement::Preview),
+        );
+    }
+    elements
+}
+
+fn window_list_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec<NekoElement> {
+    let context_id = state.backend.renderer_ref().context_id();
+    let Some(surface) = state.ui.surface(entity) else {
+        return Vec::new();
+    };
+    let Some(texture) = surface.texture().cloned() else {
+        return Vec::new();
+    };
+    let progress = (surface.progress as f32).clamp(0.0, 1.0);
+    let rect = surface.rect;
+    let logical_size = Size::<i32, Logical>::from((
+        rect.width.round().max(1.0) as i32,
+        rect.height.round().max(1.0) as i32,
+    ));
+    vec![NekoElement::Texture(
+        TextureRenderElement::from_static_texture(
+            surface.element_id.clone(),
+            context_id,
+            Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
+            texture,
+            1,
+            Transform::Flipped180,
+            Some(progress.max(0.001)),
+            None,
+            Some(logical_size),
+            None,
+            smithay::backend::renderer::element::Kind::Unspecified,
+        ),
+    )]
+}

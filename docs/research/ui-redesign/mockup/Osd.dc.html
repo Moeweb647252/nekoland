@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>音量 OSD</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="comfortable" focus="editor" hint-size="1333px,800px"></dc-import>
+  <div style="position: absolute; right: 8px; top: 44px; width: 280px; box-sizing: border-box; padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30)">
+    <div style="font-size: 14px; line-height: 20px; font-weight: 600">声音</div>
+    <div style="display: flex; align-items: center; gap: 6px">
+      <span aria-hidden="true" style="flex: none; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: #A8AFBC">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+      </span>
+      <div style="position: relative; flex: 1; min-width: 0; height: 28px; border-radius: 14px; background: #323743">
+        <div style="position: absolute; left: 0; top: 0; bottom: 0; width: calc(28px + (100% - 28px) * 0.6); border-radius: 14px; background: #2F6FE0">
+          <span style="position: absolute; right: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35)"></span>
+        </div>
+        <input type="range" min="0" max="100" value="60" aria-label="音量" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0; opacity: 0">
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

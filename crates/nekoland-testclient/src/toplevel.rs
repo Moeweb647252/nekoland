@@ -1,0 +1,974 @@
+use std::{os::unix::io::AsFd, time::Duration};
+
+use anyhow::Context;
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, WEnum,
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_display, wl_keyboard, wl_registry, wl_seat,
+        wl_shm, wl_shm_pool, wl_surface, wl_touch,
+    },
+};
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2, zwp_tablet_pad_v2, zwp_tablet_seat_v2, zwp_tablet_tool_v2, zwp_tablet_v2,
+};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3, zwp_text_input_v3,
+};
+use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+};
+
+#[derive(Debug, Clone)]
+pub struct ToplevelConfig {
+    pub app_id: String,
+    pub title: String,
+    pub color: [u8; 4],
+    pub width: u32,
+    pub height: u32,
+    pub idle: bool,
+    pub animated: bool,
+    pub report: Option<std::path::PathBuf>,
+    pub touch_report: Option<std::path::PathBuf>,
+    pub ignore_configure: bool,
+    pub fixed_size: bool,
+    pub dialog: bool,
+    pub modal: bool,
+    pub dialog_color: [u8; 4],
+    pub popup: bool,
+    pub popup_color: [u8; 4],
+    pub fullscreen: bool,
+    pub text_input: bool,
+    pub text_input_password: bool,
+    pub text_input_report: Option<std::path::PathBuf>,
+    pub tablet_report: Option<std::path::PathBuf>,
+}
+
+impl Default for ToplevelConfig {
+    fn default() -> Self {
+        Self {
+            app_id: "neko.test".to_owned(),
+            title: "test window".to_owned(),
+            color: [40, 180, 120, 255],
+            width: 320,
+            height: 240,
+            idle: false,
+            animated: false,
+            report: None,
+            touch_report: None,
+            ignore_configure: false,
+            fixed_size: false,
+            dialog: false,
+            modal: false,
+            dialog_color: [40, 80, 220, 255],
+            popup: false,
+            popup_color: [240, 150, 20, 255],
+            fullscreen: false,
+            text_input: false,
+            text_input_password: false,
+            text_input_report: None,
+            tablet_report: None,
+        }
+    }
+}
+
+pub struct ToplevelClient {
+    pub config: ToplevelConfig,
+    pub running: bool,
+    pub configured: bool,
+}
+
+struct FrameReport {
+    path: std::path::PathBuf,
+    last: std::time::Instant,
+    frames: u64,
+}
+
+pub fn run_idle() -> anyhow::Result<()> {
+    let config = ToplevelConfig {
+        app_id: "neko.idle".to_owned(),
+        title: "idle".to_owned(),
+        idle: true,
+        ..ToplevelConfig::default()
+    };
+    ToplevelClient::run(config)
+}
+
+pub fn run_animated() -> anyhow::Result<()> {
+    let mut config = ToplevelConfig {
+        app_id: "neko.animated".to_owned(),
+        title: "animated".to_owned(),
+        animated: true,
+        ..ToplevelConfig::default()
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--report" => {
+                config.report = Some(args.next().context("--report")?.into());
+            }
+            "--size" => {
+                let size = args.next().context("--size")?;
+                let (width, height) = size.split_once('x').context("WxH")?;
+                config.width = width.parse()?;
+                config.height = height.parse()?;
+                config.fixed_size = true;
+            }
+            "--app-id" => config.app_id = args.next().context("--app-id")?,
+            "--title" => config.title = args.next().context("--title")?,
+            "--animated" => config.animated = true,
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+    }
+    if config.report.is_none() {
+        anyhow::bail!("animated client needs --report PATH");
+    }
+    ToplevelClient::run(config)
+}
+
+struct State {
+    running: bool,
+    configured: bool,
+    config: ToplevelConfig,
+    base_surface: Option<wl_surface::WlSurface>,
+    buffer: Option<wl_buffer::WlBuffer>,
+    buffer_size: (u32, u32),
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    wm_base: Option<xdg_wm_base::XdgWmBase>,
+    wm_dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
+    xdg_surface: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
+    seat: Option<wl_seat::WlSeat>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    touch: Option<wl_touch::WlTouch>,
+    pressed_keys: Vec<u32>,
+    globals: Vec<String>,
+    idle: bool,
+    protocol_error: Option<String>,
+    report: Option<std::path::PathBuf>,
+    touch_report: Option<std::path::PathBuf>,
+    frame_report: Option<FrameReport>,
+    dialog_surface: Option<wl_surface::WlSurface>,
+    dialog_xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
+    dialog_buffer: Option<wl_buffer::WlBuffer>,
+    dialog_configured: bool,
+    modal_dialog: Option<xdg_dialog_v1::XdgDialogV1>,
+    popup_surface: Option<wl_surface::WlSurface>,
+    popup_xdg: Option<(xdg_surface::XdgSurface, xdg_popup::XdgPopup)>,
+    popup_buffer: Option<wl_buffer::WlBuffer>,
+    popup_configured: bool,
+    text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
+    text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
+    text_input_enabled: bool,
+    tablet_manager: Option<zwp_tablet_manager_v2::ZwpTabletManagerV2>,
+    tablet_seat: Option<zwp_tablet_seat_v2::ZwpTabletSeatV2>,
+    tablets: Vec<zwp_tablet_v2::ZwpTabletV2>,
+    tablet_tools: Vec<zwp_tablet_tool_v2::ZwpTabletToolV2>,
+}
+
+impl ToplevelClient {
+    pub fn run(config: ToplevelConfig) -> anyhow::Result<()> {
+        let connection = Connection::connect_to_env().context("connect to Wayland")?;
+        let mut queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let display = connection.display();
+        display.get_registry(&qh, ());
+
+        let mut state = State {
+            running: true,
+            configured: false,
+            config: config.clone(),
+            base_surface: None,
+            buffer: None,
+            buffer_size: (config.width, config.height),
+            compositor: None,
+            shm: None,
+            wm_base: None,
+            wm_dialog: None,
+            xdg_surface: None,
+            seat: None,
+            keyboard: None,
+            touch: None,
+            pressed_keys: Vec::new(),
+            globals: Vec::new(),
+            idle: config.idle,
+            frame_report: config
+                .animated
+                .then(|| config.report.clone())
+                .flatten()
+                .map(|path| FrameReport {
+                    path,
+                    last: std::time::Instant::now(),
+                    frames: 0,
+                }),
+            protocol_error: None,
+            report: config.report.clone(),
+            touch_report: config.touch_report.clone(),
+            dialog_surface: None,
+            dialog_xdg: None,
+            dialog_buffer: None,
+            dialog_configured: false,
+            modal_dialog: None,
+            popup_surface: None,
+            popup_xdg: None,
+            popup_buffer: None,
+            popup_configured: false,
+            text_input_manager: None,
+            text_input: None,
+            text_input_enabled: false,
+            tablet_manager: None,
+            tablet_seat: None,
+            tablets: Vec::new(),
+            tablet_tools: Vec::new(),
+        };
+        for _ in 0..4 {
+            queue.roundtrip(&mut state)?;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while state.running && !state.configured && std::time::Instant::now() < deadline {
+            queue.blocking_dispatch(&mut state)?;
+        }
+        if !state.configured {
+            anyhow::bail!("client did not receive an initial configure");
+        }
+        eprintln!("globals: {}", state.globals.join(","));
+        if let Some(error) = &state.protocol_error {
+            anyhow::bail!("server protocol error: {error}");
+        }
+        let base = state.base_surface.clone().unwrap();
+        let buffer = state.buffer.clone().unwrap();
+        base.attach(Some(&buffer), 0, 0);
+        base.commit();
+        if state.config.fullscreen
+            && let Some((_, toplevel)) = &state.xdg_surface
+        {
+            toplevel.set_fullscreen(None);
+        }
+        connection.flush()?;
+        if state.config.dialog {
+            state.init_dialog(&qh)?;
+            connection.flush()?;
+        }
+        if state.config.popup {
+            state.init_popup(&qh)?;
+            connection.flush()?;
+        }
+        while state.running {
+            if state.frame_report.is_some() {
+                if let Some(surface) = &state.base_surface {
+                    surface.frame(&qh, ());
+                    if let Some(buffer) = &state.buffer {
+                        surface.attach(Some(buffer), 0, 0);
+                        surface.damage(0, 0, 1, 1);
+                    }
+                    surface.commit();
+                }
+                connection.flush()?;
+                queue.blocking_dispatch(&mut state)?;
+            } else if state.idle {
+                std::thread::sleep(Duration::from_secs(1));
+                queue.dispatch_pending(&mut state)?;
+            } else {
+                queue.blocking_dispatch(&mut state)?;
+            }
+        }
+        eprintln!("keys: {:?}", state.pressed_keys);
+        Ok(())
+    }
+
+    pub fn spawn(config: ToplevelConfig) -> anyhow::Result<std::process::Child> {
+        let exe = std::env::current_exe()?;
+        let mut command = std::process::Command::new(exe);
+        command
+            .arg("__toplevel")
+            .arg("--app-id")
+            .arg(&config.app_id)
+            .arg("--title")
+            .arg(&config.title)
+            .arg("--size")
+            .arg(format!("{}x{}", config.width, config.height))
+            .arg("--color")
+            .arg(format!(
+                "{},{},{},{}",
+                config.color[0], config.color[1], config.color[2], config.color[3]
+            ));
+        Ok(command.spawn()?)
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for State {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+        {
+            state.globals.push(interface.clone());
+            match interface.as_str() {
+                "wl_compositor" => {
+                    let compositor =
+                        registry.bind::<wl_compositor::WlCompositor, _, _>(name, 1, qh, ());
+                    state.base_surface = Some(compositor.create_surface(qh, ()));
+                    state.compositor = Some(compositor);
+                    state.init_xdg_surface(qh);
+                }
+                "wl_shm" => {
+                    let shm = registry.bind::<wl_shm::WlShm, _, _>(name, 1, qh, ());
+                    if let Some(buffer) = make_buffer(&shm, qh, &state.config) {
+                        state.buffer = Some(buffer);
+                    }
+                    state.shm = Some(shm);
+                }
+                "wl_seat" => {
+                    state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(name, 1, qh, ()));
+                    state.init_tablet_seat(qh);
+                }
+                "xdg_wm_base" => {
+                    state.wm_base =
+                        Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(name, 1, qh, ()));
+                    state.init_xdg_surface(qh);
+                }
+                "xdg_wm_dialog_v1" => {
+                    state.wm_dialog = Some(registry.bind::<xdg_wm_dialog_v1::XdgWmDialogV1, _, _>(
+                        name,
+                        1,
+                        qh,
+                        (),
+                    ));
+                }
+                "zwp_text_input_manager_v3" if state.config.text_input => {
+                    state.text_input_manager = Some(
+                        registry.bind::<zwp_text_input_manager_v3::ZwpTextInputManagerV3, _, _>(
+                            name,
+                            1,
+                            qh,
+                            (),
+                        ),
+                    );
+                }
+                "zwp_tablet_manager_v2" if state.config.tablet_report.is_some() => {
+                    state.tablet_manager = Some(
+                        registry.bind::<zwp_tablet_manager_v2::ZwpTabletManagerV2, _, _>(
+                            name,
+                            1,
+                            qh,
+                            (),
+                        ),
+                    );
+                    state.init_tablet_seat(qh);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn make_buffer(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<State>,
+    config: &ToplevelConfig,
+) -> Option<wl_buffer::WlBuffer> {
+    let width = config.width;
+    let height = config.height;
+    let stride = width * 4;
+    let size = stride * height;
+    let mut file = tempfile::tempfile().ok()?;
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        file.seek(SeekFrom::Start(0)).ok()?;
+        let mut writer = std::io::BufWriter::new(&mut file);
+        for _ in 0..width * height {
+            writer
+                .write_all(&[
+                    config.color[2],
+                    config.color[1],
+                    config.color[0],
+                    config.color[3],
+                ])
+                .ok()?;
+        }
+        writer.flush().ok()?;
+    }
+    let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
+    Some(pool.create_buffer(
+        0,
+        width as i32,
+        height as i32,
+        stride as i32,
+        wl_shm::Format::Argb8888,
+        qh,
+        (),
+    ))
+}
+
+impl State {
+    fn init_tablet_seat(&mut self, qh: &QueueHandle<Self>) {
+        if self.tablet_seat.is_some() || self.config.tablet_report.is_none() {
+            return;
+        }
+        let (Some(manager), Some(seat)) = (self.tablet_manager.as_ref(), self.seat.as_ref()) else {
+            return;
+        };
+        self.tablet_seat = Some(manager.get_tablet_seat(seat, qh, ()));
+        self.write_tablet_event("seat");
+    }
+
+    fn write_tablet_event(&self, line: &str) {
+        let Some(path) = &self.config.tablet_report else {
+            return;
+        };
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{line}"));
+    }
+
+    fn init_xdg_surface(&mut self, qh: &QueueHandle<Self>) {
+        let Some(wm_base) = self.wm_base.as_ref() else {
+            return;
+        };
+        let Some(base_surface) = self.base_surface.as_ref() else {
+            return;
+        };
+        let xdg_surface = wm_base.get_xdg_surface(base_surface, qh, ());
+        let toplevel = xdg_surface.get_toplevel(qh, ());
+        toplevel.set_title(self.config.title.clone());
+        toplevel.set_app_id(self.config.app_id.clone());
+        base_surface.commit();
+        self.xdg_surface = Some((xdg_surface, toplevel));
+    }
+
+    fn init_dialog(&mut self, qh: &QueueHandle<Self>) -> anyhow::Result<()> {
+        let compositor = self
+            .compositor
+            .clone()
+            .context("wl_compositor missing for dialog")?;
+        let shm = self.shm.clone().context("wl_shm missing for dialog")?;
+        let wm_base = self
+            .wm_base
+            .clone()
+            .context("xdg_wm_base missing for dialog")?;
+        let parent = self
+            .xdg_surface
+            .as_ref()
+            .map(|(_, toplevel)| toplevel.clone())
+            .context("parent toplevel missing")?;
+        let surface = compositor.create_surface(qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, qh, ());
+        let dialog = xdg_surface.get_toplevel(qh, ());
+        dialog.set_parent(Some(&parent));
+        dialog.set_title("dialog".to_owned());
+        dialog.set_app_id(format!("{}.dialog", self.config.app_id));
+        if self.config.modal {
+            let manager = self
+                .wm_dialog
+                .as_ref()
+                .context("xdg_wm_dialog_v1 missing for modal dialog")?;
+            let xdg_dialog = manager.get_xdg_dialog(&dialog, qh, ());
+            xdg_dialog.set_modal();
+            self.modal_dialog = Some(xdg_dialog);
+        }
+        let mut config = self.config.clone();
+        config.width = 320;
+        config.height = 240;
+        config.color = self.config.dialog_color;
+        self.dialog_buffer = make_buffer(&shm, qh, &config);
+        surface.commit();
+        self.dialog_surface = Some(surface);
+        self.dialog_xdg = Some((xdg_surface, dialog));
+        Ok(())
+    }
+
+    fn init_popup(&mut self, qh: &QueueHandle<Self>) -> anyhow::Result<()> {
+        let compositor = self
+            .compositor
+            .clone()
+            .context("wl_compositor missing for popup")?;
+        let shm = self.shm.clone().context("wl_shm missing for popup")?;
+        let wm_base = self
+            .wm_base
+            .clone()
+            .context("xdg_wm_base missing for popup")?;
+        let parent = self
+            .xdg_surface
+            .as_ref()
+            .map(|(surface, _)| surface.clone())
+            .context("parent xdg_surface missing")?;
+        let surface = compositor.create_surface(qh, ());
+        let xdg_surface = wm_base.get_xdg_surface(&surface, qh, ());
+        let positioner = wm_base.create_positioner(qh, ());
+        positioner.set_size(120, 90);
+        positioner.set_anchor_rect(20, 30, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::BottomRight);
+        positioner.set_gravity(xdg_positioner::Gravity::TopLeft);
+        let popup = xdg_surface.get_popup(Some(&parent), &positioner, qh, ());
+        positioner.destroy();
+        let mut config = self.config.clone();
+        config.color = self.config.popup_color;
+        self.popup_buffer = make_buffer(&shm, qh, &config);
+        surface.commit();
+        self.popup_surface = Some(surface);
+        self.popup_xdg = Some((xdg_surface, popup));
+        Ok(())
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for State {
+    fn event(
+        _: &mut Self,
+        wm_base: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm_base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        xdg_surface: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            let is_dialog = state
+                .dialog_xdg
+                .as_ref()
+                .is_some_and(|(dialog, _)| dialog == xdg_surface);
+            let is_popup = state
+                .popup_xdg
+                .as_ref()
+                .is_some_and(|(popup_surface, _)| popup_surface == xdg_surface);
+            if !is_dialog && !is_popup && state.configured && state.config.ignore_configure {
+                return;
+            }
+            xdg_surface.ack_configure(serial);
+            if is_popup {
+                state.popup_configured = true;
+                if let (Some(surface), Some(buffer)) =
+                    (state.popup_surface.as_ref(), state.popup_buffer.as_ref())
+                {
+                    surface.attach(Some(buffer), 0, 0);
+                    surface.commit();
+                }
+            } else if is_dialog {
+                state.dialog_configured = true;
+                if let (Some(surface), Some(buffer)) =
+                    (state.dialog_surface.as_ref(), state.dialog_buffer.as_ref())
+                {
+                    surface.attach(Some(buffer), 0, 0);
+                    surface.commit();
+                }
+            } else {
+                state.configured = true;
+                let size = (state.config.width, state.config.height);
+                if !state.config.fixed_size
+                    && state.buffer_size != size
+                    && let Some(shm) = state.shm.as_ref()
+                {
+                    state.buffer = make_buffer(shm, qh, &state.config);
+                    state.buffer_size = size;
+                }
+                if let (Some(surface), Some(buffer)) =
+                    (state.base_surface.as_ref(), state.buffer.as_ref())
+                {
+                    surface.attach(Some(buffer), 0, 0);
+                    surface.commit();
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<xdg_popup::XdgPopup, ()> for State {
+    fn event(
+        state: &mut Self,
+        _popup: &xdg_popup::XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_popup::Event::PopupDone = event {
+            state.running = false;
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_toplevel::Event::Close => state.running = false,
+            xdg_toplevel::Event::Configure { width, height, .. }
+                if !state.config.fixed_size && width > 0 && height > 0 =>
+            {
+                state.config.width = width as u32;
+                state.config.height = height as u32;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+            && capabilities.contains(wl_seat::Capability::Keyboard)
+            && state.keyboard.is_none()
+        {
+            state.keyboard = Some(seat.get_keyboard(qh, ()));
+        }
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+            && capabilities.contains(wl_seat::Capability::Touch)
+            && state.touch.is_none()
+        {
+            state.touch = Some(seat.get_touch(qh, ()));
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => {
+                state.pressed_keys.push(key);
+                eprintln!("key {}", key);
+                if let Some(path) = &state.report {
+                    use std::io::Write;
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut file| writeln!(file, "{key}"));
+                }
+            }
+            wl_keyboard::Event::Enter { .. } => {
+                eprintln!("keyboard enter");
+                if state.config.text_input
+                    && !state.text_input_enabled
+                    && let (Some(manager), Some(seat)) =
+                        (state.text_input_manager.as_ref(), state.seat.as_ref())
+                {
+                    let input = manager.get_text_input(seat, qh, ());
+                    use zwp_text_input_v3::{ContentHint, ContentPurpose};
+                    input.set_content_type(
+                        if state.config.text_input_password {
+                            ContentHint::SensitiveData | ContentHint::HiddenText
+                        } else {
+                            ContentHint::None
+                        },
+                        if state.config.text_input_password {
+                            ContentPurpose::Password
+                        } else {
+                            ContentPurpose::Normal
+                        },
+                    );
+                    input.enable();
+                    input.commit();
+                    state.text_input = Some(input);
+                    state.text_input_enabled = true;
+                    if let Some(path) = &state.config.text_input_report {
+                        use std::io::Write;
+                        let _ = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .and_then(|mut file| writeln!(file, "enable"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
+
+impl Dispatch<zwp_tablet_seat_v2::ZwpTabletSeatV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        _seat: &zwp_tablet_seat_v2::ZwpTabletSeatV2,
+        event: zwp_tablet_seat_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_tablet_seat_v2::Event::TabletAdded { id } => {
+                state.tablets.push(id);
+                state.write_tablet_event("tablet-added");
+            }
+            zwp_tablet_seat_v2::Event::ToolAdded { id } => {
+                state.tablet_tools.push(id);
+                state.write_tablet_event("tool-added");
+            }
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(State, zwp_tablet_seat_v2::ZwpTabletSeatV2, [
+        0 => (zwp_tablet_v2::ZwpTabletV2, ()),
+        1 => (zwp_tablet_tool_v2::ZwpTabletToolV2, ()),
+        2 => (zwp_tablet_pad_v2::ZwpTabletPadV2, ()),
+    ]);
+}
+
+impl Dispatch<zwp_tablet_tool_v2::ZwpTabletToolV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        _tool: &zwp_tablet_tool_v2::ZwpTabletToolV2,
+        event: zwp_tablet_tool_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let line = match event {
+            zwp_tablet_tool_v2::Event::ProximityIn { .. } => "proximity-in".to_owned(),
+            zwp_tablet_tool_v2::Event::ProximityOut => "proximity-out".to_owned(),
+            zwp_tablet_tool_v2::Event::Down { .. } => "down".to_owned(),
+            zwp_tablet_tool_v2::Event::Up => "up".to_owned(),
+            zwp_tablet_tool_v2::Event::Motion { x, y } => format!("motion {x:.3} {y:.3}"),
+            zwp_tablet_tool_v2::Event::Pressure { pressure } => {
+                format!("pressure {pressure}")
+            }
+            zwp_tablet_tool_v2::Event::Tilt { tilt_x, tilt_y } => {
+                format!("tilt {tilt_x:.3} {tilt_y:.3}")
+            }
+            zwp_tablet_tool_v2::Event::Button { button, state, .. } => {
+                format!("button {button} {state:?}")
+            }
+            zwp_tablet_tool_v2::Event::Frame { .. } => "frame".to_owned(),
+            _ => return,
+        };
+        state.write_tablet_event(&line);
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore zwp_tablet_manager_v2::ZwpTabletManagerV2);
+wayland_client::delegate_noop!(State: ignore zwp_tablet_v2::ZwpTabletV2);
+wayland_client::delegate_noop!(State: ignore zwp_tablet_pad_v2::ZwpTabletPadV2);
+
+impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for State {
+    fn event(
+        state: &mut Self,
+        _proxy: &zwp_text_input_v3::ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let line = match event {
+            zwp_text_input_v3::Event::CommitString { text } => {
+                Some(format!("commit:{}", text.unwrap_or_default()))
+            }
+            zwp_text_input_v3::Event::PreeditString { text, .. } => {
+                Some(format!("preedit:{}", text.unwrap_or_default()))
+            }
+            zwp_text_input_v3::Event::Done { .. } => Some("done".to_owned()),
+            _ => None,
+        };
+        if let Some(line) = line {
+            if line.starts_with("commit:") {
+                eprintln!("{line}");
+            }
+            if let Some(path) = &state.config.text_input_report {
+                use std::io::Write;
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| writeln!(file, "{line}"));
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_display::WlDisplay, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_display::WlDisplay,
+        event: wl_display::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_display::Event::Error { message, .. } = event {
+            state.protocol_error = Some(message);
+        }
+    }
+}
+
+impl Dispatch<wl_touch::WlTouch, ()> for State {
+    fn event(
+        state: &mut Self,
+        _touch: &wl_touch::WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let (kind, x, y) = match event {
+            wl_touch::Event::Down { x, y, .. } => ("down", x, y),
+            wl_touch::Event::Motion { x, y, .. } => ("motion", x, y),
+            wl_touch::Event::Up { .. } => ("up", 0.0, 0.0),
+            wl_touch::Event::Cancel => ("cancel", 0.0, 0.0),
+            _ => return,
+        };
+        if let Some(path) = &state.touch_report {
+            use std::io::Write;
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "{kind} {x} {y}"));
+        }
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore wl_compositor::WlCompositor);
+wayland_client::delegate_noop!(State: ignore wl_surface::WlSurface);
+wayland_client::delegate_noop!(State: ignore wl_shm::WlShm);
+wayland_client::delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
+wayland_client::delegate_noop!(State: ignore wl_buffer::WlBuffer);
+wayland_client::delegate_noop!(State: ignore xdg_wm_dialog_v1::XdgWmDialogV1);
+wayland_client::delegate_noop!(State: ignore xdg_dialog_v1::XdgDialogV1);
+wayland_client::delegate_noop!(State: ignore xdg_positioner::XdgPositioner);
+
+impl Dispatch<wl_callback::WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event
+            && let Some(frame) = state.frame_report.as_mut()
+        {
+            let now = std::time::Instant::now();
+            let interval = now.saturating_duration_since(frame.last);
+            frame.last = now;
+            frame.frames = frame.frames.saturating_add(1);
+            use std::io::Write;
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&frame.path)
+                .and_then(|mut file| writeln!(file, "{} {}", frame.frames, interval.as_micros()));
+        }
+    }
+}
+
+pub fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let mut config = ToplevelConfig::default();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--app-id" => config.app_id = args.next().context("--app-id")?,
+            "--title" => config.title = args.next().context("--title")?,
+            "--size" => {
+                let size = args.next().context("--size")?;
+                let (width, height) = size.split_once('x').context("WxH")?;
+                config.width = width.parse()?;
+                config.height = height.parse()?;
+                config.fixed_size = true;
+            }
+            "--color" => {
+                let color = args.next().context("--color")?;
+                let parts: Vec<u8> = color
+                    .split(',')
+                    .map(|part| part.parse::<u8>().map_err(anyhow::Error::from))
+                    .collect::<Result<_, _>>()?;
+                config.color = [parts[0], parts[1], parts[2], parts[3]];
+            }
+            "--idle" => config.idle = true,
+            "--animated" => config.animated = true,
+            "--report" => {
+                config.report = Some(args.next().context("--report")?.into());
+            }
+            "--touch-report" => {
+                config.touch_report = Some(args.next().context("--touch-report")?.into());
+            }
+            "--ignore-configure" => config.ignore_configure = true,
+            "--dialog" => config.dialog = true,
+            "--modal" => config.modal = true,
+            "--popup" => config.popup = true,
+            "--fullscreen" => config.fullscreen = true,
+            "--dialog-color" => {
+                let color = args.next().context("--dialog-color")?;
+                let parts: Vec<u8> = color
+                    .split(',')
+                    .map(|part| part.parse::<u8>().map_err(anyhow::Error::from))
+                    .collect::<Result<_, _>>()?;
+                config.dialog_color = [parts[0], parts[1], parts[2], parts[3]];
+            }
+            "--popup-color" => {
+                let color = args.next().context("--popup-color")?;
+                let parts: Vec<u8> = color
+                    .split(',')
+                    .map(|part| part.parse::<u8>().map_err(anyhow::Error::from))
+                    .collect::<Result<_, _>>()?;
+                config.popup_color = [parts[0], parts[1], parts[2], parts[3]];
+            }
+            "--text-input" => config.text_input = true,
+            "--text-input-password" => {
+                config.text_input = true;
+                config.text_input_password = true;
+            }
+            "--text-input-report" => {
+                config.text_input = true;
+                config.text_input_report = Some(args.next().context("--text-input-report")?.into());
+            }
+            "--tablet-report" => {
+                config.tablet_report = Some(args.next().context("--tablet-report")?.into());
+            }
+            other => anyhow::bail!("unknown argument {other}"),
+        }
+    }
+    ToplevelClient::run(config)
+}

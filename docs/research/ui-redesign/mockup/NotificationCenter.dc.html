@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>通知中心</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="comfortable" focus="editor" open="clock" hint-size="1333px,800px"></dc-import>
+  <div style="position: absolute; right: 8px; top: 44px; bottom: 8px; width: 360px; box-sizing: border-box; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30)">
+    <div style="display: flex; align-items: center; justify-content: space-between">
+      <div style="font-size: 15px; line-height: 22px; font-weight: 600">通知</div>
+      <button type="button" style="height: 32px; margin: 0; padding: 0 14px; border: 0; border-radius: 16px; background: #272B34; color: #F2F4F8; font: inherit; font-size: 13px">全部清除</button>
+    </div>
+
+    <div style="display: flex; flex-direction: column">
+      <div style="position: relative; z-index: 2; box-sizing: border-box; padding: 12px; border-radius: 12px; background: #272B34; display: flex; flex-direction: column; gap: 4px">
+        <div style="display: flex; align-items: center; gap: 8px; height: 28px">
+          <span aria-hidden="true" style="flex: none; width: 20px; height: 20px; border-radius: 5px; background: #30343C; display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8"></path></svg></span>
+          <span style="flex: 1; font-size: 12px; color: #A8AFBC">终端 · 3 条</span>
+          <span style="font-size: 12px; color: #A8AFBC">2 分钟前</span>
+          <button type="button" aria-label="清除这组通知" style="flex: none; width: 28px; height: 28px; margin: 0; padding: 0; border: 0; border-radius: 14px; background: #323743; color: #A8AFBC; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+        </div>
+        <div style="font-size: 15px; line-height: 22px; font-weight: 600">cargo build 完成</div>
+        <div style="font-size: 14px; line-height: 20px; color: #CDD1D9">nekoland（release）构建成功，用时 2 分 14 秒。</div>
+      </div>
+      <div aria-hidden="true" style="position: relative; z-index: 1; height: 8px; margin: 0 10px; border-radius: 0 0 10px 10px; background: #22252D"></div>
+      <div aria-hidden="true" style="height: 7px; margin: 0 22px; border-radius: 0 0 9px 9px; background: #1E2128"></div>
+    </div>
+
+    <div style="box-sizing: border-box; padding: 12px; border-radius: 12px; background: #272B34; display: flex; flex-direction: column; gap: 4px">
+      <div style="display: flex; align-items: center; gap: 8px; height: 28px">
+        <span aria-hidden="true" style="flex: none; width: 20px; height: 20px; border-radius: 5px; background: #E8663C; display: flex; align-items: center; justify-content: center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg></span>
+        <span style="flex: 1; font-size: 12px; color: #A8AFBC">Firefox</span>
+        <span style="font-size: 12px; color: #A8AFBC">10:05</span>
+        <button type="button" aria-label="清除这条通知" style="flex: none; width: 28px; height: 28px; margin: 0; padding: 0; border: 0; border-radius: 14px; background: #323743; color: #A8AFBC; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+      </div>
+      <div style="font-size: 15px; line-height: 22px; font-weight: 600">下载完成</div>
+      <div style="font-size: 14px; line-height: 20px; color: #CDD1D9">Inter-4.1.zip 已保存到“下载”。</div>
+    </div>
+
+    <div style="margin-top: auto; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); display: flex; flex-direction: column; gap: 4px">
+      <div style="display: flex; align-items: center; justify-content: space-between; height: 40px">
+        <div style="font-size: 20px; line-height: 28px; font-weight: 600">2026 年 12 月</div>
+        <div style="display: flex; gap: 4px">
+          <button type="button" aria-label="上个月" style="width: 40px; height: 40px; margin: 0; padding: 0; border: 0; border-radius: 8px; background: #272B34; color: #F2F4F8; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg></button>
+          <button type="button" aria-label="下个月" style="width: 40px; height: 40px; margin: 0; padding: 0; border: 0; border-radius: 8px; background: #272B34; color: #F2F4F8; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"></path></svg></button>
+        </div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); height: 28px; align-items: center; text-align: center; font-size: 12px; color: #A8AFBC">
+        <sc-for list="{{week}}" as="d" hint-placeholder-count="7"><div>{{d}}</div></sc-for>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: 42px; align-items: center; justify-items: center">
+        <sc-for list="{{days}}" as="d" hint-placeholder-count="35">
+          <button type="button" aria-label="{{d.aria}}" style="width: 38px; height: 38px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: {{d.bg}}; color: {{d.fg}}; font: inherit; font-size: 15px; font-weight: {{d.fw}}; font-variant-numeric: tabular-nums">{{d.n}}</button>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const days = [];
+    const push = (n, month, other) => {
+      const today = !other && n === 2;
+      days.push({
+        n, aria: `${month}月${n}日`,
+        bg: today ? '#2F6FE0' : 'transparent',
+        fg: today ? '#FFFFFF' : (other ? '#6B7280' : '#F2F4F8'),
+        fw: today ? 600 : 400
+      });
+    };
+    push(30, 11, true);
+    for (let i = 1; i <= 31; i++) push(i, 12, false);
+    for (let i = 1; i <= 3; i++) push(i, 1, true);
+    return { week: ['一', '二', '三', '四', '五', '六', '日'], days };
+  }
+}
+</script>
+</body>
+</html>

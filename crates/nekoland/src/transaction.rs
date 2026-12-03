@@ -1,0 +1,360 @@
+use std::{collections::HashMap, time::Duration};
+
+use bevy_ecs::prelude::{Entity, With};
+use nekoland_shell::{
+    components::{LayoutRect, OnOutput, TargetRect, Window},
+    geometry::Rect,
+    ops::{PendingTransaction, TimerKey},
+};
+use smithay::{
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    utils::Transform,
+    wayland::{
+        compositor::{Barrier, add_blocker, with_states},
+        seat::WaylandFocus,
+        shell::xdg::ToplevelCachedState,
+    },
+};
+
+use crate::{protocols::ClientState, state::Nekoland};
+
+const DEADLINE: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+pub struct Transactions {
+    next_id: u64,
+    active: Option<ActiveTransaction>,
+}
+
+pub struct ActiveTransaction {
+    pub id: u64,
+    pub output: Entity,
+    pub reason: String,
+    pub transform: Option<nekoland_config::Transform>,
+    members: HashMap<Entity, Member>,
+}
+
+struct Member {
+    entity: Entity,
+    surface: WlSurface,
+    target: Rect,
+    serial: Option<smithay::utils::Serial>,
+    ready: bool,
+    barrier: Barrier,
+}
+
+impl Transactions {
+    pub fn active(&self) -> Option<&ActiveTransaction> {
+        self.active.as_ref()
+    }
+}
+
+pub fn begin(
+    state: &mut Nekoland,
+    output: Entity,
+    reason: impl Into<String>,
+    transform: Option<nekoland_config::Transform>,
+) {
+    if state.transaction.transactions.active.is_some() {
+        finish(state, "superseded");
+    }
+
+    let windows: Vec<(Entity, Rect, Rect, Option<WlSurface>)> = {
+        let world = state.shell.world();
+        world
+            .try_query_filtered::<(Entity, &TargetRect, Option<&LayoutRect>), (
+                With<Window>,
+                With<OnOutput>,
+            )>()
+            .map(|mut query| {
+                query
+                    .iter(world)
+                    .filter_map(|(entity, target, layout)| {
+                        let on_output = world.get::<OnOutput>(entity)?;
+                        if on_output.0 != output {
+                            return None;
+                        }
+                        let handle = state.handles.windows.get(&entity)?;
+                        Some((
+                            entity,
+                            target.0,
+                            layout.map(|layout| layout.0).unwrap_or(target.0),
+                            handle.wl_surface().map(|surface| surface.into_owned()),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let mut members = HashMap::new();
+    for (entity, target, layout, surface) in windows {
+        if target.width == layout.width && target.height == layout.height {
+            continue;
+        }
+        let Some(surface) = surface else {
+            continue;
+        };
+        members.insert(
+            entity,
+            Member {
+                entity,
+                surface,
+                target,
+                serial: None,
+                ready: false,
+                barrier: Barrier::new(false),
+            },
+        );
+    }
+
+    let reason = reason.into();
+    if members.is_empty() {
+        if let Some(transform) = transform {
+            apply_output_transform(state, output, transform);
+        }
+        state.shell.relayout();
+        state.queue_redraw(output);
+        return;
+    }
+
+    let id = state.transaction.transactions.next_id;
+    state.transaction.transactions.next_id =
+        state.transaction.transactions.next_id.saturating_add(1);
+    state.transaction.transactions.active = Some(ActiveTransaction {
+        id,
+        output,
+        reason: reason.clone(),
+        transform,
+        members,
+    });
+    state.shell.set_pending_transaction(PendingTransaction {
+        reason: Some(reason),
+        output: Some(output),
+        output_transform: transform,
+    });
+}
+
+pub fn record_configures(
+    state: &mut Nekoland,
+    configured: &[(Entity, Option<smithay::utils::Serial>)],
+) {
+    let Some(active) = state.transaction.transactions.active.as_mut() else {
+        return;
+    };
+    let mut recorded = false;
+    for (entity, serial) in configured {
+        if let Some(member) = active.members.get_mut(entity)
+            && member.serial.is_none()
+            && let Some(serial) = serial
+        {
+            member.serial = Some(*serial);
+            recorded = true;
+        }
+    }
+    if !recorded {
+        if active
+            .members
+            .values()
+            .all(|member| member.serial.is_none())
+        {
+            finish(state, "no configure sent");
+        }
+        return;
+    }
+    let id = active.id;
+    let key = TimerKey::TransactionDeadline(id);
+    if !state.shell.timer_mut().has(&key) {
+        state.shell.arm_timer(key, DEADLINE);
+    }
+}
+
+pub fn pre_commit(state: &mut Nekoland, surface: &WlSurface) {
+    let Some(active) = state.transaction.transactions.active.as_mut() else {
+        return;
+    };
+    let Some(member) = active
+        .members
+        .values_mut()
+        .find(|member| member.surface == *surface)
+    else {
+        return;
+    };
+    if member.ready {
+        return;
+    }
+    let Some(expected) = member.serial else {
+        return;
+    };
+    let Some(acked) = acks_transaction_configure(surface, expected) else {
+        return;
+    };
+    if !acked {
+        return;
+    }
+
+    member.ready = true;
+    add_blocker(surface, member.barrier.clone());
+    let all_ready = active.members.values().all(|member| member.ready);
+    if all_ready {
+        finish(state, "committed");
+    }
+}
+
+fn acks_transaction_configure(
+    surface: &WlSurface,
+    expected: smithay::utils::Serial,
+) -> Option<bool> {
+    with_states(surface, |states| {
+        states
+            .cached_state
+            .get::<ToplevelCachedState>()
+            .pending()
+            .last_acked
+            .as_ref()
+            .map(|configure| configure.serial.is_no_older_than(&expected))
+    })
+}
+
+pub fn deadline(state: &mut Nekoland, id: u64) {
+    if state
+        .transaction
+        .transactions
+        .active
+        .as_ref()
+        .is_some_and(|active| active.id == id)
+    {
+        finish(state, "timeout");
+    }
+}
+
+pub fn remove_window(state: &mut Nekoland, entity: Entity) {
+    let empty = if let Some(active) = state.transaction.transactions.active.as_mut() {
+        active.members.remove(&entity);
+        active.members.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        finish(state, "member destroyed");
+    }
+}
+
+pub fn finish(state: &mut Nekoland, why: &str) {
+    let Some(active) = state.transaction.transactions.active.take() else {
+        return;
+    };
+    state
+        .shell
+        .timer_mut()
+        .disarm(&TimerKey::TransactionDeadline(active.id));
+    state
+        .shell
+        .set_pending_transaction(PendingTransaction::default());
+
+    for member in active.members.values() {
+        if state.shell.world().get_entity(member.entity).is_ok() {
+            state.shell.set_layout_rect(member.entity, member.target);
+        }
+    }
+
+    if let Some(transform) = active.transform {
+        apply_output_transform(state, active.output, transform);
+    }
+    state.shell.relayout();
+    state.queue_redraw(active.output);
+
+    for member in active.members.values() {
+        member.barrier.signal();
+    }
+    let surfaces: Vec<WlSurface> = active
+        .members
+        .values()
+        .map(|member| member.surface.clone())
+        .collect();
+    let dh = state.dh.clone();
+    for surface in surfaces {
+        let Ok(client) = state.dh.get_client(surface.id()) else {
+            continue;
+        };
+        let Some(client_state) = client.get_data::<ClientState>() else {
+            continue;
+        };
+        client_state.compositor.blocker_cleared(state, &dh);
+    }
+
+    tracing::debug!(
+        transaction = active.id,
+        output = %active.output.to_bits(),
+        reason = %active.reason,
+        why,
+        "transaction completed"
+    );
+}
+
+pub(crate) fn apply_output_transform(
+    state: &mut Nekoland,
+    output_entity: Entity,
+    transform: nekoland_config::Transform,
+) {
+    let smithay_transform = match transform {
+        nekoland_config::Transform::Normal => Transform::Normal,
+        nekoland_config::Transform::Rotate90 => Transform::_90,
+        nekoland_config::Transform::Rotate180 => Transform::_180,
+        nekoland_config::Transform::Rotate270 => Transform::_270,
+        nekoland_config::Transform::Flipped => Transform::Flipped,
+        nekoland_config::Transform::Flipped90 => Transform::Flipped90,
+        nekoland_config::Transform::Flipped180 => Transform::Flipped180,
+        nekoland_config::Transform::Flipped270 => Transform::Flipped270,
+    };
+    state.shell.set_output_transform(output_entity, transform);
+    let output = state
+        .outputs
+        .iter()
+        .find(|(entity, _)| *entity == output_entity)
+        .map(|(_, output)| output.clone());
+    if let Some(output) = &output {
+        output.change_current_state(None, Some(smithay_transform), None, None);
+    }
+    let output_name = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputInfo>(output_entity)
+        .map(|info| info.name.clone());
+    if let Some(output_name) = output_name {
+        match &mut state.backend {
+            crate::backend::Backend::Headless(backend) => {
+                if let Some(headless) = backend
+                    .outputs
+                    .iter_mut()
+                    .find(|output| output.name == output_name)
+                    && let Err(error) =
+                        headless.set_transform(&mut backend.renderer, smithay_transform)
+                {
+                    tracing::warn!(%error, "failed to resize headless output");
+                }
+            }
+            crate::backend::Backend::Tty(backend) => {
+                if let Some(output) = backend
+                    .outputs
+                    .iter_mut()
+                    .find(|output| output.name == output_name)
+                    && let Err(error) =
+                        output.set_transform(&mut backend.renderer, smithay_transform)
+                {
+                    tracing::warn!(%error, "failed to resize DRM output");
+                }
+            }
+        }
+    }
+    if let Some(output) = output {
+        smithay::desktop::layer_map_for_output(&output).arrange();
+    }
+    let now = state.clock_now();
+    if let Some(snapshot) = state.transaction.rotation_snapshot.as_mut()
+        && snapshot.output == output_entity
+    {
+        snapshot.started = Some(now);
+    }
+    crate::handlers::sync_layer_work_area(state, output_entity);
+}

@@ -1,0 +1,106 @@
+[output.internal]
+transform = "normal"
+position = [0, 0]
+
+[input.keyboard]
+rules = ""
+model = ""
+layout = "us"
+variant = ""
+options = ""
+repeat_delay = 400
+repeat_rate = 30
+
+[input.touchscreen]
+output = "internal"
+
+[gestures]
+bottom_edge = 16
+top_edge = 12
+right_edge = 12
+pause_min_distance = 0.08
+pause_speed = 120.0
+pause_time_ms = 150
+switch_distance = 48.0
+switch_velocity = 600.0
+launchpad_open = 0.3
+launchpad_velocity = 800.0
+panel_open = 0.4
+panel_velocity = 800.0
+four_finger_lock = 16.0
+four_finger_open = 0.3
+four_finger_velocity = 800.0
+long_press_ms = 450
+
+[animation]
+stiffness = 800.0
+damping_ratio = 1.0
+slowdown = 1.0
+
+[ui]
+font = "Inter"
+font_cjk = "Noto Sans CJK SC"
+theme = "dark"
+accent = "#2f6fe0"
+size = "auto"
+icon_theme = ""
+wallpaper = ""
+wallpaper_color = "#202124"
+clock_format = "%-m月%-d日 %a %H:%M"
+
+[osk]
+mode = "auto"
+layout = "us"
+height_landscape = 0.38
+height_portrait = 0.30
+resize_apps = false
+long_press_ms = 350
+
+[power]
+dim_after = 0
+off_after = 0
+lock_on_off = true
+suspend_after = 0
+dim_level = 0.3
+brightness = 0.8
+menu_hold_ms = 800
+
+[lock]
+command = []
+
+[rotation]
+auto = true
+locked = false
+orientation = "auto"
+
+[xwayland]
+enable = true
+satellite = "xwayland-satellite"
+
+[bindings]
+"Super" = "launchpad"
+"Super+Space" = "launchpad"
+"Super+W" = "window-list"
+"Super+Tab" = "switcher"
+"Alt+Tab" = "switcher"
+"Super+Q" = "close"
+"Super+Up" = "maximize"
+"Super+Down" = "restore"
+"Super+Shift+Left" = "snap-left"
+"Super+Shift+Right" = "snap-right"
+"Super+Left" = "pan-left"
+"Super+Right" = "pan-right"
+"Super+Shift+Up" = "pan-up"
+"Super+Shift+Down" = "pan-down"
+"XF86LaunchA" = "window-list"
+"XF86LaunchB" = "launchpad"
+
+[[autostart]]
+command = ["fcitx5", "-d"]
+
+[debug]
+render_node = ""
+linear_buffers = false
+text_cache_mb = 8
+icon_cache_mb = 16
+child_log = ""

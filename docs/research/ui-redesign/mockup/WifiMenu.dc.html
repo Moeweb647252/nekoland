@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Wi-Fi 菜单</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="comfortable" focus="editor" open="wifi" hint-size="1333px,800px"></dc-import>
+  <div style="position: absolute; left: 981px; top: 40px; width: 312px; box-sizing: border-box; padding: 6px; display: flex; flex-direction: column; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30); font-size: 15px; line-height: 22px">
+    <div style="height: 44px; padding: 0 6px 0 10px; display: flex; align-items: center; justify-content: space-between">
+      <span style="font-weight: 600">Wi-Fi</span>
+      <button type="button" aria-label="Wi-Fi 开关：已打开" style="width: 44px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 13px; background: #2F6FE0; position: relative">
+        <span style="position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 10px; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3)"></span>
+      </button>
+    </div>
+    <div aria-hidden="true" style="height: 1px; margin: 4px 10px; background: rgba(255, 255, 255, 0.08)"></div>
+    <sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+      <sc-if value="{{g.hasLabel}}" hint-placeholder-val="{{ true }}">
+        <div style="height: 30px; padding: 0 10px; display: flex; align-items: flex-end; padding-bottom: 4px; box-sizing: border-box; font-size: 12px; line-height: 16px; font-weight: 600; color: #A8AFBC">{{g.label}}</div>
+      </sc-if>
+      <sc-for list="{{g.nets}}" as="n" hint-placeholder-count="2">
+        <button type="button" style="height: 44px; margin: 0; padding: 0 10px 0 6px; border: 0; border-radius: 6px; background: {{n.bg}}; color: #F2F4F8; font: inherit; display: flex; align-items: center; gap: 10px; text-align: left">
+          <span aria-hidden="true" style="flex: none; width: 28px; height: 28px; border-radius: 14px; background: {{n.circle}}; display: flex; align-items: center; justify-content: center">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"><path d="M12 19.5h.01"></path><path d="M8.53 15.61a6 6 0 0 1 6.95 0" stroke-opacity="{{n.a1}}"></path><path d="M5 12.05a11 11 0 0 1 14.08 0" stroke-opacity="{{n.a2}}"></path><path d="M1.42 8.5a16 16 0 0 1 21.16 0" stroke-opacity="{{n.a3}}"></path></svg>
+          </span>
+          <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{n.name}}</span>
+          <sc-if value="{{n.lock}}" hint-placeholder-val="{{ false }}">
+            <svg aria-label="需要密码" role="img" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A8AFBC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>
+          </sc-if>
+        </button>
+        <sc-if value="{{n.open}}" hint-placeholder-val="{{ false }}">
+          <div style="padding: 4px 10px 10px 44px; display: flex; gap: 8px">
+            <label style="flex: 1; min-width: 0; display: flex">
+              <span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">TP-LINK_7A3F 的密码</span>
+              <input type="password" placeholder="密码" style="flex: 1; min-width: 0; height: 44px; box-sizing: border-box; padding: 0 12px; border: 2px solid #2F6FE0; border-radius: 8px; background: #323743; color: #F2F4F8; font: inherit; outline: none">
+            </label>
+            <button type="button" style="flex: none; height: 44px; margin: 0; padding: 0 16px; border: 0; border-radius: 8px; background: #2F6FE0; color: #FFFFFF; font: inherit; font-weight: 600">连接</button>
+          </div>
+        </sc-if>
+      </sc-for>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const net = (name, level, opts = {}) => ({
+      name,
+      lock: !!opts.lock,
+      open: !!opts.open,
+      bg: opts.open ? '#323743' : 'transparent',
+      circle: opts.current ? '#2F6FE0' : '#3A3F4B',
+      a1: level >= 2 ? 1 : 0.3,
+      a2: level >= 3 ? 1 : 0.3,
+      a3: level >= 4 ? 1 : 0.3
+    });
+    const groups = [
+      { hasLabel: false, label: '', nets: [net('Home-5G', 4, { lock: true, current: true })] },
+      { hasLabel: true, label: '已保存的网络', nets: [net('Home-2.4G', 3, { lock: true }), net('Office', 2, { lock: true })] },
+      { hasLabel: true, label: '其他网络', nets: [net('CafeNet', 3), net('TP-LINK_7A3F', 3, { lock: true, open: true }), net('Redmi-Hotspot', 1, { lock: true })] }
+    ];
+    return { groups };
+  }
+}
+</script>
+</body>
+</html>

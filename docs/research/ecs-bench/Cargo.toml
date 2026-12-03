@@ -1,0 +1,19 @@
+# Standalone micro-benchmarks backing docs/research/implementation-path.md (section 5).
+# Deliberately NOT a member of the root workspace (see the empty [workspace] table).
+[package]
+name = "ecs-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_app = { version = "0.20.1", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

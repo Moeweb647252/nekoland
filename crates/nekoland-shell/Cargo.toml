@@ -1,0 +1,24 @@
+[package]
+name = "nekoland-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bevy_app.workspace = true
+bevy_ecs.workspace = true
+nekoland-config = { path = "../nekoland-config" }
+rustix.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "update"
+harness = false
+

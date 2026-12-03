@@ -1,0 +1,22 @@
+# Spike for docs/research/ui-redesign.md §7. Deliberately NOT a member of the
+# root workspace (see the empty [workspace] table).
+[package]
+name = "ui-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+smithay = { git = "https://github.com/Smithay/smithay.git", rev = "54cf9c10fe214066f2e69f43784aafde0d921682", default-features = false, features = ["renderer_gl", "backend_egl"] }
+egui = { version = "=0.37.0", default-features = false }
+egui_glow = { version = "=0.37.0", default-features = false }
+glow = "0.17"
+png = "0.17"
+anyhow = "1"
+memmap2 = "0.9"
+resvg = { version = "0.46", default-features = false }
+
+[profile.release]
+debug = 1
+
+[workspace]

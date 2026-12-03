@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>屏幕键盘：分离</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;family=Noto+Sans+SC:wght@400;600&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="position: relative; width: 1333px; height: 800px; overflow: hidden; font-family: Inter, 'Noto Sans SC', sans-serif; color: #F2F4F8">
+  <dc-import name="Desk" size="comfortable" focus="editor" open="osk" cursor="{{ true }}" hint-size="1333px,800px"></dc-import>
+
+  <div style="position: absolute; left: 8px; right: 8px; bottom: 240px; height: 44px; box-sizing: border-box; padding: 0 4px 0 12px; display: flex; align-items: center; gap: 2px; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30)">
+    <span style="flex: none; padding-right: 8px; font-size: 13px; color: #A8AFBC">gai</span>
+    <sc-for list="{{cands}}" as="c" hint-placeholder-count="12">
+      <button type="button" style="flex: none; height: 40px; margin: 0; padding: 0 14px; border: 0; border-radius: 6px; background: transparent; color: {{c.fg}}; font: inherit; font-size: 18px; font-weight: {{c.fw}}">{{c.t}}</button>
+    </sc-for>
+    <span style="flex: 1"></span>
+    <button type="button" aria-label="展开候选" style="flex: none; width: 40px; height: 40px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #A8AFBC; display: flex; align-items: center; justify-content: center">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+    </button>
+    <button type="button" aria-label="键盘形态" style="flex: none; width: 40px; height: 40px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #A8AFBC; display: flex; align-items: center; justify-content: center">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg>
+    </button>
+  </div>
+
+  <sc-for list="{{halves}}" as="half" hint-placeholder-count="2">
+    <div style="position: absolute; left: {{half.left}}; right: {{half.right}}; bottom: 8px; width: 360px; box-sizing: border-box; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: rgba(28, 31, 38, 0.96); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30)">
+      <sc-for list="{{half.rows}}" as="row" hint-placeholder-count="4">
+        <div style="display: flex; gap: 6px; height: 48px">
+          <sc-for list="{{row.keys}}" as="k" hint-placeholder-count="5">
+            <button type="button" aria-label="{{k.aria}}" style="flex: {{k.g}} 1 0px; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 8px; background: {{k.bg}}; color: {{k.fg}}; font: inherit; font-size: {{k.fs}}px; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35)">
+              <sc-if value="{{k.hasText}}" hint-placeholder-val="{{ true }}"><span>{{k.t}}</span></sc-if>
+              <sc-if value="{{k.hasIcon}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{{k.icon}}"></path></svg></sc-if>
+            </button>
+          </sc-for>
+        </div>
+      </sc-for>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1333,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const I = {
+      shift: 'M12 4l8 8h-4v7H8v-7H4z',
+      bksp: 'M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zM18 9l-6 6M12 9l6 6',
+      enter: 'M9 10l-5 5 5 5M20 4v7a4 4 0 0 1-4 4H4'
+    };
+    const letter = (t) => ({ t, hasText: true, hasIcon: false, g: 1, bg: '#323743', fg: '#F2F4F8', fs: 19, aria: t });
+    const fn = (t, g, aria) => ({ t, hasText: true, hasIcon: false, g, bg: '#272B34', fg: '#F2F4F8', fs: 14, aria: aria || t });
+    const icon = (k, g, aria, accent) => ({ t: '', hasText: false, hasIcon: true, icon: I[k], g, bg: accent ? '#2F6FE0' : '#272B34', fg: '#FFFFFF', fs: 14, aria });
+    const space = (g) => ({ t: '拼音', hasText: true, hasIcon: false, g, bg: '#323743', fg: '#A8AFBC', fs: 12, aria: '空格' });
+    const L = (s) => s.split('').map(letter);
+    const halves = [
+      { left: '8px', right: 'auto', rows: [
+        { keys: L('qwert') },
+        { keys: L('asdfg') },
+        { keys: [icon('shift', 1, 'Shift'), ...L('zxcv')] },
+        { keys: [fn('123', 1, '数字和符号'), fn('中/英', 1, '切换中英文'), space(3)] }
+      ] },
+      { left: 'auto', right: '8px', rows: [
+        { keys: L('yuiop') },
+        { keys: [...L('hjkl'), icon('bksp', 1, '退格')] },
+        { keys: [...L('bnm'), letter('，'), letter('。')] },
+        { keys: [space(3), icon('enter', 2, '回车', true)] }
+      ] }
+    ];
+    const cands = ['改', '该', '盖', '概', '钙', '丐', '溉', '垓', '陔', '赅', '荄', '晐'].map((t, i) => ({ t, fg: i === 0 ? '#FFFFFF' : '#CDD1D9', fw: i === 0 ? 600 : 400 }));
+    return { halves, cands };
+  }
+}
+</script>
+</body>
+</html>

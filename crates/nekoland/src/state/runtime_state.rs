@@ -1,0 +1,45 @@
+//! Runtime state grouped by subsystem, kept off the `Nekoland` handle list.
+
+use crate::{
+    bridge::{
+        DebugRuntime, ImeRuntime, InputState, LockRuntime, OutputRuntime, PowerState,
+        SessionRuntime, SystemRuntime, TransactionRuntime,
+    },
+    ipc_runtime::IpcRuntime,
+    loop_timer::LoopTimer,
+    runtime_config::{ClockRuntime, RuntimePaths},
+    services::ServiceHandles,
+    ui_runtime::UiRuntime,
+};
+
+pub struct RuntimeState {
+    pub ipc: IpcRuntime,
+    pub loop_timer: LoopTimer,
+    pub outputs: OutputRuntime,
+    pub clock: ClockRuntime,
+    pub debug: DebugRuntime,
+    pub paths: RuntimePaths,
+    pub power: PowerState,
+    pub input: InputState,
+    pub transaction: TransactionRuntime,
+    pub session: SessionRuntime,
+    pub services: ServiceHandles,
+    pub ui: UiRuntime,
+    pub ime: ImeRuntime,
+    pub lock: LockRuntime,
+    pub system: SystemRuntime,
+}
+
+impl std::ops::Deref for RuntimeState {
+    type Target = InputState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.input
+    }
+}
+
+impl std::ops::DerefMut for RuntimeState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.input
+    }
+}

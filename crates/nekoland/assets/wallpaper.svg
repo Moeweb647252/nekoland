@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#151b2b"/>
+      <stop offset="1" stop-color="#2a2340"/>
+    </linearGradient>
+    <radialGradient id="glow-blue" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#2f6fe0" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#2f6fe0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-violet" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#8b5cf6" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-teal" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#1f8a8a" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#1f8a8a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#base)"/>
+  <ellipse cx="250" cy="120" rx="760" ry="620" fill="url(#glow-blue)"/>
+  <ellipse cx="1360" cy="760" rx="720" ry="620" fill="url(#glow-violet)"/>
+  <ellipse cx="980" cy="180" rx="520" ry="380" fill="url(#glow-teal)"/>
+</svg>

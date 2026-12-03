@@ -1,0 +1,54 @@
+[package]
+name = "nekoland"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+bevy_app.workspace = true
+bevy_ecs.workspace = true
+egui.workspace = true
+egui_glow.workspace = true
+fontdb.workspace = true
+futures-util.workspace = true
+glow.workspace = true
+jiff.workspace = true
+libc.workspace = true
+memmap2.workspace = true
+nekoland-config = { path = "../nekoland-config" }
+nekoland-ipc = { path = "../nekoland-ipc" }
+nekoland-shell = { path = "../nekoland-shell" }
+nekoland-ui = { path = "../nekoland-ui" }
+png.workspace = true
+pinyin.workspace = true
+resvg.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smithay.workspace = true
+smithay-drm-extras.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
+zbus.workspace = true
+
+# calloop's signalfd source is optional and smithay re-exports calloop without it.
+calloop = { version = "0.14.5", features = ["signals"] }
+
+[[bin]]
+name = "nekoland"
+path = "src/main.rs"
+
+[dev-dependencies]
+nekoland-ipc = { path = "../nekoland-ipc" }
+nekoland-testclient = { path = "../nekoland-testclient" }
+tempfile.workspace = true
+
+[package.metadata]
+test-client = "toplevel"
+

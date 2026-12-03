@@ -1,0 +1,53 @@
+#!/bin/sh
+# Session command for display managers: runs nekoland as a systemd user
+# service inside the login session the display manager opened (09 §9).
+#
+# Ported from niri's resources/niri-session (only the systemd branch).
+# niri is licensed under GPL-3.0.
+
+# Re-run through the login shell so variables set in profile files reach the
+# session.
+if [ -n "$SHELL" ] &&
+   grep -q "$SHELL" /etc/shells &&
+   ! (echo "$SHELL" | grep -q "false") &&
+   ! (echo "$SHELL" | grep -q "nologin"); then
+  if [ "$1" != '-l' ]; then
+    exec "$SHELL" -l -c "exec $0 -l $*"
+  else
+    shift
+  fi
+fi
+
+if ! hash systemctl >/dev/null 2>&1; then
+    echo 'nekoland-session needs systemd; run nekoland directly instead.'
+    exit 1
+fi
+
+# Make sure there's no already running session.
+if systemctl --user -q is-active nekoland.service; then
+    echo 'A nekoland session is already running.'
+    exit 1
+fi
+
+# Reset failed state of all user units.
+systemctl --user reset-failed
+
+# Import the whole login environment. Among other things this carries
+# XDG_SESSION_ID, which nekoland uses to find its logind session from inside
+# the user manager.
+if hash dbus-update-activation-environment 2>/dev/null; then
+    # --systemd also updates the systemd user environment.
+    dbus-update-activation-environment --systemd --all
+else
+    systemctl --user import-environment
+fi
+
+# Start nekoland and wait for it to terminate. This process stays in the
+# login session and keeps it alive meanwhile.
+systemctl --user --wait start nekoland.service
+
+# Force stop of graphical-session.target.
+systemctl --user start --job-mode=replace-irreversibly nekoland-shutdown.target
+
+# Unset environment that nekoland has set.
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NEKOLAND_SOCKET

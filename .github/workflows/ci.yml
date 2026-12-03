@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang curl ca-certificates git \
+            libudev-dev libinput-dev libseat-dev libgbm-dev libegl-dev \
+            libgles-dev libxkbcommon-dev libwayland-dev libdisplay-info-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang curl ca-certificates git \
+            libudev-dev libinput-dev libseat-dev libgbm-dev libegl-dev \
+            libgles-dev libxkbcommon-dev libwayland-dev libdisplay-info-dev \
+            libgl1-mesa-dri libegl-mesa0 dbus systemd libglib2.0-bin
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo bench -p nekoland-shell -- --test
+
+  aarch64:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add arm64 packages
+        run: |
+          dpkg --add-architecture arm64
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang curl ca-certificates git \
+            gcc-aarch64-linux-gnu qemu-user \
+            libudev-dev:arm64 libinput-dev:arm64 libseat-dev:arm64 \
+            libgbm-dev:arm64 libegl-dev:arm64 libgles-dev:arm64 \
+            libxkbcommon-dev:arm64 libwayland-dev:arm64 libdisplay-info-dev:arm64
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Cross-compile workspace
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_PATH_aarch64_unknown_linux_gnu: /usr/lib/aarch64-linux-gnu/pkgconfig
+        run: |
+          cargo build --workspace --target aarch64-unknown-linux-gnu
+      - name: Run pure logic tests under qemu
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -L /usr/aarch64-linux-gnu
+          PKG_CONFIG_ALLOW_CROSS: "1"
+          PKG_CONFIG_PATH_aarch64_unknown_linux_gnu: /usr/lib/aarch64-linux-gnu/pkgconfig
+        run: |
+          cargo test --target aarch64-unknown-linux-gnu \
+            -p nekoland-shell -p nekoland-config -p nekoland-ipc

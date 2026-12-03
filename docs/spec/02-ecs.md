@@ -1,0 +1,275 @@
+# 02 ECS 数据模型
+
+本文列出 World 里的全部数据、谁负责写、谁负责读，以及 bin 访问 World 的唯一入口 `Shell`（§6）。类型写成 Rust 草图，字段名可以在实现时调整，但语义和归属不能变。
+
+## 1. 调度
+
+使用 bevy_app 自带的 `Main` 调度：`First → PreUpdate → Update → PostUpdate → Last`。在这几个阶段里定义下面的 SystemSet，用 `configure_sets` 固定先后顺序。
+
+| 调度 | SystemSet | 注册方 | 做什么 |
+|---|---|---|---|
+| `First` | bevy 自带 | | 更新 Message 缓冲 |
+| `PreUpdate` | `IngestSet` | shell | 处理 bin 发来的 Message，写进对应的组件和资源 |
+| `Update` | `PolicySet::Input` | shell | 手势识别、内置界面发来的 `UiAction` → 外壳动作 |
+| | `PolicySet::Stage` | shell | 舞台转换：打开、关闭、切换、分屏、贴边、窗口列表、画布平移 |
+| | `PolicySet::Layout` | shell | 工作区、窗口的 `TargetRect` / `TargetStates`、界面块的矩形和尺寸档 |
+| | `PolicySet::Focus` | shell | 决定键盘焦点 |
+| | `PolicySet::Animate` | shell | 按 `FrameClock` 推进动画，写 `Visual` |
+| | `PolicySet::System` | shell | 电源状态机、旋转、顶栏数据、屏幕键盘状态 |
+| `PostUpdate` | `ExportSet::Configure` | shell | 把 `TargetRect` / `TargetStates` 变了的窗口整理成 configure 列表，组织事务（06 §5） |
+| | `ExportSet::Output` | shell | 整理模式、变换、缩放变了的输出 |
+| | `ExportSet::Damage` | shell | 根据可见组件的 `Changed` 和 `RedrawRequest` 算出要重画的输出 |
+| `Last` | bevy 自带 | | `App::update()` 结束时 `clear_trackers()` |
+
+- **R-ECS-1**：`PolicySet` 里的 system 只读写 shell 定义的组件、资源和 Message，以及 `PendingOps`。
+- **R-ECS-2**：跨 system 传数据用组件、资源或 Message。不要把需要被别的 system 看到的状态藏在 `Local` 里。
+- 所有 system 和 SystemSet 都由 shell 注册，bin 不往 `App` 里加 system（R-CRATE-2）。`ExportSet` 的结果放进 `UpdateOutput`，`update()` 返回后由 bin 调 smithay（§6）。
+- `Startup` 调度在第一次 `update()` 时运行，负责插入默认资源、生成内置界面的根节点。
+
+## 2. 实体与组件
+
+World 里只有 shell 定义的组件（标 **[shell]**）。标 **[bin]** 的不是组件，而是 bin 按 `Entity` 索引的表（`Handles`）里的数据，不进 World（R-CRATE-2）。
+
+### 2.1 输出
+
+```rust
+// [bin]
+pub struct OutputHandle(pub smithay::output::Output);
+pub struct RedrawState(/* 见 04 §3 */);
+
+// [shell]
+#[derive(Component)] pub struct OutputInfo {
+    pub name: String, pub make: String, pub model: String,
+    pub size_mm: (u32, u32),
+    pub internal: bool,                 // 内置屏（eDP、DSI 等）
+}
+#[derive(Component)] pub struct OutputMode {
+    pub size_px: Size,                  // 当前模式的物理分辨率
+    pub refresh_mhz: u32,
+    pub scale: Scale120,                // 以 1/120 为单位，120 = 1.0（和 fractional-scale 协议一致）
+    pub transform: Transform,           // 最终变换 = 配置的安装方向 ∘ 旋转。旋转引起的变化只在事务完成时由 bridge 写（06 §5）
+}
+#[derive(Component)] pub struct OutputPosition(pub Point);   // 在全局逻辑空间里的位置
+#[derive(Component)] pub struct ExclusiveZones(pub Rect);    // layer-shell 排布后的非独占区域，bridge 写
+#[derive(Component)] pub struct WorkArea(pub Rect);          // 应用窗口可用的区域，策略写
+#[derive(Component)] pub struct Stage { /* 见 06 §1 */ }
+#[derive(Component)] pub struct OutputPower(pub PowerLevel); // On | Dimmed | Off
+```
+
+- shell 里的 `Transform`、`Rect`、`Size`、`Point` 是自己定义的小类型，bridge 负责和 smithay 的类型互相转换（R-CRATE-1）。
+- 缩放用整数 `Scale120` 表示，避免浮点比较出错。
+
+### 2.2 应用窗口和子对话框
+
+```rust
+// [bin]
+pub struct Toplevel(pub ToplevelSurface);
+pub struct WindowHandle(pub smithay::desktop::Window);
+
+// [shell]
+#[derive(Component)] pub struct Window;                        // 标记：这是一个 xdg_toplevel
+#[derive(Component)] pub struct Unmapped;                      // 还没提交过 buffer
+#[derive(Component, Default)] pub struct CommitCount(pub u64); // 每次 commit 加一
+#[derive(Component, Default)] pub struct AppInfo { pub app_id: String, pub title: String }
+#[derive(Component, Default)] pub struct SizeHints { pub min: Size, pub max: Size } // 0 表示不限
+#[derive(Component)] pub struct ParentWindow(pub Entity);      // 有它就是子对话框
+#[derive(Component)] pub struct Modal;                         // xdg-dialog 的 set_modal
+#[derive(Component)] pub struct OnOutput(pub Entity);
+#[derive(Component)] pub struct ClientSize(pub Size);          // 最近一次 commit 的窗口几何尺寸
+#[derive(Component)] pub struct TargetRect(pub Rect);          // 布局要求的矩形，用来发 configure
+#[derive(Component)] pub struct LayoutRect(pub Rect);          // 当前生效的矩形，渲染和输入都用它
+#[derive(Component)] pub struct TargetStates(pub WindowStates); // activated、fullscreen、maximized、tiled、suspended
+#[derive(Component)] pub struct Visual {                       // 动画中的视觉变换，相对 LayoutRect
+    pub offset: Vec2, pub scale: f32, pub alpha: f32, pub corner_radius: f32,
+}
+#[derive(Component)] pub struct WantsFullscreen(pub bool);     // 客户端请求的全屏状态
+#[derive(Component)] pub struct ActivationToken(pub u64);      // 激活请求对应的窗口
+```
+
+- `TargetRect` 和 `LayoutRect` 的关系见 06 §4：前者是“要求”，后者是“已生效”。
+- `Visual` 不影响 configure，只影响画在哪里、画多大。手势和动画期间只改 `Visual`，不改 `TargetRect`。
+
+### 2.3 layer surface
+
+```rust
+// [bin]
+pub struct Layer(pub smithay::desktop::LayerSurface);
+
+// [shell]
+#[derive(Component)] pub struct LayerInfo {
+    pub namespace: String,
+    pub level: LayerLevel,                    // Background | Bottom | Top | Overlay
+    pub keyboard: KeyboardInteractivity,      // None | Exclusive | OnDemand
+}
+// 另外带 OnOutput 和 LayoutRect（由 smithay 的 LayerMap 排布后，bridge 用 sync_layer 写入）
+```
+
+### 2.4 界面块
+
+内置界面的每个界面块是一个实体，组件见 07 §2.1：`UiSurface`、`UiOpacity`、`UiOffset`、`UiScale`。块里的控件不是实体，由 egui 在绘制时临时生成。
+
+## 3. 资源
+
+| 资源 | crate | 内容 | 主要写入方 |
+|---|---|---|---|
+| `ShellConfig` | shell | 解析后的配置（`nekoland_config::Config`） | 启动、热重载 |
+| `FrameClock` | shell | `now`，以及每个输出下一帧的预计上屏时间（见 04 §4） | `Shell::update`，按 bin 给的 `FrameInput` |
+| `AppList` | shell | 应用列表和 Launchpad 的排列顺序（07 §9.4） | loader → bridge |
+| `Gestures` | shell | 归合成器的触点、正在进行的手势（见 05 §4） | 手势 system |
+| `InputDevices` | shell | 有没有物理键盘、触控板、笔，平板模式开关的状态 | bridge |
+| `Rotation` | shell | 传感器方向、是否锁定、目标方向 | 传感器、控制中心、IPC |
+| `KeyboardFocus` | shell | 策略决定的键盘焦点（`FocusTarget`） | 焦点 system |
+| `Osk` | shell | 屏幕键盘状态（见 08） | 键盘 system |
+| `Ime` | shell | fcitx5 是否可用、候选词、预编辑文字 | D-Bus bridge |
+| `Power` | shell | 电源状态机（见 09 §4） | 电源 system |
+| `LockState` | shell | Unlocked / Locking / Locked | 锁屏 bridge |
+| `SystemStatus` | shell | 电量、网络、蓝牙、音量、亮度、时间 | D-Bus bridge、时钟 |
+| `Popups` | shell | 打开着的弹出层（菜单、控制中心、通知中心、对话框）、各自的打开方式和开合进度、控制中心的当前详情页 | 内置界面 system |
+| `Launchpad` | shell | 是否打开、开合进度、当前页、搜索词 | 内置界面 system |
+| `Osd` | shell | 当前提示的类型和数值 | 各 system |
+| `PendingOps` | shell | 出站操作队列（见 §5） | 策略 system |
+| `PendingTransaction` | shell | 本轮布局变化要不要合成一个事务；原因；旋转时附带的新输出变换（06 §5） | 布局 system |
+
+- “主要写入方”写着 bridge 或 loader 的，都由 bridge 发 Message，再由 shell 的 `IngestSet` 写进资源，bin 不直接写。
+- loader 找到的字体数据（07 §2.6）只给 egui 用，由 bin 持有，不进 World。
+
+## 4. Message
+
+### 4.1 入站：nekoland → shell
+
+```rust
+pub enum ClientMsg {
+    Mapped(Entity),               // 窗口第一次提交 buffer
+    Destroyed(Entity),            // 实体已经 despawn，策略只需清理引用
+    FullscreenRequest(Entity, bool),
+    MinimizeRequest(Entity),
+    ActivateRequest(Entity),      // 通过校验的 xdg-activation 请求
+    LayerMapped(Entity),
+    LayerDestroyed(Entity),
+    InteractedWith(Entity),       // 用户第一次触摸或按键落到这个窗口（见 06 §2）
+}
+
+pub struct OwnedTouch {           // 只有归合成器的触点才会写这条
+    pub slot: TouchSlot,
+    pub phase: TouchPhase,        // Down | Motion | Up | Cancel
+    pub pos: Point64,             // 输出本地的逻辑坐标
+    pub output: Entity,
+    pub time: Duration,
+    pub owner: TouchOwner,        // 按下那一刻判定的归属（见 05 §3）
+}
+pub struct OwnedPointer { /* 指针在内置界面上的移动、点击、滚轮 */ }
+pub struct KeyAction(pub Action); // 命中了一条快捷键绑定
+pub struct UiActionMsg(pub Entity, pub UiAction); // 界面块实体和它触发的动作（07 §2.9）
+
+pub enum SystemMsg {
+    PowerButton { pressed: bool },
+    VolumeKey { up: bool, pressed: bool },
+    TabletMode(bool),
+    Lid { closed: bool },
+    Orientation(SensorOrientation),
+    Battery(BatteryInfo), Network(NetworkInfo), Bluetooth(BluetoothInfo),
+    Volume(VolumeInfo), Backlight(BacklightInfo),
+    PrepareForSleep(bool),
+    SessionActive(bool),          // VT 切走 / 切回
+    TextInput(TextInputMsg),      // Activated(content_type) | Deactivated（见 08）
+    Fcitx(FcitxMsg),              // 见 08 §6
+    Lock(LockMsg),                // Locked | Unlocked | LockerDied
+}
+
+pub struct TimerFired(pub TimerKey);
+```
+
+### 4.2 shell → nekoland
+
+shell 不往外写 Message，结果都放在 `update()` 填好的 `UpdateOutput` 里（§6）。
+
+- shell 内部用 `RedrawRequest(Entity)` 标记要重画的输出（内置界面变化、动画进行中），由 `ExportSet::Damage` 并进 `UpdateOutput.redraw`。
+- 窗口布局的变化由 `ExportSet::Configure` 按 `TargetRect` / `TargetStates` 的 `Changed` 整理进 `UpdateOutput.configures`。
+
+## 5. 出站操作队列
+
+```rust
+#[derive(Resource, Default)]
+pub struct PendingOps(pub Vec<Op>);
+
+pub enum Op {
+    FocusKeyboard(FocusTarget),          // Window(Entity) | Layer(Entity) | Lock(Entity) | Internal | None
+    CloseWindow(Entity),
+    Spawn(SpawnRequest),                 // argv、额外环境变量、是否附带激活 token
+    ArmTimer(TimerKey, Duration),        // 绝对时间，时基同 FrameClock
+    DisarmTimer(TimerKey),
+    SetOutputPower(Entity, bool),
+    SetBacklight(f32),                   // 0.0–1.0，感知亮度
+    SetVolume(VolumeChange),
+    Power(PowerAction),                  // Suspend | PowerOff | Reboot
+    StartLocker,
+    SetCursorVisible(bool),
+    Osk(OskOp),                          // 见 08 §4
+    Dbus(DbusRequest),                   // 开关 Wi-Fi、蓝牙，连接网络等
+}
+```
+
+- **R-ECS-3**：`PendingOps` 是唯一的出站操作队列。`update()` 结束时移进 `UpdateOutput.ops`，bin 在 `apply_update()` 里按写入顺序执行。需要 `&mut Nekoland`、`LoopHandle` 或渲染器的操作都走这里。
+- configure、输出状态这类协议调用不进 `Op`，由 bin 按 `UpdateOutput` 里对应的列表执行（§6）。
+
+## 6. Shell 接口
+
+`nekoland-shell` 对外只暴露 `Shell`。它持有 `App`，bin 拿不到 `&mut World`（R-CRATE-2）。
+
+```rust
+pub struct Shell { app: App /* 以及缓存的 QueryState 等 */ }
+
+impl Shell {
+    pub fn new(config: Config) -> Self;                 // 内部做完 App 的 finish / cleanup
+    pub fn world(&self) -> &World;                       // 只读
+    pub fn send<M: Message>(&mut self, msg: M);          // 入站 Message（§4.1）
+    pub fn update(&mut self, frame: &FrameInput, out: &mut UpdateOutput); // 跑一轮调度
+    // 以及下表里的方法
+}
+
+pub struct FrameInput {                 // shell 写进 FrameClock（04 §4）
+    pub now: Duration,
+    pub next_present: Vec<(Entity, Duration)>,
+}
+
+pub struct UpdateOutput {               // bin 持有，每轮复用；update() 先清空再填
+    pub configures: Vec<Configure>,     // 要发 configure 的窗口：实体、尺寸、状态、所属事务（06 §5）
+    pub outputs: Vec<OutputChange>,     // 模式、变换、缩放变了的输出
+    pub redraw: Vec<Entity>,            // 要重画的输出
+    pub ops: Vec<Op>,                   // 出站操作（§5），按写入顺序
+}
+```
+
+**写**只有两条路：
+
+- 发 Message（§4.1），在下一次 `update()` 里由 shell 处理。输入、系统事件、timer、`UiAction`、设备变化、配置重载都走这条。
+- 调下表里的方法。它们只用于必须当场生效、或者需要当场给出答案的情况：
+
+| 方法 | 用途 |
+|---|---|
+| `spawn_output`、`spawn_window`、`spawn_layer` → `Entity` | 协议对象创建时生成实体，bin 用返回的 Entity 建立双向映射（01 §4） |
+| `despawn(Entity)` | 协议对象销毁。shell 同时写对应的 `Destroyed` / `LayerDestroyed` |
+| `sync_window`、`sync_layer`、`sync_output` | commit 或输出变化时写投影组件：`AppInfo`、`SizeHints`、`ClientSize`、`CommitCount`、`ExclusiveZones`、layer 的 `LayoutRect`、`OutputMode` 等。值没变就不写（R-STATE-1） |
+| `set_ui_rect(Entity, Rect)` | 弹出层排完版的实际矩形（07 §2.9）。当场生效，下一个触点的归属判断就能用上 |
+| `mark_configured(Entity, Rect, TargetStates)` | configure 已成功交给协议层后标记，避免发送失败时 shell 认为已经配置过 |
+| `osk_highlight_alternate(usize)` | 长按候选随触点移动高亮；只改选择，不提交 |
+| `initial_configure(Entity)` → 尺寸和状态 | 新窗口第一次 configure（03 §2.1） |
+| `touch_owner(…)` → `TouchOwner` | 触点按下时归谁（05 §3） |
+| `popup_constraint(Entity)` → `Rect` | popup 的约束矩形 |
+
+- **R-ECS-6**：`Shell` 的写方法只有上表这些。要加新的，先改本节；能用 Message 的就用 Message。
+
+**读**
+
+- 渲染、命中测试、`dump`、拼界面块的 View，都通过 `world()` 读。
+- 每帧都要遍历的东西（按层级排好的窗口、layer、界面块），由 shell 提供只读遍历接口，bin 不自己建 `QueryState`。
+- bin 不自己判断 `Changed`：`update()` 结束时 tracker 已经清掉，bin 读到的都是“没变”。变化由 `ExportSet` 在 `update()` 里整理进 `UpdateOutput`。
+
+**测试**：策略的集成测试只用 `Shell` 的公开接口（`send`、上表的方法、`update`），不需要 smithay。
+
+## 7. 性能规则
+
+- **R-ECS-4**：高频事件（commit、触摸移动）不得增删组件，只就地修改或写 Message，避免 archetype 迁移。映射、关闭这类低频变化可以用标记组件。
+- **R-ECS-5**：宽泛的查询（`Query<Entity>`、`Query<EntityRef>` 等）必须加 `Without<IsResource>`，否则会匹配到资源实体（bevy 0.19 起资源存在实体上）。
+- 渲染相关的可见组件（`LayoutRect`、`Visual`、`UiSurface`、`UiOffset`、`UiOpacity`、`UiScale`）加 `#[component(summary_tick)]`，没变的整列可以快速跳过。
+- 每轮 `update()` 在没有变化时应在 10 µs（x86 虚拟机）以内，CI 里有基准盯着（见 11）。

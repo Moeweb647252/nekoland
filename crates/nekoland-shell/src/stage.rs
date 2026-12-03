@@ -1,0 +1,936 @@
+use bevy_ecs::prelude::*;
+
+use crate::components::{LayoutRect, OnOutput, ParentWindow, TargetRect, Window};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ratio(u16);
+
+impl Ratio {
+    pub const ONE_THIRD: Self = Self(1);
+    pub const ONE_HALF: Self = Self(2);
+    pub const TWO_THIRDS: Self = Self(4);
+
+    pub fn new(numerator: u16, denominator: u16) -> Option<Self> {
+        if denominator == 0 || numerator > denominator {
+            return None;
+        }
+        let gcd = gcd(numerator, denominator);
+        match denominator / gcd {
+            3 if numerator / gcd == 1 => Some(Self::ONE_THIRD),
+            2 if numerator / gcd == 1 => Some(Self::ONE_HALF),
+            3 if numerator / gcd == 2 => Some(Self::TWO_THIRDS),
+            _ => None,
+        }
+    }
+
+    pub fn fraction(self) -> f64 {
+        match self {
+            Self::ONE_THIRD => 1.0 / 3.0,
+            Self::ONE_HALF => 1.0 / 2.0,
+            Self::TWO_THIRDS => 2.0 / 3.0,
+            _ => 1.0 / 2.0,
+        }
+    }
+
+    pub fn ratio(self) -> (u16, u16) {
+        match self {
+            Self::ONE_THIRD => (1, 3),
+            Self::ONE_HALF => (1, 2),
+            Self::TWO_THIRDS => (2, 3),
+            _ => (1, 2),
+        }
+    }
+}
+
+fn gcd(mut a: u16, mut b: u16) -> u16 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    First,
+    Second,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transition {
+    pub from: StageModeSummary,
+    pub progress: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageModeSummary {
+    pub kind: StageKind,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StageKind {
+    #[default]
+    Canvas,
+    Single,
+    Split,
+    Overview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecentItem {
+    Single(Entity),
+    Split {
+        first: Entity,
+        second: Entity,
+        ratio: Ratio,
+    },
+}
+
+impl RecentItem {
+    pub fn contains(&self, entity: Entity) -> bool {
+        match self {
+            Self::Single(window) => *window == entity,
+            Self::Split { first, second, .. } => *first == entity || *second == entity,
+        }
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = Entity> + '_ {
+        let (first, second) = match self {
+            Self::Single(window) => (Some(*window), None),
+            Self::Split { first, second, .. } => (Some(*first), Some(*second)),
+        };
+        first.into_iter().chain(second)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum StageMode {
+    /// Free-floating desktop: every mapped window keeps its own canvas rectangle.
+    #[default]
+    Canvas,
+    Single(Entity),
+    Split {
+        first: Entity,
+        second: Entity,
+        ratio: Ratio,
+        focused: Side,
+    },
+    Overview {
+        from: Box<StageMode>,
+    },
+}
+
+impl StageMode {
+    pub fn kind(&self) -> StageKind {
+        match self {
+            Self::Canvas => StageKind::Canvas,
+            Self::Single(_) => StageKind::Single,
+            Self::Split { .. } => StageKind::Split,
+            Self::Overview { .. } => StageKind::Overview,
+        }
+    }
+
+    pub fn windows(&self) -> Vec<Entity> {
+        match self {
+            Self::Canvas => Vec::new(),
+            Self::Single(entity) => vec![*entity],
+            Self::Split { first, second, .. } => vec![*first, *second],
+            Self::Overview { from } => {
+                let mut windows = from.windows();
+                if let StageMode::Split { first, second, .. } = from.as_ref() {
+                    windows = vec![*first, *second];
+                }
+                windows
+            }
+        }
+    }
+
+    pub fn focused(&self) -> Option<Entity> {
+        match self {
+            Self::Canvas | Self::Overview { .. } => None,
+            Self::Single(entity) => Some(*entity),
+            Self::Split {
+                first,
+                second,
+                focused,
+                ..
+            } => Some(match focused {
+                Side::First => *first,
+                Side::Second => *second,
+            }),
+        }
+    }
+
+    pub fn summary(&self) -> StageModeSummary {
+        StageModeSummary {
+            kind: self.kind(),
+            count: self.windows().len(),
+        }
+    }
+
+    pub fn contains(&self, entity: Entity) -> bool {
+        match self {
+            Self::Canvas => false,
+            Self::Single(window) => *window == entity,
+            Self::Split { first, second, .. } => *first == entity || *second == entity,
+            Self::Overview { from, .. } => from.contains(entity),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stage {
+    pub mode: StageMode,
+    pub recents: Vec<RecentItem>,
+    pub transition: Option<Transition>,
+}
+
+impl Stage {
+    pub fn new() -> Self {
+        Self {
+            mode: StageMode::Canvas,
+            ..Self::default()
+        }
+    }
+
+    pub fn activate_single(&mut self, entity: Entity) {
+        if let Some(position) = self.recents.iter().position(|item| item.contains(entity)) {
+            let item = self.recents.remove(position);
+            self.recents.insert(0, item);
+        } else {
+            self.recents.insert(0, RecentItem::Single(entity));
+        }
+        self.mode = StageMode::Single(entity);
+    }
+
+    /// Returns to the free-floating canvas. The window keeps its `CanvasRect`;
+    /// callers decide whether the viewport should follow it.
+    pub fn restore_floating(&mut self, entity: Entity) {
+        self.focus_floating(entity);
+    }
+
+    /// Puts `entity` in `Single` only when it belongs to this output.
+    pub fn maximize(&mut self, entity: Entity) -> bool {
+        if !self.recents.iter().any(|item| item.contains(entity)) {
+            return false;
+        }
+        self.activate_single(entity);
+        true
+    }
+
+    /// Splits `entity` against the next MRU item on the side it is dragged to.
+    /// `left` is the side of the dragged window. Returns the other window.
+    pub fn snap(&mut self, entity: Entity, left: bool) -> Option<Entity> {
+        let position = self.recents.iter().position(|item| item.contains(entity));
+        let position = match position {
+            Some(position) => position,
+            None => {
+                self.recents.insert(0, RecentItem::Single(entity));
+                0
+            }
+        };
+        if self.recents.len() < 2 {
+            return None;
+        }
+        let next = (position + 1) % self.recents.len();
+        let other = self.recents[next]
+            .windows()
+            .find(|window| *window != entity)?;
+        let first = if left { entity } else { other };
+        let second = if left { other } else { entity };
+        self.split(first, second, Ratio::ONE_HALF);
+        if let StageMode::Split { focused, .. } = &mut self.mode {
+            *focused = if left { Side::First } else { Side::Second };
+        }
+        Some(other)
+    }
+
+    pub fn focus_floating(&mut self, entity: Entity) {
+        if let Some(position) = self.recents.iter().position(|item| item.contains(entity)) {
+            let item = self.recents.remove(position);
+            self.recents.insert(0, item);
+        } else {
+            self.recents.insert(0, RecentItem::Single(entity));
+        }
+        self.mode = StageMode::Canvas;
+    }
+
+    pub fn enter_split(
+        &mut self,
+        first: Entity,
+        second: Entity,
+        ratio: Ratio,
+        dragged_first: bool,
+    ) -> Result<(), SplitError> {
+        if first == second {
+            return Err(SplitError::SameWindow);
+        }
+        let focused = if dragged_first {
+            Side::First
+        } else {
+            Side::Second
+        };
+        self.split(first, second, ratio);
+        if let StageMode::Split {
+            focused: current, ..
+        } = &mut self.mode
+        {
+            *current = focused;
+        }
+        Ok(())
+    }
+
+    pub fn focus_side(&mut self, side: Side) {
+        if let StageMode::Split { focused, .. } = &mut self.mode {
+            *focused = side;
+        }
+    }
+
+    pub fn leave_split(&mut self, keep: Entity) {
+        if !matches!(self.mode, StageMode::Split { .. }) {
+            return;
+        }
+        if let Some(position) = self.recents.iter().position(|item| item.contains(keep))
+            && let RecentItem::Split { first, second, .. } = self.recents.remove(position)
+        {
+            let other = if first == keep { second } else { first };
+            self.recents.insert(position, RecentItem::Single(keep));
+            self.recents.insert(position + 1, RecentItem::Single(other));
+        }
+        self.mode = StageMode::Single(keep);
+    }
+
+    pub fn set_split_ratio(&mut self, ratio: Ratio) {
+        if let StageMode::Split { ratio: current, .. } = &mut self.mode {
+            *current = ratio;
+        }
+    }
+
+    pub fn overview_origin(&self) -> Option<&StageMode> {
+        match &self.mode {
+            StageMode::Overview { from, .. } => Some(from),
+            _ => None,
+        }
+    }
+
+    pub fn show_overview(&mut self) {
+        if self.mode.kind() == StageKind::Overview {
+            return;
+        }
+        self.mode = StageMode::Overview {
+            from: Box::new(self.mode.clone()),
+        };
+    }
+
+    pub fn split(&mut self, first: Entity, second: Entity, ratio: Ratio) {
+        let first = self.take_recent(first);
+        let second = self.take_recent(second);
+        let split = RecentItem::Split {
+            first,
+            second,
+            ratio,
+        };
+        self.recents.insert(0, split);
+        self.mode = StageMode::Split {
+            first,
+            second,
+            ratio,
+            focused: Side::First,
+        };
+    }
+
+    fn take_recent(&mut self, entity: Entity) -> Entity {
+        if let Some(position) = self.recents.iter().position(|item| item.contains(entity)) {
+            return match self.recents.remove(position) {
+                RecentItem::Single(window) => window,
+                RecentItem::Split { first, second, .. } => {
+                    if first == entity {
+                        second
+                    } else {
+                        first
+                    }
+                }
+            };
+        }
+        entity
+    }
+
+    pub fn previous_app(&mut self) {
+        let Some(entity) = self.mode.focused() else {
+            return;
+        };
+        let current_index = self.recents.iter().position(|item| item.contains(entity));
+        let Some(index) = current_index else {
+            return;
+        };
+        if self.recents.len() < 2 {
+            return;
+        }
+        let next_index = (index + 1) % self.recents.len();
+        let item = self.recents[next_index].clone();
+        self.mode = match item {
+            RecentItem::Single(window) => StageMode::Single(window),
+            RecentItem::Split {
+                first,
+                second,
+                ratio,
+            } => StageMode::Split {
+                first,
+                second,
+                ratio,
+                focused: Side::Second,
+            },
+        };
+    }
+
+    pub fn remove(&mut self, entity: Entity) {
+        self.recents.retain(|item| !item.contains(entity));
+        let switched = match &self.mode {
+            StageMode::Single(window) if *window == entity => Some(self.next_after_close()),
+            StageMode::Split { first, second, .. } if *first == entity => {
+                Some(StageMode::Single(*second))
+            }
+            StageMode::Split { first, second, .. } if *second == entity => {
+                Some(StageMode::Single(*first))
+            }
+            StageMode::Overview { from, .. } if from.contains(entity) => {
+                let underlying = (**from).clone();
+                match underlying {
+                    StageMode::Single(window) if window == entity => Some(self.next_after_close()),
+                    StageMode::Split { first, second, .. } if first == entity => {
+                        Some(StageMode::Single(second))
+                    }
+                    StageMode::Split { first, second, .. } if second == entity => {
+                        Some(StageMode::Single(first))
+                    }
+                    other => Some(other),
+                }
+            }
+            _ => None,
+        };
+        if let Some(switched) = switched {
+            self.mode = switched;
+        }
+    }
+
+    pub fn dismiss_overview_card(&mut self, entity: Entity) -> Vec<Entity> {
+        let mut windows = Vec::new();
+        if let StageMode::Overview { .. } = &self.mode
+            && let Some(item) = self
+                .recents
+                .iter()
+                .find(|item| item.contains(entity))
+                .cloned()
+        {
+            windows.extend(item.windows());
+        }
+        for window in &windows {
+            self.remove(*window);
+        }
+        if matches!(self.mode, StageMode::Overview { .. }) {
+            self.mode = StageMode::Canvas;
+        }
+        windows
+    }
+
+    pub fn return_from_overview(&mut self) {
+        if let StageMode::Overview { from, .. } = self.mode.clone() {
+            self.mode = *from;
+        }
+    }
+
+    pub fn switch_relative(&mut self, next: bool) {
+        if self.recents.len() < 2 {
+            return;
+        }
+        let index = self
+            .mode
+            .focused()
+            .and_then(|current| self.recents.iter().position(|item| item.contains(current)))
+            .unwrap_or(0);
+        let len = self.recents.len();
+        let target = if next {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        self.mode = match self.recents[target].clone() {
+            RecentItem::Single(window) => StageMode::Single(window),
+            RecentItem::Split {
+                first,
+                second,
+                ratio,
+            } => StageMode::Split {
+                first,
+                second,
+                ratio,
+                focused: Side::First,
+            },
+        };
+    }
+
+    pub fn recent_windows(&self) -> Vec<Entity> {
+        self.recents.iter().flat_map(RecentItem::windows).collect()
+    }
+
+    pub fn select_recent(&mut self, index: usize) -> Option<Entity> {
+        if self.recents.is_empty() {
+            return None;
+        }
+        let item = self.recents.get(index % self.recents.len())?.clone();
+        let focused = match item {
+            RecentItem::Single(window) => {
+                self.mode = StageMode::Single(window);
+                window
+            }
+            RecentItem::Split {
+                first,
+                second,
+                ratio,
+            } => {
+                self.mode = StageMode::Split {
+                    first,
+                    second,
+                    ratio,
+                    focused: Side::First,
+                };
+                first
+            }
+        };
+        Some(focused)
+    }
+
+    fn next_after_close(&self) -> StageMode {
+        match self.recents.first() {
+            Some(RecentItem::Single(window)) => StageMode::Single(*window),
+            Some(RecentItem::Split {
+                first,
+                second,
+                ratio,
+            }) => StageMode::Split {
+                first: *first,
+                second: *second,
+                ratio: *ratio,
+                focused: Side::First,
+            },
+            None => StageMode::Canvas,
+        }
+    }
+
+    pub fn recents_after_removal(&self) -> &[RecentItem] {
+        &self.recents
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SplitError {
+    #[error("cannot split a window with itself")]
+    SameWindow,
+}
+
+pub fn split_rects(
+    area: crate::geometry::Rect,
+    ratio: Ratio,
+    vertical: bool,
+) -> (crate::geometry::Rect, crate::geometry::Rect) {
+    const GAP: f64 = 12.0;
+    if vertical {
+        let first_height = (area.height * ratio.fraction()).floor();
+        (
+            crate::geometry::Rect::new(area.x, area.y, area.width, first_height),
+            crate::geometry::Rect::new(
+                area.x,
+                area.y + first_height + GAP,
+                area.width,
+                area.height - first_height - GAP,
+            ),
+        )
+    } else {
+        let first_width = (area.width * ratio.fraction()).floor();
+        (
+            crate::geometry::Rect::new(area.x, area.y, first_width, area.height),
+            crate::geometry::Rect::new(
+                area.x + first_width + GAP,
+                area.y,
+                area.width - first_width - GAP,
+                area.height,
+            ),
+        )
+    }
+}
+
+pub fn divider_position(area: crate::geometry::Rect, ratio: Ratio, vertical: bool) -> f64 {
+    if vertical {
+        area.y + (area.height * ratio.fraction()).floor()
+    } else {
+        area.x + (area.width * ratio.fraction()).floor()
+    }
+}
+
+pub fn divider_hit(
+    area: crate::geometry::Rect,
+    ratio: Ratio,
+    vertical: bool,
+    point: crate::geometry::Point,
+) -> bool {
+    const HALF_TOUCH_TARGET: f64 = 12.0;
+    if !area.contains(point) {
+        return false;
+    }
+    let position = divider_position(area, ratio, vertical);
+    if vertical {
+        (point.y - position).abs() <= HALF_TOUCH_TARGET
+    } else {
+        (point.x - position).abs() <= HALF_TOUCH_TARGET
+    }
+}
+
+pub fn nearest_ratio(area: crate::geometry::Rect, position: f64, vertical: bool) -> Ratio {
+    let (start, length) = if vertical {
+        (area.y, area.height)
+    } else {
+        (area.x, area.width)
+    };
+    let fraction = if length <= f64::EPSILON {
+        0.5
+    } else {
+        ((position - start) / length).clamp(0.0, 1.0)
+    };
+    [Ratio::ONE_THIRD, Ratio::ONE_HALF, Ratio::TWO_THIRDS]
+        .into_iter()
+        .min_by(|a, b| {
+            (a.fraction() - fraction)
+                .abs()
+                .total_cmp(&(b.fraction() - fraction).abs())
+        })
+        .unwrap_or(Ratio::ONE_HALF)
+}
+
+pub fn leaves_split(area: crate::geometry::Rect, position: f64, vertical: bool) -> Option<Side> {
+    let (start, length) = if vertical {
+        (area.y, area.height)
+    } else {
+        (area.x, area.width)
+    };
+    let edge = length * 0.15;
+    if position <= start + edge {
+        Some(Side::Second)
+    } else if position >= start + length - edge {
+        Some(Side::First)
+    } else {
+        None
+    }
+}
+
+pub fn focused_window(world: &mut World, output: Entity) -> Option<Entity> {
+    let mode = world
+        .get::<crate::components::OutputStage>(output)?
+        .0
+        .mode
+        .clone();
+    match mode {
+        StageMode::Single(window) => Some(window),
+        StageMode::Split {
+            focused,
+            first,
+            second,
+            ..
+        } => Some(match focused {
+            Side::First => first,
+            Side::Second => second,
+        }),
+        _ => None,
+    }
+}
+
+pub fn stage_mode(world: &World, output: Entity) -> StageMode {
+    world
+        .get::<crate::components::OutputStage>(output)
+        .map(|stage| stage.0.mode.clone())
+        .unwrap_or(StageMode::Canvas)
+}
+
+pub fn windows_on_output(world: &mut World, output: Entity) -> Vec<Entity> {
+    world
+        .query_filtered::<Entity, (
+            With<Window>,
+            With<OnOutput>,
+            Without<crate::components::Unmapped>,
+        )>()
+        .iter(world)
+        .filter(|entity| {
+            world
+                .get::<OnOutput>(*entity)
+                .is_some_and(|value| value.0 == output)
+        })
+        .collect()
+}
+
+pub fn topmost_window_at(
+    world: &mut World,
+    output: Entity,
+    point: crate::geometry::Point,
+) -> Option<(Entity, crate::geometry::Point)> {
+    let mode = stage_mode(world, output);
+    let mut candidates: Vec<Entity> = mode
+        .windows()
+        .into_iter()
+        .filter(|entity| world.get::<LayoutRect>(*entity).is_some())
+        .collect();
+    candidates.reverse();
+    for entity in candidates {
+        if let Some(rect) = world.get::<LayoutRect>(entity)
+            && rect.0.contains(point)
+        {
+            return Some((
+                entity,
+                crate::geometry::Point::new(point.x - rect.0.x, point.y - rect.0.y),
+            ));
+        }
+    }
+    None
+}
+
+pub fn is_child(parent: Entity, child: Entity, world: &World) -> bool {
+    world
+        .get::<ParentWindow>(child)
+        .is_some_and(|value| value.0 == parent)
+}
+
+pub fn map_window_entity(world: &mut World, entity: Entity, output: Entity) -> Option<TargetRect> {
+    let _ = (world, entity, output);
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::world::World;
+
+    fn entity(world: &mut World) -> Entity {
+        world.spawn_empty().id()
+    }
+
+    #[test]
+    fn new_window_becomes_single_and_top_of_mru() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        assert_eq!(stage.mode, StageMode::Single(b));
+        assert_eq!(
+            stage.recents,
+            vec![RecentItem::Single(b), RecentItem::Single(a)]
+        );
+    }
+
+    #[test]
+    fn maximize_restore_and_snap_are_stage_transitions() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        assert!(stage.maximize(a));
+        assert_eq!(stage.mode, StageMode::Single(a));
+        stage.restore_floating(a);
+        assert_eq!(stage.mode, StageMode::Canvas);
+        assert_eq!(stage.recents.first(), Some(&RecentItem::Single(a)));
+
+        assert_eq!(stage.snap(a, true), Some(c));
+        assert!(matches!(
+            stage.mode,
+            StageMode::Split {
+                first,
+                second,
+                focused: Side::First,
+                ..
+            } if first == a && second == c
+        ));
+        assert_eq!(stage.snap(b, false), Some(a));
+    }
+
+    #[test]
+    fn closing_falls_back_to_next_mru_or_canvas() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.remove(b);
+        assert_eq!(stage.mode, StageMode::Single(a));
+        stage.remove(a);
+        assert_eq!(stage.mode, StageMode::Canvas);
+        assert!(stage.recents.is_empty());
+    }
+
+    #[test]
+    fn split_closure_promotes_the_other_window() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.mode = StageMode::Split {
+            first: a,
+            second: b,
+            ratio: Ratio::ONE_HALF,
+            focused: Side::Second,
+        };
+        stage.remove(b);
+        assert_eq!(stage.mode, StageMode::Single(a));
+    }
+
+    #[test]
+    fn overview_remembers_origin() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.mode = StageMode::Single(a);
+        stage.show_overview();
+        assert_eq!(stage.mode.kind(), StageKind::Overview);
+        assert!(matches!(stage.mode, StageMode::Overview { .. }));
+    }
+
+    #[test]
+    fn ratio_is_restricted_to_thirds() {
+        assert_eq!(Ratio::new(1, 3), Some(Ratio::ONE_THIRD));
+        assert_eq!(Ratio::new(2, 6), Some(Ratio::ONE_THIRD));
+        assert_eq!(Ratio::new(1, 4), None);
+        assert_eq!(Ratio::ONE_HALF.fraction(), 0.5);
+    }
+
+    #[test]
+    fn split_layout_uses_ratio_and_gap() {
+        let area = crate::geometry::Rect::new(0.0, 0.0, 900.0, 500.0);
+        let (left, right) = split_rects(area, Ratio::ONE_THIRD, false);
+        assert_eq!(left.width, 300.0);
+        assert_eq!(right.x, 312.0);
+        assert_eq!(right.width, 588.0);
+    }
+
+    #[test]
+    fn divider_snaps_to_supported_ratios() {
+        let area = crate::geometry::Rect::new(0.0, 0.0, 1200.0, 800.0);
+        assert_eq!(nearest_ratio(area, 390.0, false), Ratio::ONE_THIRD);
+        assert_eq!(nearest_ratio(area, 610.0, false), Ratio::ONE_HALF);
+        assert_eq!(nearest_ratio(area, 810.0, false), Ratio::TWO_THIRDS);
+        assert!(divider_hit(
+            area,
+            Ratio::ONE_HALF,
+            false,
+            crate::geometry::Point::new(606.0, 400.0)
+        ));
+        assert!(!divider_hit(
+            area,
+            Ratio::ONE_HALF,
+            false,
+            crate::geometry::Point::new(630.0, 400.0)
+        ));
+        assert_eq!(leaves_split(area, 100.0, false), Some(Side::Second));
+        assert_eq!(leaves_split(area, 1100.0, false), Some(Side::First));
+    }
+
+    #[test]
+    fn split_layout_is_vertical_when_needed() {
+        let area = crate::geometry::Rect::new(0.0, 0.0, 500.0, 900.0);
+        let (top, bottom) = split_rects(area, Ratio::TWO_THIRDS, true);
+        assert_eq!(top.height, 600.0);
+        assert_eq!(bottom.y, 612.0);
+        assert_eq!(bottom.height, 288.0);
+    }
+
+    #[test]
+    fn overview_card_close_removes_both_split_windows() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.split(a, b, Ratio::ONE_HALF);
+        stage.show_overview();
+        let closed = stage.dismiss_overview_card(a);
+        assert_eq!(closed, vec![a, b]);
+        assert_eq!(stage.mode, StageMode::Canvas);
+        assert!(stage.recents.is_empty());
+    }
+
+    #[test]
+    fn leaving_split_restores_both_single_entries() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(c);
+        stage.split(a, b, Ratio::ONE_HALF);
+        stage.leave_split(a);
+        assert_eq!(stage.mode, StageMode::Single(a));
+        assert_eq!(
+            stage.recents,
+            vec![
+                RecentItem::Single(a),
+                RecentItem::Single(b),
+                RecentItem::Single(c),
+            ]
+        );
+    }
+
+    #[test]
+    fn overview_returns_to_previous_mode() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.split(a, b, Ratio::TWO_THIRDS);
+        stage.show_overview();
+        stage.return_from_overview();
+        assert!(matches!(
+            stage.mode,
+            StageMode::Split {
+                first,
+                second,
+                ratio: Ratio::TWO_THIRDS,
+                ..
+            } if first == a && second == b
+        ));
+    }
+
+    #[test]
+    fn relative_switching_walks_mru() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        stage.switch_relative(true);
+        assert_eq!(stage.mode, StageMode::Single(b));
+        stage.switch_relative(true);
+        assert_eq!(stage.mode, StageMode::Single(a));
+    }
+
+    #[test]
+    fn relative_switching_wraps_mru() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        stage.switch_relative(true);
+        assert_eq!(stage.mode, StageMode::Single(b));
+        stage.switch_relative(true);
+        assert_eq!(stage.mode, StageMode::Single(a));
+        stage.switch_relative(true);
+        assert_eq!(stage.mode, StageMode::Single(c));
+    }
+}

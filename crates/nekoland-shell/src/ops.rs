@@ -1,0 +1,223 @@
+use std::time::Duration;
+
+use bevy_ecs::prelude::*;
+
+use crate::focus::FocusTarget;
+use crate::system::PowerState;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TimerKey {
+    Idle,
+    Clock,
+    LongPress(u64),
+    GesturePause(u64),
+    PowerButtonHold,
+    VolumeRepeat,
+    KeyRepeat,
+    OsdHide,
+    NotificationHide,
+    StatusBarReveal,
+    TopEdgeDwell,
+    SwitcherShow,
+    UiRepaint(Entity),
+    Debounce(Debounce),
+    EstimatedVBlank(u64),
+    HeadlessVBlank(u64),
+    TransactionDeadline(u64),
+}
+
+impl TimerKey {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Idle => "Idle".to_owned(),
+            Self::Clock => "Clock".to_owned(),
+            Self::LongPress(slot) => format!("LongPress({slot})"),
+            Self::GesturePause(slot) => format!("GesturePause({slot})"),
+            Self::PowerButtonHold => "PowerButtonHold".to_owned(),
+            Self::VolumeRepeat => "VolumeRepeat".to_owned(),
+            Self::KeyRepeat => "KeyRepeat".to_owned(),
+            Self::OsdHide => "OsdHide".to_owned(),
+            Self::NotificationHide => "NotificationHide".to_owned(),
+            Self::StatusBarReveal => "StatusBarReveal".to_owned(),
+            Self::TopEdgeDwell => "TopEdgeDwell".to_owned(),
+            Self::SwitcherShow => "SwitcherShow".to_owned(),
+            Self::UiRepaint(entity) => format!("UiRepaint({entity})"),
+            Self::Debounce(kind) => format!("Debounce({})", kind.name()),
+            Self::EstimatedVBlank(id) => format!("EstimatedVBlank({id})"),
+            Self::HeadlessVBlank(id) => format!("HeadlessVBlank({id})"),
+            Self::TransactionDeadline(id) => format!("TransactionDeadline({id})"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Debounce {
+    Config,
+    Apps,
+}
+
+impl Debounce {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Apps => "apps",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitRequest {
+    First,
+    Second,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpawnRequest {
+    Command {
+        argv: Vec<String>,
+        activation_token: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    FocusKeyboard(FocusTarget),
+    FocusWindow(Entity),
+    CloseWindow(Entity),
+    Spawn(SpawnRequest),
+    ArmTimer(TimerKey, Duration),
+    DisarmTimer(TimerKey),
+    GesturePause(u64),
+    LongPress(u64),
+    UiRepaint(Entity),
+    KeyRepeat,
+    VolumeRepeat,
+    SetOutputPower(Entity, bool),
+    SetBacklight(f32),
+    SetPower(PowerState),
+    PowerTap,
+    StartLocker,
+    RotateOutput {
+        output: Entity,
+        transform: crate::config::Transform,
+    },
+    Screenshot {
+        output: Entity,
+        path: String,
+    },
+    OpenPath(std::path::PathBuf),
+    SaveLaunchpadState {
+        order: Vec<String>,
+        hidden: Vec<String>,
+    },
+    PanCanvas {
+        output: Entity,
+        dx: f64,
+        dy: f64,
+    },
+    GestureFinished(crate::gesture::GestureKind),
+    GestureProgress(crate::gesture::GestureProgress),
+    ControlCenterProgress(f64),
+    PointerMotion {
+        output: Entity,
+        dx: f64,
+        dy: f64,
+    },
+    PointerClick {
+        output: Entity,
+    },
+    ReloadConfig,
+    Quit,
+}
+
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct PendingOps(pub Vec<Op>);
+
+impl PendingOps {
+    pub fn push(&mut self, op: Op) {
+        self.0.push(op);
+    }
+
+    pub fn take(&mut self) -> Vec<Op> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct RedrawRequest(pub Vec<Entity>);
+
+impl RedrawRequest {
+    pub fn queue(&mut self, output: Entity) {
+        if !self.0.contains(&output) {
+            self.0.push(output);
+        }
+    }
+
+    pub fn take(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct PendingConfigures(pub Vec<crate::shell::Configure>);
+
+impl PendingConfigures {
+    pub fn take(&mut self) -> Vec<crate::shell::Configure> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct PendingOutputChanges(pub Vec<crate::shell::OutputChange>);
+
+impl PendingOutputChanges {
+    pub fn take(&mut self) -> Vec<crate::shell::OutputChange> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct PendingTransaction {
+    pub reason: Option<String>,
+    pub output: Option<Entity>,
+    pub output_transform: Option<crate::config::Transform>,
+}
+
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LayoutStats {
+    pub last_updates: u64,
+}
+
+impl PendingTransaction {
+    pub fn active_for(&self, output: Entity) -> bool {
+        self.output == Some(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redraw_requests_deduplicate() {
+        let mut output = Entity::from_bits(42);
+        let mut redraw = RedrawRequest::default();
+        redraw.queue(output);
+        redraw.queue(output);
+        assert_eq!(redraw.take().len(), 1);
+        output = Entity::from_bits(43);
+        redraw.queue(output);
+        assert_eq!(redraw.take(), vec![output]);
+    }
+
+    #[test]
+    fn timer_names_are_stable_for_stats() {
+        assert_eq!(TimerKey::Idle.name(), "Idle");
+        assert_eq!(TimerKey::HeadlessVBlank(7).name(), "HeadlessVBlank(7)");
+        let entity = Entity::from_bits(7);
+        assert_eq!(
+            TimerKey::UiRepaint(entity).name(),
+            format!("UiRepaint({entity})")
+        );
+    }
+}

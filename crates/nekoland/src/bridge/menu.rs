@@ -1,0 +1,359 @@
+use super::top_bar::{format_duration, top_bar_app_name};
+use super::*;
+use nekoland_shell::ui::{
+    InputKind, MenuAnchor, MenuContext, MenuModel, SurfaceKind, TopBarMenuKind, UiMetrics,
+    menu_model,
+};
+use std::hash::{Hash, Hasher};
+
+pub(super) struct MenuFrame {
+    pub(super) elements: Vec<NekoElement>,
+}
+
+struct MenuInput {
+    model: MenuModel,
+    hash: u64,
+    scale: f64,
+    theme: nekoland_ui::Theme,
+}
+
+pub(super) fn build_menu(
+    state: &mut Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    scale: f64,
+    locked: bool,
+) -> Option<MenuFrame> {
+    if locked || !state.ui.fonts_loaded {
+        return None;
+    }
+    let menu = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::TopBarMenu>()
+        .copied()
+        .unwrap_or_default();
+    let kind = menu.open?;
+    let config = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.clone())
+        .unwrap_or_default();
+    let density =
+        nekoland_shell::ui::Density::resolve_popup(&config, menu.opened_by == InputKind::Touch);
+    let anchor = menu_anchor(state, output, kind, density).unwrap_or(MenuAnchor {
+        x: 8.0,
+        y: UiMetrics::of(density).bar_height + 4.0,
+    });
+    let context = menu_context(state, output);
+    let model = menu_model(kind, &context, anchor, density, menu.opened_by);
+    if model.height() <= 1.0 || (model.rows.is_empty() && model.detail.is_none()) {
+        return None;
+    }
+    let rect = ShellRect::new(
+        (anchor.x as f64).clamp(0.0, (display_size.width - model.width() as f64).max(0.0)),
+        (anchor.y as f64).clamp(0.0, display_size.height),
+        model.width() as f64,
+        model.height() as f64,
+    );
+    let input = MenuInput {
+        hash: menu_hash(&config, &model, scale),
+        model,
+        scale,
+        theme: nekoland_ui::Theme::resolve(&config, true),
+    };
+    let entity = {
+        let Nekoland {
+            shell,
+            backend,
+            runtime,
+            ..
+        } = state;
+        match runtime.ui.ensure_surface(
+            shell.world(),
+            backend.renderer(),
+            output,
+            SurfaceKind::Menu(kind),
+        ) {
+            Ok(Some(entity)) => entity,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "failed to initialize menu");
+                return None;
+            }
+        }
+    };
+    refresh_menu(state, output, entity, &input);
+    menu_elements(state, entity, rect, scale)
+}
+
+fn menu_anchor(
+    state: &Nekoland,
+    output: Entity,
+    kind: TopBarMenuKind,
+    density: nekoland_shell::ui::Density,
+) -> Option<MenuAnchor> {
+    let bar = state.ui.top_bar(output)?;
+    let action = match kind {
+        TopBarMenuKind::System => "system",
+        TopBarMenuKind::App => "app",
+        TopBarMenuKind::Window => "window",
+        TopBarMenuKind::Ime => "ime",
+        TopBarMenuKind::Battery => "battery",
+        TopBarMenuKind::Wifi => "wifi",
+    };
+    let widget = bar
+        .rendered
+        .widgets
+        .iter()
+        .find(|widget| widget.action_label == action)?;
+    Some(MenuAnchor {
+        x: widget.rect.left().max(8.0),
+        y: UiMetrics::of(density).bar_height + 4.0,
+    })
+}
+
+fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
+    let osk = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::osk::Osk>()
+        .cloned()
+        .unwrap_or_default();
+    let system = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::SystemStatus>()
+        .cloned()
+        .unwrap_or_default();
+    let app_name = top_bar_app_name(state, output);
+    let password_key = system
+        .password_ssid
+        .as_ref()
+        .map(|ssid| format!("network-password:{ssid}"));
+    let password = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::UiPasswordDraft>()
+        .filter(|draft| password_key.as_ref() == Some(&draft.key))
+        .map(|draft| draft.value.clone())
+        .unwrap_or_default();
+    let wifi = nekoland_shell::ui::WifiMenuState {
+        available: system.network.available,
+        enabled: system.network.enabled,
+        scanning: system.network.scanning,
+        connecting: system.network.connecting.clone(),
+        error: system.network.error.clone(),
+        rows: system
+            .network
+            .networks
+            .iter()
+            .map(|network| nekoland_shell::ui::WifiMenuRow {
+                ssid: network.ssid.clone(),
+                strength: network.strength,
+                secured: network.secured,
+                saved: network.saved,
+                connected: system.network.connected.as_deref() == Some(&network.ssid),
+            })
+            .collect(),
+        password_ssid: system.password_ssid.clone(),
+        password,
+    };
+    let focused_window = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputStage>(output)
+        .and_then(|stage| stage.0.mode.focused());
+    let windows = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputStage>(output)
+        .map(|stage| {
+            stage
+                .0
+                .mode
+                .windows()
+                .into_iter()
+                .filter_map(|window| {
+                    state.shell.world().get::<AppInfo>(window).map(|info| {
+                        nekoland_shell::ui::WindowMenuRow {
+                            window,
+                            title: if info.title.is_empty() {
+                                info.app_id.clone()
+                            } else {
+                                info.title.clone()
+                            },
+                            focused: focused_window == Some(window),
+                        }
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    MenuContext {
+        app_name,
+        locker_available: locker_configured(state),
+        ime_items: if state.ime.fcitx_online && state.ime.fcitx_service_owned {
+            osk.ime_group.clone()
+        } else {
+            Vec::new()
+        },
+        current_ime: (!osk.current_ime.is_empty()).then(|| osk.current_ime.clone()),
+        touchscreen: state
+            .shell
+            .world()
+            .get_resource::<InputDevices>()
+            .is_some_and(|devices| {
+                devices
+                    .touchscreens
+                    .values()
+                    .any(|mapped| *mapped == output)
+            }),
+        battery_present: system.battery.present,
+        battery_percent: system
+            .battery
+            .present
+            .then_some(system.battery.percent.clamp(0.0, 100.0) as u8),
+        battery_state: system
+            .battery
+            .present
+            .then(|| format!("{:?}", system.battery.state)),
+        battery_time: system
+            .battery
+            .time_to_full
+            .or(system.battery.time_to_empty)
+            .map(format_duration),
+        wifi,
+        focused_window,
+        windows,
+    }
+}
+
+#[derive(Hash)]
+struct MenuRenderKey<'a> {
+    model: &'a MenuModel,
+    scale_bits: u64,
+    theme: nekoland_shell::config::Theme,
+    accent: &'a str,
+}
+
+fn menu_hash(config: &nekoland_shell::config::Config, model: &MenuModel, scale: f64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    MenuRenderKey {
+        model,
+        scale_bits: scale.to_bits(),
+        theme: config.ui.theme,
+        accent: &config.ui.accent,
+    }
+    .hash(&mut hasher);
+    hasher.finish()
+}
+
+fn refresh_menu(state: &mut Nekoland, output: Entity, entity: Entity, input: &MenuInput) {
+    let dirty = state.ui.surface(entity).is_some_and(|surface| {
+        surface.rendered.dirty
+            || surface.rendered.view_hash != Some(input.hash)
+            || surface.has_input()
+    });
+    if !dirty {
+        return;
+    }
+    let mut events = state
+        .ui
+        .surface_mut(entity)
+        .map(|surface| std::mem::take(surface.events_mut()))
+        .unwrap_or_default();
+    let key = crate::ui_runtime::SurfaceKey {
+        output,
+        kind: SurfaceKind::Menu(input.model.kind),
+    };
+    let now = state.clock_now();
+    let iteration = state.debug.stats.loop_iterations;
+    let (mut layout, actions) = {
+        let Some(ui) = state.ui.output_ui_mut(output) else {
+            return;
+        };
+        ui.set_time(now);
+        ui.menu(
+            key,
+            &input.model,
+            input.theme,
+            input.scale as f32,
+            &mut events,
+        )
+    };
+    let repaint_delay = layout.repaint_delay;
+    {
+        let Nekoland {
+            backend, runtime, ..
+        } = state;
+        let backend = backend.renderer();
+        let paint_us = match runtime.ui.paint_surface(
+            backend,
+            entity,
+            layout.pixels,
+            layout.pixels_per_point,
+            &layout.primitives,
+            &mut layout.textures_delta,
+        ) {
+            Ok(paint_us) => paint_us,
+            Err(error) => {
+                tracing::warn!(%error, "menu render failed");
+                if let Some(surface) = runtime.ui.surface_mut(entity) {
+                    surface.rendered.dirty = true;
+                }
+                return;
+            }
+        };
+        let Some(surface) = runtime.ui.surface_mut(entity) else {
+            return;
+        };
+        surface.record_paint(paint_us, iteration);
+        surface.rendered.dirty = false;
+        surface.rendered.view_hash = Some(input.hash);
+        surface.rendered.widgets = layout.widgets;
+    }
+    for action in actions {
+        state.ui.push_action(output, action);
+    }
+    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
+    if repaint_delay.is_zero() {
+        state.queue_redraw(output);
+    } else if repaint_delay != std::time::Duration::MAX {
+        state.shell.arm_timer(key, repaint_delay);
+    } else {
+        state.shell.timer_mut().disarm(&key);
+    }
+}
+
+fn menu_elements(
+    state: &mut Nekoland,
+    entity: Entity,
+    rect: ShellRect,
+    scale: f64,
+) -> Option<MenuFrame> {
+    let context_id = state.backend.renderer_ref().context_id();
+    let surface = state.ui.surface(entity)?;
+    let texture = surface.texture()?.clone();
+    let logical_size = Size::<i32, Logical>::from((
+        rect.width.round().max(1.0) as i32,
+        rect.height.round().max(1.0) as i32,
+    ));
+    let element = TextureRenderElement::from_static_texture(
+        surface.element_id.clone(),
+        context_id,
+        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
+        texture,
+        1,
+        Transform::Flipped180,
+        None,
+        None,
+        Some(logical_size),
+        None,
+        smithay::backend::renderer::element::Kind::Unspecified,
+    );
+    Some(MenuFrame {
+        elements: vec![NekoElement::Texture(element)],
+    })
+}

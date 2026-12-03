@@ -1,0 +1,8 @@
+# Wayland session entry for display managers (09 §9).
+# Ported from niri's resources/niri.desktop. niri is licensed under GPL-3.0.
+[Desktop Entry]
+Name=nekoland
+Comment=Wayland compositor for tablets
+Exec=nekoland-session
+Type=Application
+DesktopNames=nekoland

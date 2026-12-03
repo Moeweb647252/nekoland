@@ -1,0 +1,11 @@
+[package]
+name = "nekoland-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+egui = { version = "=0.37.0", default-features = false }
+nekoland-shell = { path = "../nekoland-shell" }
+resvg.workspace = true
