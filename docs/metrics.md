@@ -572,3 +572,28 @@ accept/read/flush 轮次不算空闲唤醒。
   （指针点顶栏按钮，`control_center.open=true`）和电源键 `Off`/`Active` 均通过；
   截图 `/tmp/neko-rework-osk.png`、`/tmp/neko-rework-cc.png`、
   `/tmp/neko-rework-after-power.png`。
+
+## U0 完成：标题栏和底边真机验收 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`28`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 一次触摸 Down 后注入 20 个 Motion：`layout_updates` 每轮最大 `1`，
+  `loop_iterations` 最大 `2`。
+- 真机 `DSI-1` 1200×2000 上打开 Chromium，窗口 target 为
+  `168,409 864x1217`，标题栏 `UiSurface.rect` 为 `168,409 864x40`。
+  用 IPC 触摸按住标题栏拖到 `268,530` 后，窗口 target 和标题栏仍同时为
+  `268,530`；截图 `/tmp/neko-u0-title-final.png` 显示标题栏下沿在 y=570，
+  与 Chromium 内容上沿贴合。拖动前、拖动后截图分别为
+  `/tmp/neko-u0-title-before.png`、`/tmp/neko-u0-title-after.png`。
+- 从底边 `(600,1988)` 上滑到 `(600,1400)` 后 Launchpad
+  `open=true`、`progress=1.0`；开合中截图 `/tmp/neko-u0-bottom-mid.png`
+  和完成截图 `/tmp/neko-u0-bottom-after.png` 中标题栏与窗口内容仍贴合。
+- 验收后隐藏 Launchpad 和屏幕键盘，最终截图
+  `/tmp/neko-u0-title-final.png` 显示完整顶栏、画布、Chromium 窗口和贴合标题栏。
+- 静止 5 秒前后的 `stats`：`frames.rendered` 保持 `85`，`armed_timers=[]`，
+  `registered_timers=0`，`layout_updates=1`，RSS `136,024 KiB`；
+  `loop_iterations` 从 `332` 增到 `335`（两次 `stats` 请求），无额外重画或 timer。
+- 全量测试、唤醒测试、`cargo fmt --check` 和
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。
