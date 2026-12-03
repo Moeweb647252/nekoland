@@ -178,9 +178,27 @@ pub struct OwnedTouch {           // 只有归合成器的触点才会写这条
     pub time: Duration,
     pub owner: TouchOwner,        // 按下那一刻判定的归属（见 05 §3）
 }
+pub enum TouchOwner {             // touch_owner / pointer_owner 的结果（§6），对应 05 §3 表里的“归属”。bin 只按它路由，不自己再判
+    Client,                       // 客户端 surface（第 3、4、9、11、12 行）：当场转发，用 smithay 找落点下的 surface
+    LockSurface,                  // 会话锁定时落在锁屏 surface 上：转发给锁屏客户端
+    Ui(Entity),                   // egui 画的界面块（第 1、6、7、8 行，落在块内）：转成这块的 egui 事件（07 §2.3），不写 OwnedTouch
+    Dismiss(Entity),              // 第 1、6 行落在块外：写 OwnedTouch，shell 关闭这块；这个触点后面的事件照样写，不再往下传
+    Osk,                          // 屏幕键盘（第 5 行）：写 OwnedTouch，状态机在 shell（08 §3）
+    Gesture,                      // 手势区（第 2 行），或者这个输出上已有合成器手势（05 §3 表下第一条）：写 OwnedTouch
+    Stage,                        // 窗口列表、分隔条、标题栏、缩放判定区、画布背景（第 10、13 行）：写 OwnedTouch，由手势 system 处理
+    TakeOver,                     // 同一个输出上第三个触点按下（05 §3 多指例外）：取消客户端的触摸流，把前两个触点补写成 Down，再写这一个
+}
 pub struct OwnedPointer { /* 指针在内置界面上的移动、点击、滚轮 */ }
+pub struct PointerAt { pub output: Entity, pub pos: Point64 } // 指针每次移动都写，不论归谁；一轮只看最后一条。shell 用它判断顶边停留（05 §6）
+pub enum KeyOwner {               // key_owner 的结果（§6），对应 05 §5 filter 的第 2 到 4 步
+    Client,                       // 往下走：查快捷键绑定，没命中就转发给焦点客户端
+    LockSurface,                  // 会话锁定：只转发给锁屏 surface
+    Switcher,                     // 切换器进行中，这个键是 Tab、Shift+Tab、Esc 或修饰键松开：写 KeyPress
+    Ui(Entity),                   // 内置界面有键盘焦点：先查快捷键绑定，没命中就交给这块的 egui。Esc 关最上层那块，那一块由 key_owner 选出
+}
+pub struct KeyPress { pub keysym: u32, pub pressed: bool, pub mods: Modifiers } // 归 shell 的按键，目前只有 KeyOwner::Switcher
 pub struct KeyAction(pub Action); // 命中了一条快捷键绑定
-pub struct UiActionMsg(pub Entity, pub UiAction); // 界面块实体和它触发的动作（07 §2.9）
+pub struct UiActionMsg(pub Entity, pub UiAction); // 界面块实体和它触发的动作（07 §2.9）。只在 bin 把 egui 的 UiOutput 换成 Message 的那一处产生
 
 // 以下三种是 shell 内部的命令 Message，bin 不发。来源是手势、UiActionMsg、KeyAction。
 pub enum StageCmd {
@@ -217,6 +235,8 @@ pub enum OskCmd {
 pub enum SystemMsg {
     PowerButton { pressed: bool },
     VolumeKey { up: bool, pressed: bool },
+    MuteKey { pressed: bool },
+    BrightnessKey { up: bool, pressed: bool }, // 系统键只报按下和松开；调多少、显不显示 OSD 由 shell 决定（05 §5 第 1 步）
     TabletMode(bool),
     Lid { closed: bool },
     Orientation(SensorOrientation),
@@ -239,6 +259,7 @@ pub struct TimerFired(pub TimerKey);  // bin 的 TimerService 到点后发（01 
 - **R-ECS-11**：bin 发进 shell 的 Message 只报告发生了什么：客户端提交了、设备插上了、D-Bus 状态变了、用户按下了什么。不下决定：不发“去分屏”“显示 OSD”“把焦点给某个窗口”“露出顶栏”这类命令，这些由 shell 的 system 决定。
 - 弹出层、菜单、文本框、电源菜单、勿扰这类内置界面自己的状态，由处理 `UiActionMsg` 的 system 直接改 `Popups`、`Launchpad`、`Osd` 等资源，不再转成命令。
 - 工作区由排版算，计时器走 `Op::ArmTimer` / `Op::DisarmTimer`，都不是命令。
+- bin 里能产生 `UiActionMsg` 的只有 egui `UiOutput` 的转换那一处，包一层函数再从别处调也算违反。bin 从按键、拖动距离、World 里的状态推出来的动作不是 egui 的输出：按键走 `KeyOwner` / `KeyPress`，拖动走 `OwnedTouch`，由 shell 判断。
 
 ### 4.2 shell → nekoland
 
@@ -315,7 +336,8 @@ pub struct UpdateOutput {               // bin 持有，每轮复用；update() 
 | `mark_configured(Entity, Rect, TargetStates)` | configure 已成功交给协议层后标记，避免发送失败时 shell 认为已经配置过 |
 | `osk_highlight_alternate(usize)` | 长按候选随触点移动高亮；只改选择，不提交 |
 | `initial_configure(Entity)` → 尺寸和状态 | 新窗口第一次 configure（03 §2.1） |
-| `touch_owner(…)` → `TouchOwner` | 触点按下时归谁（05 §3） |
+| `touch_owner(output, point, pressed)`、`pointer_owner(output, point)` → `TouchOwner` | 触点或指针按下时归谁（05 §3）。`pressed` 是这个输出上已经按下的触点数，用来判多指接管 |
+| `key_owner(keysym, mods)` → `KeyOwner` | 按键归谁（05 §5 第 2 到 4 步） |
 | `popup_constraint(Entity)` → `Rect` | popup 的约束矩形 |
 
 - **R-ECS-6**：`Shell` 的写方法只有上表这些。要加新的，先改本节；能用 Message 的就用 Message。计时器、时钟、文件读写都不在例外之列。

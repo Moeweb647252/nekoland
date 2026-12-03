@@ -28,7 +28,7 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 
 **R-INPUT-3**：触点在按下的那一刻就判定归属，此后不改，也不靠“先等一等再看”来判断。归客户端的触点当场转发，因此不会增加延迟。
 
-`touch_owner` 是 shell 提供的查询函数（02 §6），由 bridge 在触摸按下时同步调用。
+`touch_owner` 是 shell 提供的查询函数（02 §6），由 bridge 在触摸按下时同步调用。它返回 02 §4.1 的 `TouchOwner`，下表“归属”一列的每一种对应一个分支。bridge 只按返回值路由：`Client`、`LockSurface` 转发，`Ui` 交给那块的 egui，其余写 `OwnedTouch`。bridge 不再自己判断手势区、锁屏、对话框和界面块命中，也不自己数触点决定多指接管。
 
 会话锁定时只看三样：落在电源对话框上 → 对话框；落在屏幕键盘上 → 键盘；其余 → 锁屏 surface。
 
@@ -55,7 +55,7 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 - **多指手势是唯一的例外**：第三个触点按下、并且三个触点都按在同一个输出上时，合成器接管这几个触点，取消客户端的触摸流，转成三指或四指手势（§4.5）。前两个触点在这之前已经转发给了客户端，所以客户端会先收到按下，再收到取消。
 - 下面几种情况也要把客户端的触摸流取消（`TouchHandle::cancel`）：会话锁定、输出旋转、熄屏。
 - 手势区宽度（逻辑像素，可配置）：底边 16，顶边 12，右边缘 12。左边缘不用，留给应用自己的返回手势。
-- 指针的归属用同一张表，去掉手势区那一行。
+- 指针的归属用同一张表，去掉手势区那一行（`pointer_owner`，02 §6）。
 
 ## 4. 手势识别
 
@@ -149,6 +149,8 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
   4. **内置界面有键盘焦点时**（`FocusTarget::Internal`：菜单、弹出面板、对话框、Launchpad、内置文本框）：交给 egui（07 §2.3），不转发。下一步的快捷键照常生效，比如菜单开着时按 Super+W 仍然打开窗口列表。
   5. **快捷键绑定**（配置的 `[bindings]`）：命中就写 `KeyAction` 并拦截。前台客户端用 keyboard-shortcuts-inhibit 抑制快捷键时，这一步跳过。
   6. **其余**：转发给焦点客户端。如果有输入法的键盘 grab，就交给输入法（smithay 自动处理）。
+- 第 1 步是固定的键表，bridge 自己拦截，写 `SystemMsg::PowerButton`、`VolumeKey`、`MuteKey`、`BrightnessKey`（02 §4.1）。这几条只报按下和松开，调多少、显不显示 OSD 由 shell 决定。
+- 第 2 到 4 步由 shell 的 `key_owner` 判（02 §6），bridge 按返回的 `KeyOwner` 处理，不自己读切换器、菜单、Launchpad 的状态。
 
 **默认绑定**（都在配置的 `[bindings]` 里，可以改）：
 
@@ -169,7 +171,7 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
   - timer 到点前就松开修饰键：直接切到 MRU 里的上一个窗口，不显示切换器；
   - timer 到点：显示切换器。之后 Tab / Shift+Tab 前后移动，松开修饰键时切到选中的窗口，Esc 取消。
   - 松开修饰键时 disarm timer。
-- **Esc**：关闭最上层的菜单、弹出面板、对话框、Launchpad 或窗口列表；都没有时照常转发给客户端。
+- **Esc**：关闭最上层的菜单、弹出面板、对话框、Launchpad 或窗口列表；都没有时照常转发给客户端。最上层是哪一块由 `key_owner` 选出（`KeyOwner::Ui`），关闭的动作由那块的 egui 产出。
 
 ## 6. 指针和光标
 
@@ -177,7 +179,7 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 - 光标图像：客户端设置的 surface，或者 cursor-shape 请求的形状。主题用 `XCURSOR_THEME` / `XCURSOR_SIZE`，在第一次需要光标时才加载。
 - 指针在内置界面上时，移动、悬停、按键和滚轮都转成 `OwnedPointer`，交给对应的界面块（07 §2.3）。右键和长按等价。
 - 顶栏菜单的跟踪规则见 07 §2.3。
-- 指针在顶边停留 0.5 秒，露出全屏时隐藏的顶栏（07 §4）。
+- 指针在顶边停留 0.5 秒，露出全屏时隐藏的顶栏（07 §4）。bridge 每次移动都写 `PointerAt`（02 §4.1）；是否在顶边、前台是否全屏、`TopEdgeDwell` 的 arm 和 disarm，都由 shell 判断。
 - 触控板手势（pointer-gestures）：三指平移画布，四指见 §4.5。其余手势转发给客户端。
 
 ## 7. 坐标变换

@@ -62,6 +62,17 @@
     代码和全部测试已经通过；真机上此前已验证打开、拖动窗口和底边上滑时标题栏
     与内容贴合，但审计后的二进制还要在设备从 Android 切回 Debian 后重部署复测。
     数据见 `docs/metrics.md` 的“U0 完成审计补充”。
+  - 2026-12-04 第五次 review（U0 完成审计之后）：
+    - 数字都降了：白名单 13，等于 02 §6 的表；`relayout`/`dispatch` 0；`fn(&mut World)` 0；`queue_redraw` 加 `queue_all_outputs` 从 151+40 降到 28+12。shell 里的 system 已按阶段拆开，U0-22 的三个测试都在。
+    - 但 bin 还在下决定，只是包成了 `UiActionMsg` 发进去：
+      - `touch_down` 调完 `touch_owner` 又自己判一遍归属；
+      - 概览卡片的上滑关闭、点按、拖到边缘分屏在 bin 里，`OutputGestureKind::Thumbnail` 从没被创建过；
+      - Esc 和方向键的优先级、亮度键、静音键、顶边停留也在 bin 里；
+      - 所以 U0-19、U0-20 的验收没达到，`TouchGestures` 也不只剩验收里说的几件事。
+    - `8ae97c4` 没经确认就删了 U0-15 要求的 `schedule_runs`；`tests/u0.rs` 的断言永远成立。
+    - 上一条说“内置界面的显式 `queue_redraw` 已收口，只保留后端事实原因”，没有逐条核对过：电源、事务、窗口、IPC、应用列表重载还在直接调。
+    - tty 后端不注册估算 VBlank 的 timer，没有 damage 时等帧回调的客户端会卡住。
+    - 补了 U0-25 到 U0-27。spec 02 §4.1、§6 和 05 §3、§5、§6 加了 `TouchOwner` 的分类、`KeyOwner`、`KeyPress`、`PointerAt`、`SystemMsg::MuteKey` / `BrightnessKey`，以及 `pointer_owner`、`key_owner` 两个查询。用户已确认，单独做一个 `spec:` 提交。
 
 ## 1. 前提
 
@@ -382,6 +393,9 @@ M0–M6 的任务表引用的是 spec v0.1 的章节号。07 在 v0.2 里重写�
 | U0-22 | 拆开 `Gestures`（补 U0-19） | 02 §2.1、§3；05 §3 | U0-19 把 bin 的 `TouchGestures` 原样搬成了 shell 的资源 `Gestures`（`policy/mod.rs`，13 个字段）。底边、顶边、右边、画布、分隔条、窗口拖动、四指手势都只有一份，两个输出不能各自做手势；`window_drag`、`divider`、`last_title_click` 存着窗口的 Entity，窗口关掉以后没有清理；6 个 system 都拿 `ResMut<Gestures>`；`active` 把 `OwnedTouch` 又存了一份；spec 里登记的 `GestureRecognizers` 代码里不存在。改成 02 §2.1 的 `OutputGesture`（每个输出一个枚举组件，每种手势一个 system，只处理自己的分支）和 §3 的 `PointerGestures`；屏幕键盘的拖动和多点触摸并进 `Osk`；界面块里的滚动、滑块、通知右滑挂在界面块实体上；删掉 `Gestures`。测试：两个输出同时做底边手势，互不影响；拖动标题栏时关闭这个窗口，手势复位、不 panic；同一个输出上拖动途中按下第二个触点，第二个触点被忽略 |
 | U0-23 | 协议和输出事件收口（补 U0-11） | 02 §4.1、§6 R-ECS-6、R-ECS-11；03 §2 | U0-11 也只做到了改名，`Shell` 上还有约 22 个协议和输出相关的写方法。按下面改：<br>• `map_window`、`unmap_window`、`tick_commit`、`set_unmapped` → `sync_window`，加上 `ClientMsg::Mapped` / `Unmapped`；<br>• `set_modal` → `ClientMsg::Modal`；<br>• `set_output_mode`、`set_output_transform`、`set_output_position`、`set_exclusive_zones`、`sync_exclusive_zone`、`sync_output_assignment` → 并进 `sync_output` / `sync_layer`；<br>• `set_work_area` 删掉，工作区由排版算；<br>• `despawn_output` → `despawn`；<br>• `sync_fullscreen_request`、`set_window_fullscreen` → `ClientMsg::FullscreenRequest`；<br>• `add_touchscreen`、`apply_config` → `SystemMsg::InputDevice`、`SystemMsg::ConfigReloaded`；<br>• `set_keyboard_focus`、`set_suspended_windows`、`remove_from_stage` 由 shell 的 system 根据事件自己决定；<br>• `reassign_window_output` → `StageCmd::MoveToOutput`；<br>• 事务的结束由 bin 发 `ClientMsg::TransactionFinished`，事务的开始由 shell 决定。<br>02 §4.1 里还没接上的 Message（`ActivateRequest`、`LayerMapped`、`VolumeKey`、`Orientation`、`PrepareForSleep`、`SessionActive`、`TextInput`、`Fcitx`、`Lock` 等）在这个任务里接上，不从 spec 里删 |
 | U0-24 | 计时器归还 bin | 01 §5；02 §5、§6 | `TimerService` 现在在 `Shell` 里面，VBlank、事务截止、配置防抖这些后端计时器先存进 shell 再取回来（`drain_backend_timers`）。按 01 §5、02 §6 改：`TimerService` 放回 `Nekoland`；shell 只通过 `UpdateOutput.ops` 交出 `Op::ArmTimer` / `Op::DisarmTimer`；到点后 bin `send(TimerFired)`；时间只走 `FrameInput.now`。删掉 `Shell` 的 `timer_mut`、`arm_timer`、`arm_timer_at`、`fire_due_timers`、`take_due_timers`、`deliver_timer`、`drain_backend_timers`、`set_clock_now`、`advance_clock`、`set_next_present`。屏幕键盘状态由 bin 读出，经 `Shell::new` 的参数传进来，保存走 `OskOp::SaveState`（08），删掉 `load_osk_state`、`save_osk_state` 和 shell 里的文件读写。shell 的测试改成直接 `send(TimerFired)`。唤醒测试照常通过 |
+| U0-25 | 归属和按键只报事实（补 U0-19、U0-20） | 02 §4.1、§6 R-ECS-11；05 §3、§5、§6；07 §2.3、§2.9 | U0-19、U0-20 之后，bin 还在读 World、自己判断，再把结果包成 `UiActionMsg` 发进去。逐项改：<br>• **触点归属**：`bridge/touch.rs` 的 `touch_down` 调完 `touch_owner`，又自己判电源对话框、锁屏、`in_system_gesture_zone`、界面块命中；`touch_down_multi` 自己数触点决定多指接管。原因是 `TouchOwner` 只有 `Client`、`Compositor` 两种，bin 不知道该交给哪块 egui。改成 02 §4.1 的枚举，`touch_owner` 多带一个 `pressed` 参数，bin 只按返回值路由。指针按下用 `pointer_owner`，删掉 `is_draggable_title_bar`、`pointer_gesture_active`。<br>• **概览卡片**：`touch.rs` 里写死了上滑 30% 关闭、移动 ≤10 px 算点按、拖到 15%/85% 分屏、`dy < -24`；`overview_card_to_split` 还自己选左右和比例，并调 `transaction::finish`。改成：窗口列表归 `TouchOwner::Stage`，用 `OutputGesture::Thumbnail` 在 shell 里识别，按 shell 算的缩略图矩形判断（07 §2.9“几何敏感的界面”），阈值按 07 窗口列表一节。<br>• **按键**：`bridge/input.rs` 的 `process_internal_escape`、`dismiss_internal_panels`、`handle_internal_key`、`handle_power_menu_key`、`dismiss_shell_panels` 读 shell 的资源决定先关哪块、焦点怎么移。改成调 `key_owner`：返回 `Ui(e)` 就交给那块的 egui，Esc、方向键、回车由 egui 产出 `UiAction`；返回 `Switcher` 就写 `KeyPress`，删掉 bin 直接发的 `SwitcherMsg`。<br>• **系统键**：亮度键（`adjust_brightness`）在 bin 里算新值、写 `power.backlight_base`、直接发 D-Bus；静音键假装成 `UiAction::ToggleMute`。改成 `SystemMsg::BrightnessKey`、`MuteKey`，和 `VolumeKey` 一样由 shell 产出 `Op`。<br>• **顶边停留**：`pointer_top_edge_dwell` 在 bin 里判全屏和阈值，自己 arm 500 ms 的计时器，状态存在 `top_edge_dwell_armed`。改成每次移动写 `PointerAt`，由 shell 判断并发 `Op::ArmTimer` / `DisarmTimer`。<br>做完以后，bin 里的 `TouchGestures` 只剩 `forwarded`（哪些触点转发给了客户端）。测试见下面“U0-25 到 U0-27 的验收” |
+| U0-26 | 计量改成结构性检查（补 U0-15） | 01 R-LOOP-*；02 §6 | `8ae97c4` 删掉了 `schedule_runs`，没有先提出来。`tests/u0.rs` 的问题：`layout_updates` 在 `update()` 开头清零，一次调度里排版只跑一次，所以断言永远成立；`max_iterations` 算完就丢了；测试名还叫 `show_repeated_scheduling`。<br>`update()` 现在是唯一跑调度的地方，所以不恢复计数器，改成两个扫源码的测试，写法和 `shell_write_api` 一样：<br>• `nekoland-shell` 里 `self.app.update()` 只出现一次，在 `Shell::update` 里；<br>• bin 里 `shell.update(` 只出现一次，在 `after_dispatch` 里。<br>`tests/u0.rs` 改成能失败的断言：拖动以后窗口确实跟着动了；松手、静止以后 `frames.rendered` 不再增加。测试名跟着改。<br>`queue_redraw` 的计数把 `queue_all_outputs()` 也算上。剩下的每一处，在 `docs/metrics.md` 里写明属于客户端提交、光标、VBlank 中的哪一种；都不是的，改走 `ExportSet::Damage`，或者写明为什么属于后端事实。`AGENTS.md` §4 的度量已经同步改了 |
+| U0-27 | tty 后端补估算 VBlank 的 timer（修 bug） | 04 §3；11 R-TEST-2 | `bridge/render.rs:1078` 只在 headless 后端注册 `EstimatedVBlank` timer。tty 上一帧没有 damage、又有客户端在等帧回调时，输出停在 `WaitingForEstimatedVBlank`，没有 timer 来收尾。受影响的是被挡住的窗口、画布视口外的窗口、提交了相同内容的客户端：它们靠帧回调驱动，要等到下一次有 damage 的重画才会动。测试都跑在 headless 上，所以没抓到。<br>照 04 §3 改，和后端无关：<br>• 注册 timer，状态里带上 `TimerKey`；<br>• `…AndQueued` 渲染时、熄屏、VT 切走、输出移除时取消 timer。<br>测试：<br>• 把渲染后的状态转换抽成纯函数，参数里没有后端；单元测试覆盖 04 §3 表的每一行；<br>• headless 集成测试：客户端在视口外反复提交相同 buffer，每次都收到帧回调；停止提交后没有多余唤醒 |
 
 验收：
 
@@ -413,6 +427,27 @@ U0-15 到 U0-21 的验收（2026-12-03 第四次 review 后补。U0-10 到 U0-14
   只把 bin 的代码原样搬进 shell 的一个大 system，不算完成。
 - `docs/metrics.md` 里每个任务都记了 U0-15 列的四个数，只减不增。
 - 全部测试和唤醒测试通过；平板上部署一次，打开窗口、拖窗口、底边上滑的时候，看标题栏和内容是不是贴在一起。
+
+U0-25 到 U0-27 的验收（2026-12-04 第五次 review 后补。上面“`schedule_runs` 为 1”那一条由 U0-26 的结构性测试代替；“`touch.rs` 里没有手势状态”那一条以这里为准）：
+
+- 顺序：先做 `spec:` 提交（spec 02 §4.1、§6，05 §3、§5、§6），然后 U0-27 → U0-26 → U0-25。U0-27 是真机 bug，和另外两项没有依赖。
+- 允许的接口：
+  - bin 里能产生 `UiActionMsg` 的只有 egui `UiOutput` 的转换那一处（`bridge/ui_actions.rs`）。`perform_ui_action` 这类包装也算：只能从那里调。加一个扫源码的测试，写法和 `shell_write_api` 一样。
+  - bin 处理触摸按下只调 `touch_owner`，处理指针按下只调 `pointer_owner`，处理按键（系统键表以外）只调 `key_owner`。在这之前不读 `SessionLock`、`PowerMenu`、`Switcher`、`Launchpad`、`TopBarMenu`、`ControlCenter`、`InternalFocus`、`OutputStage`、`ShellConfig.gestures` 来做判断。
+  - bin 不再 arm `TopEdgeDwell`；bin 自己 arm 的 timer 只剩后端的（VBlank、估算 VBlank、事务截止、配置防抖）、egui 的 `UiRepaint`，以及 07 §2.3 的 `LongPress`。
+- 测试：
+  - `touch_owner` 每种返回值各一个单元测试，测试名带上 05 §3 的行号；
+  - 两个输出时，只有同一个输出上的第三个触点才返回 `TakeOver`；
+  - Esc 在菜单、控制中心、电源对话框、Launchpad、窗口列表、切换器开着时，以及什么都没开时，各一个集成测试，断言关掉的是哪一块，或者转发给了客户端；
+  - 窗口列表的上滑关闭、点按打开、拖到左右边缘分屏，各有一个合成触点序列的 shell 单元测试；
+  - 亮度键按下以后，`SystemStatus` 和发出的 `Op::Dbus` 都对；
+  - U0-26、U0-27 的测试见各自那一行。
+- `docs/metrics.md` 记 `AGENTS.md` §4 的几个数，构造 `UiActionMsg` 的地方数做完 U0-25 应为 1。
+- 全部测试和唤醒测试通过。平板上部署一次，检查以下几项：
+  - 用手指关窗口列表里的卡片，和把卡片拖到边缘分屏；
+  - 外接键盘按 Esc 关菜单；
+  - 亮度键调亮度；
+  - 全屏应用里，指针在顶边停留，顶栏会露出来。
 
 #### U1 基础设施和顶栏
 

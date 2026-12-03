@@ -55,18 +55,21 @@ cargo test --workspace
 - 改了界面或渲染：打开 `target/test-artifacts/` 里的实际截图看一眼（spec 11 §6）。
 - 改了重画、timer 或主循环：跑唤醒测试，静止时不得有唤醒（spec 11 §5，01 R-LOOP-*）。
 - 修 bug 要附一个能复现它的测试（R-TEST-2）。
-- U0-15 到 U0-21 期间，每个任务结束时把下面四个数记进 `docs/metrics.md`，只许减少（plan U0-15）：
+- U0-15 到 U0-27 期间，每个任务结束时把下面几个数记进 `docs/metrics.md`，只许减少（plan U0-15、U0-26）：
   - `shell_write_api` 测试里白名单的长度；
   - bin 里 `relayout()` 和 `dispatch()` 的调用数；
-  - bin 里 `queue_redraw` 的调用数；
-  - 一次注入 20 个触摸 move 时，每轮最大的 `schedule_runs`；
+  - bin 里 `queue_redraw` 和 `queue_all_outputs()` 的调用数，两个加起来算；
+  - bin 里构造 `UiActionMsg` 的地方数，U0-25 做完应为 1（spec 02 R-ECS-11）；
   - shell 里 `fn …(world: &mut World)` 的个数（spec 02 R-ECS-7）。
 
   ```sh
   grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l
-  grep -rn "queue_redraw" crates/nekoland/src | wc -l
+  grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l
+  grep -rn "UiActionMsg {" crates/nekoland/src | wc -l
   grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l
   ```
+- 每轮主循环只跑一次调度，靠结构保证：shell 里的 `self.app.update()` 和 bin 里的 `shell.update(` 各只出现一次，有扫源码的测试（plan U0-26）。
+- 删计数器、删测试断言、改验收，和改 spec 一样要先提出来，等用户确认。
 - 把策略搬进 shell 时，照 `.agents/skills/nekoland-bevy-ecs/SKILL.md` §9 拆成 system，不要整段搬进一个大 system。
 - `Shell` 的写方法以 `shell_write_api` 的白名单为准，只许删不许加；要加先改 spec 02 §6（R-ECS-6）。不要用改名、包一层函数之类的办法让计数下降。
 
