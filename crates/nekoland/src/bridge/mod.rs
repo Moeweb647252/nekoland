@@ -40,6 +40,7 @@ use nekoland_shell::{
     components::*,
     geometry::{Point as ShellPoint, Rect as ShellRect, Size as ShellSize},
     gesture::{TouchPhase, TouchSlot},
+    ops::TimerKey,
     stage::{Side, StageKind, StageMode},
     ui,
 };
@@ -119,7 +120,8 @@ use power_dialog::build_power_dialog;
 pub(crate) use power_state::{LockRuntime, PowerState};
 use render::render_output;
 pub(crate) use render::{
-    complete_estimated_vblank, present_drm_vblank, present_headless_vblank, screenshot,
+    complete_estimated_vblank, present_drm_vblank, present_headless_vblank, reset_redraw,
+    screenshot,
 };
 pub(crate) use runtime_bridge::{
     arm_clock_timer, log_keyboard_focus, process_activity, update_idle_inhibition,
@@ -240,34 +242,37 @@ impl UiRenderCache {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RedrawState {
     Idle,
     Queued,
     WaitingForVBlank { redraw_needed: bool },
-    WaitingForEstimatedVBlank,
-    WaitingForEstimatedVBlankAndQueued,
+    WaitingForEstimatedVBlank(TimerKey),
+    WaitingForEstimatedVBlankAndQueued(TimerKey),
 }
 
 impl RedrawState {
     pub fn queue(&mut self) {
-        *self = match *self {
+        *self = match self {
             Self::Idle | Self::Queued => Self::Queued,
             Self::WaitingForVBlank { .. } => Self::WaitingForVBlank {
                 redraw_needed: true,
             },
-            Self::WaitingForEstimatedVBlank => Self::WaitingForEstimatedVBlankAndQueued,
-            Self::WaitingForEstimatedVBlankAndQueued => Self::WaitingForEstimatedVBlankAndQueued,
+            Self::WaitingForEstimatedVBlank(key) => {
+                Self::WaitingForEstimatedVBlankAndQueued(key.clone())
+            }
+            Self::WaitingForEstimatedVBlankAndQueued(key) => {
+                Self::WaitingForEstimatedVBlankAndQueued(key.clone())
+            }
         };
     }
 
     pub fn on_vblank(&mut self) -> bool {
-        match *self {
-            Self::WaitingForVBlank { redraw_needed } => {
-                *self = Self::Idle;
-                redraw_needed
-            }
-            _ => false,
+        if let Self::WaitingForVBlank { redraw_needed } = *self {
+            *self = Self::Idle;
+            redraw_needed
+        } else {
+            false
         }
     }
 
@@ -279,7 +284,7 @@ impl RedrawState {
     pub fn should_render(&self) -> bool {
         matches!(
             self,
-            Self::Queued | Self::WaitingForEstimatedVBlankAndQueued
+            Self::Queued | Self::WaitingForEstimatedVBlankAndQueued(_)
         )
     }
 
@@ -289,12 +294,37 @@ impl RedrawState {
         };
     }
 
-    pub fn skip(&mut self, waiting_for_frame: bool) {
+    pub fn skip(&mut self, waiting_for_frame: bool, key: TimerKey) {
         *self = if waiting_for_frame {
-            Self::WaitingForEstimatedVBlank
+            Self::WaitingForEstimatedVBlank(key)
         } else {
             Self::Idle
         };
+    }
+
+    pub fn timer_key(&self) -> Option<&TimerKey> {
+        match self {
+            Self::WaitingForEstimatedVBlank(key)
+            | Self::WaitingForEstimatedVBlankAndQueued(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    pub fn reset(&mut self) -> Option<TimerKey> {
+        let key = self.timer_key().cloned();
+        *self = Self::Idle;
+        key
+    }
+
+    pub fn estimated_vblank_fired(&mut self, key: &TimerKey) -> bool {
+        let fired = matches!(
+            self,
+            Self::WaitingForEstimatedVBlank(expected) if expected == key
+        );
+        if fired {
+            *self = Self::Idle;
+        }
+        fired
     }
 }
 
@@ -341,5 +371,71 @@ mod tests {
         };
         redraw.on_vblank_error();
         assert_eq!(redraw, RedrawState::Queued);
+    }
+
+    fn estimated_key() -> TimerKey {
+        TimerKey::EstimatedVBlank(7)
+    }
+
+    #[test]
+    fn redraw_state_follows_the_estimated_vblank_table() {
+        let key = estimated_key();
+
+        let mut redraw = RedrawState::Idle;
+        redraw.queue();
+        assert_eq!(redraw, RedrawState::Queued);
+        assert!(redraw.should_render());
+        redraw.skip(true, key.clone());
+        assert_eq!(redraw, RedrawState::WaitingForEstimatedVBlank(key.clone()));
+        assert_eq!(redraw.timer_key(), Some(&key));
+        redraw.queue();
+        assert_eq!(
+            redraw,
+            RedrawState::WaitingForEstimatedVBlankAndQueued(key.clone())
+        );
+        assert!(redraw.should_render());
+        assert_eq!(redraw.timer_key(), Some(&key));
+        redraw.skip(true, key.clone());
+        assert_eq!(redraw, RedrawState::WaitingForEstimatedVBlank(key.clone()));
+        assert_eq!(redraw.reset(), Some(key.clone()));
+        assert_eq!(redraw, RedrawState::Idle);
+    }
+
+    #[test]
+    fn redraw_state_distinguishes_vblank_and_estimated_vblank() {
+        let mut redraw = RedrawState::WaitingForVBlank {
+            redraw_needed: false,
+        };
+        assert!(!redraw.on_vblank());
+        assert_eq!(redraw, RedrawState::Idle);
+
+        let mut redraw = RedrawState::WaitingForVBlank {
+            redraw_needed: true,
+        };
+        assert!(redraw.on_vblank());
+        assert_eq!(redraw, RedrawState::Idle);
+        redraw.queue();
+        assert_eq!(redraw, RedrawState::Queued);
+
+        let key = estimated_key();
+        let mut redraw = RedrawState::WaitingForEstimatedVBlank(key.clone());
+        assert!(!redraw.estimated_vblank_fired(&TimerKey::EstimatedVBlank(8)));
+        assert_eq!(redraw, RedrawState::WaitingForEstimatedVBlank(key.clone()));
+        assert!(redraw.estimated_vblank_fired(&key));
+        assert_eq!(redraw, RedrawState::Idle);
+        assert!(!redraw.estimated_vblank_fired(&key));
+    }
+
+    #[test]
+    fn redraw_state_resets_do_not_leave_estimated_timers_armed() {
+        let key = estimated_key();
+        let mut redraw = RedrawState::WaitingForEstimatedVBlankAndQueued(key.clone());
+        assert_eq!(redraw.reset(), Some(key));
+        assert_eq!(redraw, RedrawState::Idle);
+
+        let mut redraw = RedrawState::Queued;
+        redraw.skip(false, estimated_key());
+        assert_eq!(redraw, RedrawState::Idle);
+        assert_eq!(redraw.reset(), None);
     }
 }

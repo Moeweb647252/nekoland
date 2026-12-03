@@ -360,18 +360,14 @@ impl Nekoland {
         }
     }
 
-    pub(crate) fn on_estimated_vblank(&mut self, bits: u64) {
-        let Some(entity) = Entity::try_from_bits(bits) else {
+    pub(crate) fn on_estimated_vblank(&mut self, key: nekoland_shell::ops::TimerKey) {
+        let nekoland_shell::ops::TimerKey::EstimatedVBlank(bits) = &key else {
             return;
         };
-        if self
-            .outputs
-            .redraw
-            .get(&entity)
-            .is_some_and(|redraw| *redraw == crate::bridge::RedrawState::WaitingForEstimatedVBlank)
-        {
-            crate::bridge::complete_estimated_vblank(self, entity);
-        }
+        let Some(entity) = Entity::try_from_bits(*bits) else {
+            return;
+        };
+        crate::bridge::complete_estimated_vblank(self, entity, &key);
     }
 
     pub fn on_drm_event(
@@ -555,7 +551,11 @@ impl Nekoland {
         }
         if let Some(entity) = self.outputs.output_entities.remove(name) {
             self.outputs.retain(|(id, _)| *id != entity);
-            self.outputs.redraw.remove(&entity);
+            if let Some(redraw) = self.outputs.redraw.remove(&entity)
+                && let Some(key) = redraw.timer_key()
+            {
+                self.timers.disarm(key);
+            }
             self.outputs.last_vblank.remove(&entity);
             self.outputs.pending_presentation.remove(&entity);
             {
@@ -574,6 +574,16 @@ impl Nekoland {
                     .send(nekoland_shell::policy::SystemMsg::SessionActive(false));
                 if let Some(tty) = self.backend.tty_mut() {
                     tty.pause();
+                }
+                let keys: Vec<_> = self
+                    .outputs
+                    .redraw
+                    .values()
+                    .filter_map(crate::bridge::RedrawState::timer_key)
+                    .cloned()
+                    .collect();
+                for key in keys {
+                    self.timers.disarm(&key);
                 }
                 self.outputs.redraw.clear();
             }

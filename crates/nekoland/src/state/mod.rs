@@ -487,7 +487,7 @@ impl Nekoland {
                 self.on_headless_vblank(id);
             }
             nekoland_shell::ops::TimerKey::EstimatedVBlank(id) => {
-                self.on_estimated_vblank(id);
+                self.on_estimated_vblank(nekoland_shell::ops::TimerKey::EstimatedVBlank(id));
             }
             nekoland_shell::ops::TimerKey::TransactionDeadline(id) => {
                 crate::transaction::deadline(self, id);

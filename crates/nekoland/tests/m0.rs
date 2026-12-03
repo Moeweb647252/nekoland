@@ -427,6 +427,104 @@ fn animated_client_receives_frame_callbacks() {
 }
 
 #[test]
+fn offscreen_animated_client_gets_estimated_frame_callbacks() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient_by_name("animated").unwrap();
+    let report = compositor.runtime_dir().join("offscreen-frames.txt");
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &["--animated", "--report", report.to_str().unwrap()],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.animated")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.animated")
+        .unwrap();
+    assert!(window.rect.width > 0);
+
+    let count_frames = || {
+        std::fs::read_to_string(&report)
+            .map(|text| text.lines().count() as u64)
+            .unwrap_or(0)
+    };
+    let before_pan = count_frames();
+    for command in [
+        PointerCommand::SwipeBegin { fingers: 3 },
+        PointerCommand::SwipeUpdate {
+            dx: -2000.0,
+            dy: 0.0,
+        },
+        PointerCommand::SwipeEnd,
+    ] {
+        compositor
+            .msg(Command::Inject(InjectCommand::Pointer(command)))
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+    }
+    let dump = compositor.dump().unwrap();
+    let moved = dump["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|window| window["app_id"] == "neko.animated")
+        .unwrap()["layout"]["x"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        moved < 0.0,
+        "canvas pan did not move the window offscreen: {dump}"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline && count_frames() < before_pan + 3 {
+        compositor.clock_advance(16).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        count_frames() >= before_pan + 3,
+        "offscreen animated client stopped receiving frame callbacks"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    for _ in 0..10 {
+        compositor.clock_advance(16).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let before = compositor.stats().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let after = compositor.stats().unwrap();
+    let rendered = |stats: &nekoland_ipc::Stats| {
+        stats
+            .frames
+            .values()
+            .map(|frame| frame.rendered)
+            .sum::<u64>()
+    };
+    assert_eq!(
+        rendered(&after),
+        rendered(&before),
+        "an idle offscreen client kept rendering"
+    );
+    assert!(
+        !after
+            .armed_timers
+            .iter()
+            .any(|timer| timer.starts_with("EstimatedVBlank")),
+        "idle offscreen client left an estimated vblank timer armed: {:?}",
+        after.armed_timers
+    );
+}
+
+#[test]
 fn injected_touch_reaches_focused_client() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let client = common::ensure_testclient().unwrap();

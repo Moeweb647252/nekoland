@@ -1001,17 +1001,21 @@ fn update_redraw_after_submit(
         return;
     }
     if waiting_for_frame {
+        let key = nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits());
         state
             .outputs
             .redraw
-            .insert(entity, RedrawState::WaitingForEstimatedVBlank);
+            .insert(entity, RedrawState::WaitingForEstimatedVBlank(key));
     } else {
         state
             .outputs
             .redraw
             .entry(entity)
             .or_insert(RedrawState::Idle)
-            .skip(false);
+            .skip(
+                false,
+                nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits()),
+            );
     }
 }
 
@@ -1075,17 +1079,14 @@ fn deliver_frame(state: &mut Nekoland, delivery: FrameDelivery) -> anyhow::Resul
         }
     } else {
         feedback.discarded();
-        if matches!(state.backend, Backend::Headless(_))
-            && state
-                .outputs
-                .redraw
-                .get(&entity)
-                .is_some_and(|redraw| *redraw == RedrawState::WaitingForEstimatedVBlank)
+        if let Some(key) = state
+            .outputs
+            .redraw
+            .get(&entity)
+            .and_then(RedrawState::timer_key)
+            .cloned()
         {
-            state.arm_timer_after(
-                nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits()),
-                refresh,
-            );
+            state.arm_timer_after(key, refresh);
         }
     }
     Ok(())
@@ -1110,13 +1111,15 @@ pub(crate) fn render_output_inner(
         snapshot_animating,
     } = frame;
 
+    cancel_estimated_vblank(state, entity);
+
     let power_on = state
         .shell
         .world()
         .get::<OutputPower>(entity)
         .is_none_or(|power| power.0 != PowerLevel::Off);
     if !power_on {
-        state.outputs.redraw.insert(entity, RedrawState::Idle);
+        reset_redraw(state, entity);
         if visuals.locked {
             confirm_lock_after_render(state, entity, true);
         }
@@ -1181,10 +1184,32 @@ pub(crate) fn render_output_inner(
     Ok(had_damage)
 }
 
-pub(crate) fn complete_estimated_vblank(state: &mut Nekoland, entity: Entity) {
-    if state.outputs.redraw.insert(entity, RedrawState::Idle)
-        != Some(RedrawState::WaitingForEstimatedVBlank)
-    {
+pub(crate) fn cancel_estimated_vblank(state: &mut Nekoland, entity: Entity) {
+    let key = state
+        .outputs
+        .redraw
+        .get(&entity)
+        .and_then(RedrawState::timer_key)
+        .cloned();
+    if let Some(key) = key {
+        state.timers.disarm(&key);
+    }
+}
+
+pub(crate) fn reset_redraw(state: &mut Nekoland, entity: Entity) {
+    cancel_estimated_vblank(state, entity);
+    state.outputs.redraw.insert(entity, RedrawState::Idle);
+}
+
+pub(crate) fn complete_estimated_vblank(
+    state: &mut Nekoland,
+    entity: Entity,
+    key: &nekoland_shell::ops::TimerKey,
+) {
+    let Some(redraw) = state.outputs.redraw.get_mut(&entity) else {
+        return;
+    };
+    if !redraw.estimated_vblank_fired(key) {
         return;
     }
     let output_name = state

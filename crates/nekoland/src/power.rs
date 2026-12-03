@@ -42,9 +42,7 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
     let outputs: Vec<Entity> = state.outputs.iter().map(|(entity, _)| *entity).collect();
     for output in outputs {
         if next == PowerState::Off || next == PowerState::Suspending {
-            if let Some(redraw) = state.outputs.redraw.get_mut(&output) {
-                *redraw = crate::bridge::RedrawState::Idle;
-            }
+            crate::bridge::reset_redraw(state, output);
         } else {
             state.queue_redraw(output);
         }

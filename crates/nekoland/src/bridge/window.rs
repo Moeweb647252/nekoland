@@ -168,10 +168,7 @@ pub(crate) fn set_output_power(state: &mut Nekoland, entity: Entity, on: bool) {
     if on {
         state.queue_redraw(entity);
     } else {
-        state
-            .outputs
-            .redraw
-            .insert(entity, crate::bridge::RedrawState::Idle);
+        crate::bridge::reset_redraw(state, entity);
         if was_on {
             clear_drm_output(state, entity);
         }
