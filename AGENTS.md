@@ -55,7 +55,7 @@ cargo test --workspace
 - 改了界面或渲染：打开 `target/test-artifacts/` 里的实际截图看一眼（spec 11 §6）。
 - 改了重画、timer 或主循环：跑唤醒测试，静止时不得有唤醒（spec 11 §5，01 R-LOOP-*）。
 - 修 bug 要附一个能复现它的测试（R-TEST-2）。
-- U0-15 到 U0-27 期间，每个任务结束时把下面几个数记进 `docs/metrics.md`，只许减少（plan U0-15、U0-26）：
+- U0-15 到 U0-28 期间，每个任务结束时把下面几个数记进 `docs/metrics.md`，只许减少（plan U0-15、U0-26）：
   - `shell_write_api` 测试里白名单的长度；
   - bin 里 `relayout()` 和 `dispatch()` 的调用数；
   - bin 里 `queue_redraw` 和 `queue_all_outputs()` 的调用数，两个加起来算；
