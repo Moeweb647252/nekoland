@@ -1047,7 +1047,7 @@ fn pointer_gesture_active(state: &Nekoland) -> bool {
     state
         .shell
         .world()
-        .get_resource::<nekoland_shell::policy::Gestures>()
+        .get_resource::<nekoland_shell::policy::PointerGestures>()
         .is_some_and(|gestures| {
             gestures
                 .window_drag

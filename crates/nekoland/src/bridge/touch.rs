@@ -279,7 +279,7 @@ fn touch_motion(
     let shell_owned = state
         .shell
         .world()
-        .get_resource::<nekoland_shell::policy::Gestures>()
+        .get::<nekoland_shell::policy::OutputGesture>(output)
         .is_some_and(|gestures| gestures.active.iter().any(|entry| entry.slot == slot));
     if shell_owned {
         state.shell.send(nekoland_shell::policy::OwnedTouch {
@@ -463,7 +463,7 @@ fn touch_up(
     let shell_owned = state
         .shell
         .world()
-        .get_resource::<nekoland_shell::policy::Gestures>()
+        .get::<nekoland_shell::policy::OutputGesture>(output)
         .is_some_and(|gestures| gestures.active.iter().any(|entry| entry.slot == slot));
     state.touch_gestures.multi.remove(&slot);
     if shell_owned {

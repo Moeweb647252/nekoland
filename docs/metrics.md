@@ -384,3 +384,22 @@ accept/read/flush 轮次不算空闲唤醒。
 - 测试：`cargo test --workspace -- --test-threads=1` 全部通过；
   `nekoland-shell` 85/85，`m0` 16/16、`m2` 17/17、`m3` 14/14、`m4` 8/8、
   `m5` 24/24、`m6` 10/10，`u0` 1/1。
+
+## U0-22 拆开 Gestures — 2026-12-04
+
+- `shell_write_api` 白名单长度：`26`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`106`。
+- 一次触摸 Down 后注入 20 个 Motion：`schedule_runs` 每轮最大 `1`，排版每轮最多 `1` 次。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 删掉全局 `Gestures` 资源。触摸手势改为每个输出一个 `OutputGesture` 组件，里面保存
+  `active` 触点和 `OutputGestureKind`（Edge、MultiFinger、CanvasPan、Divider、
+  WindowDrag、Thumbnail）。指针拖动、分隔条和触控板 swipe 放进 `PointerGestures`；
+  底边、顶边、右边、画布、多指、窗口拖动、分隔条各由一个 system 处理自己的分支。
+- `ClientMsg::Destroyed` 会清理被关窗口的 `WindowDrag` / `ThumbnailDrag` 和
+  `PointerGestures.last_title_click`，拖动途中关窗口不会留下悬空实体。
+- 新增 shell 测试：
+  - `bottom_edge_gestures_are_independent_per_output`：两个输出同时做底边手势，
+    结束其中一个不影响另一个；
+  - `destroying_a_window_resets_its_title_drag`：拖动标题栏时销毁窗口，手势回到 Idle；
+  - `second_touch_during_a_drag_is_ignored`：拖动途中第二个触点不会替换当前手势。

@@ -7,7 +7,7 @@ use crate::{
     stage::{Side, StageMode},
 };
 
-use super::{GestureSource, Gestures, OwnedTouch, WindowDrag, WindowDragKind};
+use super::{GestureSource, OwnedTouch, WindowDrag, WindowDragKind};
 
 /// Touchpad tap detection: a short, nearly stationary one-finger contact on
 /// the canvas becomes a pointer click.
@@ -429,15 +429,4 @@ impl Contacts {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
-}
-
-/// The mutable state that `Gestures` owns for the recognition steps.
-pub fn has_active_gesture(gestures: &Gestures) -> bool {
-    gestures.window_drag.is_some()
-        || gestures.divider.is_some()
-        || gestures.bottom.is_some()
-        || gestures.top.is_some()
-        || gestures.right.is_some()
-        || gestures.swipe.is_some()
-        || gestures.canvas.is_some()
 }

@@ -16,7 +16,7 @@ use crate::{
     ui::{InputKind, Osd, PowerMenu, TopBarMenu},
 };
 
-use super::{ClientMsg, Gestures, InputDeviceMsg, OskMsg, StageCmd, SystemMsg, UserActivity};
+use super::{ClientMsg, InputDeviceMsg, OskMsg, StageCmd, SystemMsg, UserActivity};
 use crate::switcher::SwitcherMsg;
 
 pub fn ingest_power_messages(
@@ -452,6 +452,8 @@ pub fn ingest_activity(
 pub fn ingest_client_messages(
     mut messages: MessageReader<ClientMsg>,
     mut stages: Query<&mut crate::components::OutputStage>,
+    mut gestures: Query<&mut super::OutputGesture>,
+    mut pointer: ResMut<super::PointerGestures>,
     windows: Query<(
         Entity,
         Option<&crate::components::ParentWindow>,
@@ -487,6 +489,29 @@ pub fn ingest_client_messages(
                 }
             }
             ClientMsg::Destroyed(entity) => {
+                for mut gesture in &mut gestures {
+                    match &gesture.kind {
+                        super::OutputGestureKind::WindowDrag(drag) if drag.window == entity => {
+                            gesture.kind = super::OutputGestureKind::Idle;
+                        }
+                        super::OutputGestureKind::Thumbnail(drag) if drag.window == entity => {
+                            gesture.kind = super::OutputGestureKind::Idle;
+                        }
+                        _ => {}
+                    }
+                }
+                if pointer
+                    .window_drag
+                    .is_some_and(|drag| drag.window == entity)
+                {
+                    pointer.window_drag = None;
+                }
+                if pointer
+                    .last_title_click
+                    .is_some_and(|(window, _, _)| window == entity)
+                {
+                    pointer.last_title_click = None;
+                }
                 if let Ok((_, _, output)) = windows.get(entity)
                     && let Some(output) = output
                     && let Ok(mut stage) = stages.get_mut(output.0)
@@ -714,16 +739,21 @@ fn queue_all_redraws(
 
 pub fn timer_input(
     mut timers: MessageReader<crate::time::TimerFired>,
-    mut gestures: ResMut<Gestures>,
+    mut gestures: Query<&mut super::OutputGesture>,
     mut ops: ResMut<PendingOps>,
 ) {
     for crate::time::TimerFired(key) in timers.read() {
         match key {
             TimerKey::GesturePause(slot) => {
-                if let Some((active, gesture)) = gestures.bottom.as_mut()
-                    && active.0 as u64 == *slot
-                {
-                    gesture.mark_paused();
+                for mut output in &mut gestures {
+                    if let super::OutputGestureKind::Edge(super::EdgeGesture::Bottom {
+                        slot: active,
+                        gesture,
+                    }) = &mut output.kind
+                        && active.0 as u64 == *slot
+                    {
+                        gesture.mark_paused();
+                    }
                 }
             }
             TimerKey::LongPress(slot) => ops.push(Op::LongPress(*slot)),

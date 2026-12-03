@@ -99,7 +99,7 @@ impl Plugin for ShellPlugin {
             .init_resource::<system::StatusBarReveal>()
             .init_resource::<system::InternalFocus>()
             .init_resource::<policy::SystemInput>()
-            .init_resource::<policy::Gestures>()
+            .init_resource::<policy::PointerGestures>()
             .init_resource::<apps::AppList>()
             .init_resource::<apps::Launchpad>()
             .init_resource::<components::WindowListState>()
@@ -110,7 +110,6 @@ impl Plugin for ShellPlugin {
             .init_resource::<ui::UiPasswordDraft>()
             .init_resource::<osk::Osk>()
             .init_resource::<time::FrameClock>()
-            .init_resource::<policy::EdgeGestureStart>()
             .add_message::<time::TimerFired>()
             .add_message::<policy::SystemMsg>()
             .add_message::<policy::UiActionMsg>()
@@ -210,11 +209,24 @@ impl Plugin for ShellPlugin {
             .add_systems(
                 bevy_app::Update,
                 (
-                    policy::record_touch_contacts,
-                    policy::begin_touch_gestures,
-                    policy::update_touch_gestures,
-                    policy::end_touch_gestures,
-                    policy::handle_pointer_gestures,
+                    (
+                        policy::record_touch_contacts,
+                        policy::begin_touch_gestures,
+                        policy::update_window_drag_touch,
+                        policy::update_divider_touch,
+                        policy::update_bottom_edge,
+                        policy::update_top_edge,
+                    )
+                        .chain(),
+                    (
+                        policy::update_right_edge,
+                        policy::update_canvas_pan,
+                        policy::update_multi_finger_touch,
+                        policy::update_touchpad_contacts,
+                        policy::end_touch_gestures,
+                        policy::handle_pointer_gestures,
+                    )
+                        .chain(),
                     policy::handle_touchpad_swipes,
                 )
                     .chain()

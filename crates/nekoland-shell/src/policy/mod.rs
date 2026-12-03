@@ -175,13 +175,6 @@ pub struct OwnedTouch {
     pub owner: TouchOwner,
 }
 
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
-pub struct EdgeGestureStart {
-    pub output: Option<Entity>,
-    pub open: bool,
-    pub progress: f64,
-}
-
 #[derive(Message, Debug, Clone, PartialEq)]
 pub enum OwnedPointer {
     Move {
@@ -200,21 +193,77 @@ pub enum OwnedPointer {
     },
 }
 
-#[derive(Resource, Debug, Clone, Default, PartialEq)]
-pub struct Gestures {
+#[derive(Component, Debug, Clone, Default, PartialEq)]
+pub struct OutputGesture {
     pub active: Vec<OwnedTouch>,
-    pub canvas: Option<CanvasPan>,
-    pub touchpad: Option<TouchpadState>,
-    pub bottom: Option<(TouchSlot, crate::gesture::BottomEdgeGesture)>,
-    pub top: Option<(TouchSlot, crate::gesture::TopEdgeGesture)>,
-    pub right: Option<(TouchSlot, crate::gesture::RightEdgeGesture)>,
-    pub swipe: Option<crate::gesture::FourFingerGesture>,
-    pub swipe_from_touch: bool,
-    pub touchpad_fingers: u32,
-    pub swipe_pos: ShellPoint,
+    pub kind: OutputGestureKind,
+}
+
+impl OutputGesture {
+    pub fn is_busy(&self) -> bool {
+        !matches!(self.kind, OutputGestureKind::Idle)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum OutputGestureKind {
+    #[default]
+    Idle,
+    Edge(EdgeGesture),
+    MultiFinger(MultiFingerDrag),
+    CanvasPan(CanvasPan),
+    Divider(DividerDrag),
+    WindowDrag(WindowDrag),
+    Thumbnail(ThumbnailDrag),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EdgeGesture {
+    Bottom {
+        slot: TouchSlot,
+        gesture: crate::gesture::BottomEdgeGesture,
+    },
+    Top {
+        slot: TouchSlot,
+        gesture: crate::gesture::TopEdgeGesture,
+    },
+    Right {
+        slot: TouchSlot,
+        gesture: crate::gesture::RightEdgeGesture,
+    },
+}
+
+impl EdgeGesture {
+    pub fn slot(&self) -> TouchSlot {
+        match self {
+            Self::Bottom { slot, .. } | Self::Top { slot, .. } | Self::Right { slot, .. } => *slot,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiFingerDrag {
+    pub slots: Vec<TouchSlot>,
+    pub gesture: crate::gesture::FourFingerGesture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThumbnailDrag {
+    pub slot: TouchSlot,
+    pub window: Entity,
+    pub start: ShellPoint,
+}
+
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct PointerGestures {
     pub window_drag: Option<WindowDrag>,
     pub divider: Option<DividerDrag>,
     pub last_title_click: Option<(Entity, ShellPoint, Duration)>,
+    pub touchpad: Option<TouchpadState>,
+    pub touchpad_fingers: u32,
+    pub swipe: Option<crate::gesture::FourFingerGesture>,
+    pub swipe_pos: ShellPoint,
+    pub swipe_output: Option<Entity>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,16 +580,26 @@ mod tests {
             pos: crate::geometry::Point::new(200.0, 790.0),
             time: Duration::from_millis(0),
         });
-        app.world_mut().resource_mut::<Gestures>().bottom = Some((TouchSlot(7), gesture));
+        let output = app
+            .world_mut()
+            .spawn(OutputGesture {
+                active: Vec::new(),
+                kind: OutputGestureKind::Edge(EdgeGesture::Bottom {
+                    slot: TouchSlot(7),
+                    gesture,
+                }),
+            })
+            .id();
         app.world_mut()
             .write_message(TimerFired(TimerKey::GesturePause(7)));
         app.update();
         assert!(
             app.world()
-                .resource::<Gestures>()
-                .bottom
-                .as_ref()
-                .is_some_and(|(_, gesture)| gesture.paused())
+                .get::<OutputGesture>(output)
+                .is_some_and(|gesture| matches!(
+                    &gesture.kind,
+                    OutputGestureKind::Edge(EdgeGesture::Bottom { gesture, .. }) if gesture.paused()
+                ))
         );
     }
 

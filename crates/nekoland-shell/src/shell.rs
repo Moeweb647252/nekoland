@@ -286,6 +286,7 @@ impl Shell {
                 mode,
                 OutputPosition(position),
                 OutputPower(PowerLevel::On),
+                crate::policy::OutputGesture::default(),
                 CanvasViewport::default(),
                 OutputStage(crate::stage::Stage::new()),
                 ExclusiveZones(Rect::new(0.0, 0.0, logical.width, logical.height)),
@@ -587,17 +588,16 @@ impl Shell {
         if power_off {
             return TouchOwner::Compositor;
         }
-        let gesture_busy =
-            world
-                .get_resource::<crate::policy::Gestures>()
+        let gesture_busy = world
+            .get::<crate::policy::OutputGesture>(output)
+            .is_some_and(crate::policy::OutputGesture::is_busy)
+            || world
+                .get_resource::<crate::policy::PointerGestures>()
                 .is_some_and(|gestures| {
-                    gestures.window_drag.is_some()
-                        || gestures.divider.is_some()
-                        || gestures.bottom.is_some()
-                        || gestures.top.is_some()
-                        || gestures.right.is_some()
-                        || gestures.swipe.is_some()
-                        || gestures.canvas.is_some()
+                    gestures
+                        .window_drag
+                        .is_some_and(|drag| drag.output == output)
+                        || gestures.divider.is_some_and(|drag| drag.output == output)
                 });
         if gesture_busy {
             return TouchOwner::Compositor;
