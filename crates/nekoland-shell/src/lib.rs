@@ -134,6 +134,7 @@ impl Plugin for ShellPlugin {
                     policy::ingest_config_messages,
                     policy::ingest_rotation_messages,
                     policy::ingest_input_messages,
+                    policy::ingest_volume_keys,
                     policy::ingest_device_messages,
                     policy::ingest_status_messages,
                     policy::ingest_ui_messages,
@@ -243,14 +244,21 @@ impl Plugin for ShellPlugin {
             .add_systems(
                 bevy_app::Update,
                 (
-                    policy::apply_input_commands,
-                    policy::apply_system_commands,
-                    policy::apply_osk_commands,
-                    policy::drive_output_power,
-                    policy::timer_power,
-                    policy::timer_ui,
-                    policy::timer_input,
+                    (
+                        policy::apply_input_commands,
+                        policy::timer_power,
+                        policy::timer_ui,
+                    )
+                        .chain(),
+                    (
+                        policy::timer_input,
+                        policy::apply_system_commands,
+                        policy::apply_osk_commands,
+                        policy::drive_output_power,
+                    )
+                        .chain(),
                 )
+                    .chain()
                     .in_set(PolicySet::System),
             )
             .add_systems(

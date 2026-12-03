@@ -150,11 +150,6 @@ pub enum ClientMsg {
     FullscreenRequest(Entity, bool),
     MinimizeRequest(Entity),
     Modal(Entity, bool),
-    TransactionStarted {
-        output: Entity,
-        reason: String,
-        transform: Option<nekoland_config::Transform>,
-    },
     TransactionFinished,
     MoveToOutput(Entity, Entity),
     InteractedWith(Entity),
@@ -338,6 +333,7 @@ pub struct UiActionMsg {
 pub enum SystemMsg {
     ConfigReloaded(nekoland_config::Config),
     PowerButton { pressed: bool },
+    VolumeKey { up: bool, pressed: bool },
     TabletMode(bool),
     Lid(bool),
     SuperPressed,
@@ -352,12 +348,22 @@ pub enum SystemMsg {
     Volume(crate::system::VolumeInfo),
     Backlight(crate::system::BacklightInfo),
     PrepareForSleep(bool),
+    SessionActive(bool),
     Osk(OskMsg),
     TextInput(TextInputMsg),
     Lock(LockMsg),
-    Rotation(nekoland_config::Transform),
+    Orientation(SensorOrientation),
     PowerInhibited(bool),
     NotificationClosed(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorOrientation {
+    Normal,
+    BottomUp,
+    LeftUp,
+    RightUp,
+    Undefined,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -443,6 +449,8 @@ pub struct UserActivity(pub Duration);
 pub struct SystemInput {
     pub power_button_down: bool,
     pub power_hold_fired: bool,
+    pub volume_key: Option<bool>,
+    pub session_active: bool,
     pub super_pressed: bool,
     pub super_used: bool,
     pub super_taps: u64,
@@ -554,7 +562,6 @@ mod tests {
         for key in [
             TimerFired(TimerKey::LongPress(9)),
             TimerFired(TimerKey::KeyRepeat),
-            TimerFired(TimerKey::VolumeRepeat),
         ] {
             app.world_mut().write_message(key);
         }
@@ -562,7 +569,6 @@ mod tests {
         let ops = app.world().resource::<PendingOps>();
         assert!(ops.0.contains(&Op::LongPress(9)));
         assert!(ops.0.contains(&Op::KeyRepeat));
-        assert!(ops.0.contains(&Op::VolumeRepeat));
     }
 
     #[test]

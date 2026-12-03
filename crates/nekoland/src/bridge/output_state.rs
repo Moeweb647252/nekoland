@@ -611,12 +611,16 @@ impl Nekoland {
         use smithay::backend::session::Event;
         match event {
             Event::PauseSession => {
+                self.shell
+                    .send(nekoland_shell::policy::SystemMsg::SessionActive(false));
                 if let Some(tty) = self.backend.tty_mut() {
                     tty.pause();
                 }
                 self.outputs.redraw.clear();
             }
             Event::ActivateSession => {
+                self.shell
+                    .send(nekoland_shell::policy::SystemMsg::SessionActive(true));
                 if let Some(tty) = self.backend.tty_mut()
                     && let Err(error) = tty.resume()
                 {

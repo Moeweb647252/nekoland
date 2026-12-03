@@ -121,17 +121,10 @@ pub fn begin(
     state.transaction.transactions.active = Some(ActiveTransaction {
         id,
         output,
-        reason: reason.clone(),
+        reason,
         transform,
         members,
     });
-    state
-        .shell
-        .send(nekoland_shell::policy::ClientMsg::TransactionStarted {
-            output,
-            reason,
-            transform,
-        });
 }
 
 pub fn record_configures(

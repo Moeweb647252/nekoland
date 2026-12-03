@@ -16,7 +16,7 @@ use crate::{
     ui::{InputKind, Osd, PowerMenu, TopBarMenu},
 };
 
-use super::{ClientMsg, InputDeviceMsg, OskMsg, StageCmd, SystemMsg, UserActivity};
+use super::{ClientMsg, InputDeviceMsg, OskMsg, StageCmd, SystemCmd, SystemMsg, UserActivity};
 use crate::switcher::SwitcherMsg;
 
 pub fn ingest_power_messages(
@@ -117,12 +117,20 @@ pub fn ingest_rotation_messages(
     mut rotation: ResMut<crate::components::Rotation>,
 ) {
     for message in messages.read() {
-        if let SystemMsg::Rotation(transform) = message {
-            rotation.set_if_neq(crate::components::Rotation {
-                sensor: Some(*transform),
-                target: Some(*transform),
-                ..*rotation
-            });
+        if let SystemMsg::Orientation(orientation) = message {
+            let sensor = match orientation {
+                super::SensorOrientation::Normal => Some(nekoland_config::Transform::Normal),
+                super::SensorOrientation::BottomUp => Some(nekoland_config::Transform::Rotate180),
+                super::SensorOrientation::LeftUp => Some(nekoland_config::Transform::Rotate90),
+                super::SensorOrientation::RightUp => Some(nekoland_config::Transform::Rotate270),
+                super::SensorOrientation::Undefined => rotation.sensor,
+            };
+            let mut next = *rotation;
+            next.sensor = sensor;
+            if next.auto && !next.locked {
+                next.target = sensor;
+            }
+            rotation.set_if_neq(next);
         }
     }
 }
@@ -138,6 +146,7 @@ pub fn ingest_input_messages(
 ) {
     for message in messages.read() {
         match message {
+            SystemMsg::SessionActive(active) => input.session_active = *active,
             SystemMsg::SuperPressed => {
                 input.super_pressed = true;
                 input.super_used = false;
@@ -163,6 +172,35 @@ pub fn ingest_input_messages(
             }
             SystemMsg::KeyPressed if input.super_pressed => input.super_used = true,
             _ => {}
+        }
+    }
+}
+
+pub fn ingest_volume_keys(
+    mut messages: MessageReader<SystemMsg>,
+    mut input: ResMut<super::SystemInput>,
+    status: Res<SystemStatus>,
+    config: Res<crate::ShellConfig>,
+    mut system: MessageWriter<SystemCmd>,
+    mut ops: ResMut<PendingOps>,
+) {
+    for message in messages.read() {
+        let SystemMsg::VolumeKey { up, pressed } = message else {
+            continue;
+        };
+        if *pressed {
+            input.volume_key = Some(*up);
+            let delta = if *up { 0.05 } else { -0.05 };
+            system.write(SystemCmd::SetVolume(
+                (status.volume.percent + delta).clamp(0.0, 1.0) as f32,
+            ));
+            ops.push(Op::ArmTimer(
+                TimerKey::VolumeRepeat,
+                Duration::from_millis(config.0.input.keyboard.repeat_delay as u64),
+            ));
+        } else if input.volume_key == Some(*up) {
+            input.volume_key = None;
+            ops.push(Op::DisarmTimer(TimerKey::VolumeRepeat));
         }
     }
 }
@@ -534,17 +572,6 @@ pub fn ingest_client_messages(
             ClientMsg::TransactionFinished => {
                 transaction.set_if_neq(crate::ops::PendingTransaction::default());
             }
-            ClientMsg::TransactionStarted {
-                output,
-                reason,
-                transform,
-            } => {
-                transaction.set_if_neq(crate::ops::PendingTransaction {
-                    reason: Some(reason.to_owned()),
-                    output: Some(output),
-                    output_transform: transform,
-                });
-            }
             ClientMsg::MoveToOutput(entity, target) => {
                 let old = windows
                     .get(entity)
@@ -740,6 +767,10 @@ fn queue_all_redraws(
 pub fn timer_input(
     mut timers: MessageReader<crate::time::TimerFired>,
     mut gestures: Query<&mut super::OutputGesture>,
+    input: Res<super::SystemInput>,
+    status: Res<SystemStatus>,
+    config: Res<crate::ShellConfig>,
+    mut system: MessageWriter<SystemCmd>,
     mut ops: ResMut<PendingOps>,
 ) {
     for crate::time::TimerFired(key) in timers.read() {
@@ -758,7 +789,19 @@ pub fn timer_input(
             }
             TimerKey::LongPress(slot) => ops.push(Op::LongPress(*slot)),
             TimerKey::KeyRepeat => ops.push(Op::KeyRepeat),
-            TimerKey::VolumeRepeat => ops.push(Op::VolumeRepeat),
+            TimerKey::VolumeRepeat => {
+                if let Some(up) = input.volume_key {
+                    let delta = if up { 0.05 } else { -0.05 };
+                    system.write(SystemCmd::SetVolume(
+                        (status.volume.percent + delta).clamp(0.0, 1.0) as f32,
+                    ));
+                    let rate = config.0.input.keyboard.repeat_rate.max(1) as u64;
+                    ops.push(Op::ArmTimer(
+                        TimerKey::VolumeRepeat,
+                        Duration::from_millis((1000 / rate).max(16)),
+                    ));
+                }
+            }
             _ => {}
         }
     }

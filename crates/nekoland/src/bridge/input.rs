@@ -92,25 +92,39 @@ pub(super) fn inject_sensor(
     };
     if !rotation.locked
         && let Some(target) = rotation.sensor
+        && let Some((name, _)) = state.outputs.output_entities.iter().next()
     {
-        rotation.target = Some(target);
-        if let Some((name, _)) = state.outputs.output_entities.iter().next() {
-            let name = name.clone();
-            let transform = match target {
-                nekoland_config::Transform::Normal => nekoland_ipc::TransformArg::Normal,
-                nekoland_config::Transform::Rotate90 => nekoland_ipc::TransformArg::Rotate90,
-                nekoland_config::Transform::Rotate180 => nekoland_ipc::TransformArg::Rotate180,
-                nekoland_config::Transform::Rotate270 => nekoland_ipc::TransformArg::Rotate270,
-                _ => nekoland_ipc::TransformArg::Normal,
-            };
-            rotate_output(state, &name, transform)?;
-        }
+        let name = name.clone();
+        let transform = match target {
+            nekoland_config::Transform::Normal => nekoland_ipc::TransformArg::Normal,
+            nekoland_config::Transform::Rotate90 => nekoland_ipc::TransformArg::Rotate90,
+            nekoland_config::Transform::Rotate180 => nekoland_ipc::TransformArg::Rotate180,
+            nekoland_config::Transform::Rotate270 => nekoland_ipc::TransformArg::Rotate270,
+            _ => nekoland_ipc::TransformArg::Normal,
+        };
+        rotate_output(state, &name, transform)?;
     }
-    if let Some(target) = rotation.target.or(rotation.sensor) {
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemMsg::Rotation(target));
-    }
+    state
+        .shell
+        .send(nekoland_shell::policy::SystemMsg::Orientation(
+            match value {
+                nekoland_ipc::SensorOrientation::Normal => {
+                    nekoland_shell::policy::SensorOrientation::Normal
+                }
+                nekoland_ipc::SensorOrientation::BottomUp => {
+                    nekoland_shell::policy::SensorOrientation::BottomUp
+                }
+                nekoland_ipc::SensorOrientation::LeftUp => {
+                    nekoland_shell::policy::SensorOrientation::LeftUp
+                }
+                nekoland_ipc::SensorOrientation::RightUp => {
+                    nekoland_shell::policy::SensorOrientation::RightUp
+                }
+                nekoland_ipc::SensorOrientation::Undefined => {
+                    nekoland_shell::policy::SensorOrientation::Undefined
+                }
+            },
+        ));
     Ok(())
 }
 
@@ -211,29 +225,6 @@ fn inject_key(state: &mut Nekoland, command: nekoland_ipc::KeyCommand) -> Result
     Ok(())
 }
 
-fn adjust_volume(state: &mut Nekoland, delta: f64) {
-    let (available, percent) = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SystemStatus>()
-        .map(|system| (system.volume.available, system.volume.percent))
-        .unwrap_or((false, 0.0));
-    let value = (percent + delta).clamp(0.0, 1.0);
-    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-        super::ui_actions::perform_ui_action(
-            state,
-            output,
-            ui::UiAction::SetVolume((value * 100.0).round() as u8),
-        );
-    }
-    if available {
-        crate::dbus::send(
-            state,
-            crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::SetVolume(value as f32)),
-        );
-    }
-}
-
 fn adjust_brightness(state: &mut Nekoland, delta: f64) {
     let (available, percent) = state
         .shell
@@ -290,27 +281,12 @@ fn handle_system_key(
         return true;
     }
     if keysym == volume_up || keysym == volume_down {
-        if key_state == KeyState::Pressed {
-            let direction = if keysym == volume_up { 1 } else { -1 };
-            state.volume_key_held = Some(direction);
-            adjust_volume(state, direction as f64 * 0.05);
-            let delay = state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::ShellConfig>()
-                .map(|config| config.0.input.keyboard.repeat_delay as u64)
-                .unwrap_or(400);
-            state.shell.arm_timer(
-                nekoland_shell::ops::TimerKey::VolumeRepeat,
-                Duration::from_millis(delay),
-            );
-        } else {
-            state.volume_key_held = None;
-            state
-                .shell
-                .timer_mut()
-                .disarm(&nekoland_shell::ops::TimerKey::VolumeRepeat);
-        }
+        state
+            .shell
+            .send(nekoland_shell::policy::SystemMsg::VolumeKey {
+                up: keysym == volume_up,
+                pressed: key_state == KeyState::Pressed,
+            });
         return true;
     }
     if keysym == mute {
@@ -326,23 +302,6 @@ fn handle_system_key(
         return true;
     }
     false
-}
-
-pub(crate) fn volume_repeat(state: &mut Nekoland) {
-    let Some(direction) = state.volume_key_held else {
-        return;
-    };
-    adjust_volume(state, direction as f64 * 0.05);
-    let rate = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.input.keyboard.repeat_rate.max(1) as u64)
-        .unwrap_or(30);
-    state.shell.arm_timer(
-        nekoland_shell::ops::TimerKey::VolumeRepeat,
-        Duration::from_millis((1000 / rate).max(16)),
-    );
 }
 
 pub(crate) fn handle_key_binding(

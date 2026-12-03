@@ -403,3 +403,17 @@ accept/read/flush 轮次不算空闲唤醒。
     结束其中一个不影响另一个；
   - `destroying_a_window_resets_its_title_drag`：拖动标题栏时销毁窗口，手势回到 Idle；
   - `second_touch_during_a_drag_is_ignored`：拖动途中第二个触点不会替换当前手势。
+
+## U0-23 协议和输出事件收口 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`26`；协议和输出写方法已经收口到
+  `sync_window` / `sync_layer` / `sync_output` / `despawn`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`106`。
+- 一次触摸 Down 后注入 20 个 Motion：`schedule_runs` 每轮最大 `1`，排版每轮最多 `1` 次。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 事务开始不再由 bin 发 `TransactionStarted`；shell 的 `PendingTransaction` 通过
+  `UpdateOutput.transaction` 交给 bin，bin 只在事务结束时发
+  `ClientMsg::TransactionFinished`。
+- 音量键改发 `SystemMsg::VolumeKey`，重复由 shell 的 `VolumeRepeat` timer 处理；
+  传感器改发 `SystemMsg::Orientation`；VT 切走/切回发 `SystemMsg::SessionActive`。

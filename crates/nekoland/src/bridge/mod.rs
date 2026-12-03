@@ -105,9 +105,7 @@ use gesture::{apply_osk_drag, note_window_interaction, stage_kind, window_at_poi
 pub(crate) use gesture::{focus_under, tablet_focus_under};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
 pub(crate) use ime_state::ImeRuntime;
-pub(crate) use input::{
-    handle_key_binding, inject, inject_pointer, process_input_event, volume_repeat,
-};
+pub(crate) use input::{handle_key_binding, inject, inject_pointer, process_input_event};
 use input::{inject_sensor, millis_u32};
 pub(crate) use input_state::InputState;
 use launchpad::build_launchpad;

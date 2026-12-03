@@ -13,7 +13,6 @@ pub struct InputState {
     pub touch_positions: HashMap<u32, ShellPoint>,
     pub next_serial: u32,
     pub last_input_serial: Option<Serial>,
-    pub volume_key_held: Option<i8>,
     pub idle_inhibitors: std::collections::HashSet<
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     >,
@@ -43,7 +42,6 @@ impl Default for InputState {
             touch_positions: HashMap::new(),
             next_serial: 1,
             last_input_serial: None,
-            volume_key_held: None,
             idle_inhibitors: std::collections::HashSet::new(),
             shortcuts_inhibited: false,
             swipe_fingers: 0,
