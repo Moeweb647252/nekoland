@@ -628,3 +628,29 @@ accept/read/flush 轮次不算空闲唤醒。
   `7f8a4f9893ec56150a5d8518e04fdf46f702ecda4fdd98303d1d4f0e8552e33e`。
   真机当前停在 Android 16（ADB `10.2.0.6:5555`，SSH/nekoland 未运行），
   尚未部署这一版；等设备切回 Debian 后再做一次最终真机复测。
+
+## U0-26 结构性计量 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`
+  （上一轮 `38`）。剩余调用分成四类，逐处核对过：
+  - 客户端提交、协议表面：`handlers.rs` 5 处，`runtime.rs` 2 处，
+    `protocols.rs` 7 处（锁屏 surface、IME popup、image-copy capture、layer surface）；
+  - 后端输出/事务/电源/VBlank：`output_state.rs` 6 处，`power.rs` 2 处，
+    `transaction.rs` 1 处，`bridge/window.rs` 2 处（旋转、输出电源），
+    `bridge/power_bridge.rs` 1 处（locker 退出），`bridge/render.rs` 1 处（旋转快照）；
+  - 加载器纹理/字体/输出配置：`loader.rs` 1 处，`bridge/ipc.rs` 1 处（重新加载字体和输出配置）；
+  - `bridge/ops.rs` 3 处是转发 shell 的 `UpdateOutput.redraw` 和 UI dirty，
+    不是新的重画来源。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`15`。U0-25 的目标是 `1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 结构性调度检查：`nekoland-shell` 里 `self.app.update()` 只出现 `1` 次
+  （`Shell::update`）；bin 里 `shell.update(` 只出现 `1` 次（`after_dispatch`）。
+  两个检查都写成扫源码的测试，重复添加会直接失败。
+- `tests/u0.rs` 改成行为断言：单窗口拖动 20 次触摸后，窗口 x/y 确实增加；
+  松手并等待动画结束后，`frames.rendered` 不再增加；一次输入 batch 的
+  `layout_updates` 最大 `1`。旧的 `max_iterations` 变量已删除。
+- 本轮验证：`cargo test -p nekoland --test m0`（17）、`tests/u0.rs`（2）、
+  `nekoland-shell` 全部单元测试通过；`cargo fmt --check` 和
+  `cargo clippy -p nekoland -p nekoland-shell --all-targets -- -D warnings` 通过。

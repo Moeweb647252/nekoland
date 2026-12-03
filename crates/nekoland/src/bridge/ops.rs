@@ -164,9 +164,7 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::Quit => state.loop_signal.stop(),
             nekoland_shell::ops::Op::GestureFinished(_) => {}
             nekoland_shell::ops::Op::GestureProgress(_progress) => {}
-            nekoland_shell::ops::Op::ControlCenterProgress(_progress) => {
-                state.queue_all_outputs();
-            }
+            nekoland_shell::ops::Op::ControlCenterProgress(_progress) => {}
             nekoland_shell::ops::Op::PointerMotion { output, dx, dy } => {
                 crate::bridge::pointer_motion_from_touchpad(state, output, dx, dy);
             }

@@ -80,7 +80,6 @@ pub(crate) fn update_idle_inhibition(state: &mut Nekoland) {
         notifier.set_is_inhibited(inhibited);
     }
     crate::power::arm_idle(state);
-    state.queue_all_outputs();
 }
 
 pub(crate) fn log_keyboard_focus(state: &Nekoland) {

@@ -68,17 +68,12 @@ pub(crate) fn move_window(
     {
         return Err("no such window".to_owned());
     }
-    let old_output = state.shell.world().get::<OnOutput>(entity).map(|on| on.0);
     state
         .shell
         .send(nekoland_shell::policy::StageCmd::MoveToOutput {
             window: entity,
             output: target,
         });
-    if let Some(old) = old_output {
-        state.queue_redraw(old);
-    }
-    state.queue_redraw(target);
     Ok(())
 }
 

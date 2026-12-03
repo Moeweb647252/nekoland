@@ -101,6 +101,7 @@ pub fn export_outputs(
 
 #[derive(SystemParam)]
 pub struct DamageState<'w> {
+    pub app_list: Res<'w, crate::apps::AppList>,
     pub osd: Res<'w, crate::ui::Osd>,
     pub power_menu: Res<'w, crate::ui::PowerMenu>,
     pub top_bar_menu: Res<'w, crate::ui::TopBarMenu>,
@@ -153,7 +154,8 @@ pub fn export_damage(
     for output in &outputs {
         redraw.queue(output);
     }
-    let global_changed = state.osd.is_changed()
+    let global_changed = state.app_list.is_changed()
+        || state.osd.is_changed()
         || state.power_menu.is_changed()
         || state.top_bar_menu.is_changed()
         || state.control_center.is_changed()

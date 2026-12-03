@@ -493,14 +493,6 @@ impl XdgDialogHandler for Nekoland {
                     .send(nekoland_shell::policy::ClientMsg::Modal(entity, false));
             }
         }
-        if let Some(output) = self
-            .shell
-            .world()
-            .get::<nekoland_shell::OnOutput>(entity)
-            .map(|output| output.0)
-        {
-            self.queue_redraw(output);
-        }
     }
 }
 

@@ -507,10 +507,6 @@ impl Nekoland {
                 self.shell.send(nekoland_shell::apps::AppListMsg(
                     crate::apps::scan_with_icon_theme(&icon_theme),
                 ));
-                let outputs: Vec<Entity> = self.outputs.iter().map(|(entity, _)| *entity).collect();
-                for output in outputs {
-                    self.queue_redraw(output);
-                }
             }
             other => self.shell.send(nekoland_shell::time::TimerFired(other)),
         }
