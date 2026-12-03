@@ -106,6 +106,7 @@ pub enum OskOp {
     Key { keysym: Keysym, pressed: bool },           // 路径 4，bridge 负责换成 keycode 和修饰键
     Fcitx(FcitxRequest),                             // 路径 2，以及选词、翻页、切换输入法
     EditField(Entity, FieldEdit),                    // 路径 1
+    SaveState(OskSavedState),                        // 形态或位置变了，由 bin 写进状态文件；启动时 bin 读出来，经 Shell::new 传给 shell（02 §6）
 }
 ```
 

@@ -144,7 +144,7 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 | `Osd` | shell | 当前提示的类型和数值 | 各 system |
 | `PendingOps` | shell | 出站操作队列（见 §5） | 策略 system |
 | `PendingTransaction` | shell | 本轮布局变化要不要合成一个事务；原因；旋转时附带的新输出变换（06 §5） | 布局 system |
-| `StageCommands` / `SystemCommands` | shell | 内部命令 Message：`StageCmd`、`SystemCmd`；新加命令先在本节和 §4 登记 | `PolicySet::Input` 写，`PolicySet::Stage` / `PolicySet::System` 读 |
+| `StageCmd` / `SystemCmd` / `OskCmd` 的缓冲 | shell | 内部命令 Message（§4.1）；新加命令先在 §4.1 登记 | `PolicySet::Input` 写，`PolicySet::Stage` / `PolicySet::System` 读 |
 
 - “主要写入方”写着 bridge 或 loader 的，都由 bridge 发 Message，再由 shell 的 `IngestSet` 写进资源，bin 不直接写。
 - loader 找到的字体数据（07 §2.6）只给 egui 用，由 bin 持有，不进 World。
@@ -165,6 +165,9 @@ pub enum ClientMsg {
     LayerMapped(Entity),
     LayerDestroyed(Entity),
     InteractedWith(Entity),       // 用户第一次触摸或按键落到这个窗口（见 06 §2）
+    Unmapped(Entity),             // 客户端提交了空 buffer，窗口不再显示
+    Modal(Entity, bool),          // xdg-dialog 的 set_modal / unset_modal
+    TransactionFinished,          // 事务里的窗口都提交了，或者到了截止时间（06 §5）。事务由 shell 发起，bin 只报告结束
 }
 
 pub struct OwnedTouch {           // 只有归合成器的触点才会写这条
@@ -179,20 +182,36 @@ pub struct OwnedPointer { /* 指针在内置界面上的移动、点击、滚轮
 pub struct KeyAction(pub Action); // 命中了一条快捷键绑定
 pub struct UiActionMsg(pub Entity, pub UiAction); // 界面块实体和它触发的动作（07 §2.9）
 
+// 以下三种是 shell 内部的命令 Message，bin 不发。来源是手势、UiActionMsg、KeyAction。
 pub enum StageCmd {
-    // PolicySet::Input 产出的内部命令；PolicySet::Stage 只按命令改 OutputStage。
-    Open(Entity), Close(Entity), Focus(Entity),
-    Maximize(Entity), Restore(Entity), Snap { window: Entity, side: Side },
+    // PolicySet::Input 产出；PolicySet::Stage 只按命令改 OutputStage。每一项对应 06 §3 的一种转换，合法性检查在 Stage 里做。
+    ShowOverview { output: Entity }, ExitOverview { output: Entity },
+    OpenFromOverview { output: Entity, window: Entity },
+    RestoreSplitFromOverview { output: Entity, first: Entity, second: Entity, ratio: Ratio, focused: Side },
+    Maximize { output: Entity, window: Entity }, Restore { output: Entity, window: Entity },
+    ToggleMaximize { output: Entity, window: Entity },
+    Snap { output: Entity, window: Entity, side: Side },   // Side 同时表示左右和竖屏时的上下
     Split { output: Entity, first: Entity, second: Entity, ratio: Ratio },
     SetSplitRatio { output: Entity, ratio: Ratio }, LeaveSplit { output: Entity, keep: Entity },
-    Overview { output: Entity }, ExitOverview { output: Entity },
-    PreviousApp { output: Entity }, PanCanvas { output: Entity, delta: Point },
+    FocusSide { output: Entity, side: Side }, FocusFloating { output: Entity, window: Entity },
+    Raise { output: Entity, window: Entity },
+    SwitchRelative { output: Entity, next: bool }, SelectRecent { output: Entity, index: usize },
+    SwitcherSelect { output: Entity, window: Entity },
+    PanCanvas { output: Entity, delta: Point }, CenterWindow { output: Entity, window: Entity },
+    MoveToOutput { window: Entity, output: Entity },        // 窗口菜单“移到另一个显示器”、IPC move-window（06 §10）
 }
 
 pub enum SystemCmd {
-    // PolicySet::Input 把 UiActionMsg / 手势识别结果翻译成系统层命令，
-    // PolicySet::System 再写资源并产出 PendingOps。
-    Power(PowerAction), Lock, Unlock, ReloadConfig,
+    // 只放要产出 PendingOps 的系统操作（§5），由 PolicySet::System 处理。
+    SetVolume(f32), ToggleMute, SetBacklight(f32),
+    SetWifi(bool), ConnectWifi { ssid: String, password: Option<String> }, SetBluetooth(bool),
+    Power(PowerAction), Lock,
+}
+
+pub enum OskCmd {
+    // 顶栏、控制中心、快捷键对屏幕键盘的操作（08），由键盘 system 处理。
+    // 键盘本身上的触点直接走 OwnedTouch，不转成命令。
+    Show, Hide, Toggle, SetForm(OskForm), ToggleFormPicker, ScrollCandidates(i32),
 }
 
 pub enum SystemMsg {
@@ -208,10 +227,18 @@ pub enum SystemMsg {
     TextInput(TextInputMsg),      // Activated(content_type) | Deactivated（见 08）
     Fcitx(FcitxMsg),              // 见 08 §6
     Lock(LockMsg),                // Locked | Unlocked | LockerDied
+    ConfigReloaded(Config),       // bin 防抖、解析、校验之后的新配置
+    InputDevice(InputDeviceMsg),  // 设备增删；触摸屏映射到哪个输出
+    NotificationReceived(Notification),
+    NotificationClosed(u32),      // 应用调用了 CloseNotification
 }
 
-pub struct TimerFired(pub TimerKey);
+pub struct TimerFired(pub TimerKey);  // bin 的 TimerService 到点后发（01 §5）
 ```
+
+- **R-ECS-11**：bin 发进 shell 的 Message 只报告发生了什么：客户端提交了、设备插上了、D-Bus 状态变了、用户按下了什么。不下决定：不发“去分屏”“显示 OSD”“把焦点给某个窗口”“露出顶栏”这类命令，这些由 shell 的 system 决定。
+- 弹出层、菜单、文本框、电源菜单、勿扰这类内置界面自己的状态，由处理 `UiActionMsg` 的 system 直接改 `Popups`、`Launchpad`、`Osd` 等资源，不再转成命令。
+- 工作区由排版算，计时器走 `Op::ArmTimer` / `Op::DisarmTimer`，都不是命令。
 
 ### 4.2 shell → nekoland
 
@@ -254,7 +281,7 @@ pub enum Op {
 pub struct Shell { app: App /* 以及缓存的 QueryState 等 */ }
 
 impl Shell {
-    pub fn new(config: Config) -> Self;                 // 内部做完 App 的 finish / cleanup
+    pub fn new(config: Config, saved: SavedState) -> Self; // 内部做完 App 的 finish / cleanup；saved 是 bin 读出的持久状态（屏幕键盘的形态和位置，08）
     pub fn world(&self) -> &World;                       // 只读
     pub fn send<M: Message>(&mut self, msg: M);          // 入站 Message（§4.1）
     pub fn update(&mut self, frame: &FrameInput, out: &mut UpdateOutput); // 跑一轮调度
@@ -291,7 +318,14 @@ pub struct UpdateOutput {               // bin 持有，每轮复用；update() 
 | `touch_owner(…)` → `TouchOwner` | 触点按下时归谁（05 §3） |
 | `popup_constraint(Entity)` → `Rect` | popup 的约束矩形 |
 
-- **R-ECS-6**：`Shell` 的写方法只有上表这些。要加新的，先改本节；能用 Message 的就用 Message。
+- **R-ECS-6**：`Shell` 的写方法只有上表这些。要加新的，先改本节；能用 Message 的就用 Message。计时器、时钟、文件读写都不在例外之列。
+- 计时器归 bin 的 `TimerService`（01 §5）：
+  - shell 用 `Op::ArmTimer` / `Op::DisarmTimer` 申请；
+  - 到点后 bin `send(TimerFired)`；
+  - 时间只通过 `FrameInput.now` 进 shell。
+
+  shell 不持有计时器，也没有设置时钟的方法。测试要模拟到点，直接 `send(TimerFired)`，再在 `FrameInput.now` 里给时间。
+- shell 不读写文件：持久状态读入走 `new` 的参数，保存走 `Op`。
 
 **读**
 

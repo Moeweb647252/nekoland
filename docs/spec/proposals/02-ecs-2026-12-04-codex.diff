@@ -1,4 +1,4 @@
-# Codex 在 U0-20 期间对 spec 02 的未提交修改（2026-12-04 回退）。等用户逐条决定，接受的部分再正式改进 spec。
+# Codex 在 U0-20 期间对 spec 02 的未提交修改（2026-12-04 回退）。用户已于 2026-12-04 逐条决定，结果见 docs/plan.md §0；接受的部分已写进 spec 02。本文件只作记录，不要再应用。
 # 基准：提交 0923cef（U0-19）。
 diff --git a/docs/spec/02-ecs.md b/docs/spec/02-ecs.md
 index 68ce304..920ea9d 100644
