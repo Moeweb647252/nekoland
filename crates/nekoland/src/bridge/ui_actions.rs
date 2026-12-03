@@ -28,7 +28,3 @@ pub(crate) fn perform_ui_action(state: &mut Nekoland, output: Entity, action: ui
         action,
     });
 }
-
-pub(super) fn handle_window_list_open(state: &mut Nekoland, output: Entity, window: Entity) {
-    perform_ui_action(state, output, ui::UiAction::OpenWindow(window));
-}

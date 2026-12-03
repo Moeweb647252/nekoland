@@ -99,11 +99,11 @@ pub(super) fn finish_ui_touch(
         if let Some(widget) = widget {
             match &widget.action {
                 ui::UiAction::OpenWindow(window) if dy < -widget.rect.height() as f64 * 0.3 => {
-                    crate::bridge::close_window(state, *window);
+                    perform_ui_action(state, output, ui::UiAction::CloseWindow(*window));
                     return;
                 }
                 ui::UiAction::OpenWindow(window) if distance <= 10.0 => {
-                    super::ui_actions::handle_window_list_open(state, output, *window);
+                    perform_ui_action(state, output, ui::UiAction::OpenWindow(*window));
                     return;
                 }
                 _ => {}
@@ -143,10 +143,12 @@ pub(super) fn finish_ui_touch(
             .unwrap_or(100.0);
         if dy < -height * 0.3 || velocity < -1000.0 {
             match drag.action {
-                ui::UiAction::OpenWindow(window) => close_window(state, window),
+                ui::UiAction::OpenWindow(window) => {
+                    perform_ui_action(state, output, ui::UiAction::CloseWindow(window))
+                }
                 ui::UiAction::RestoreSplit { first, second, .. } => {
-                    close_window(state, first);
-                    close_window(state, second);
+                    perform_ui_action(state, output, ui::UiAction::CloseWindow(first));
+                    perform_ui_action(state, output, ui::UiAction::CloseWindow(second));
                 }
                 _ => {}
             }

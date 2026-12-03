@@ -614,6 +614,8 @@ accept/read/flush 轮次不算空闲唤醒。
   转成 `StageCmd::MoveToOutput`；bin 不再遍历输出并逐窗口调用自己的移动逻辑。
 - `bridge/gesture.rs` 的窗口交互只发 `ClientMsg::InteractedWith`，不再自己判
   split side 或发 `StageCmd`。overview 卡片分屏改发 `UiActionMsg::RestoreSplit`。
+- 窗口列表的打开按钮、关闭按钮和上滑关闭也不再由 bin 直接执行；所有界面动作
+  统一走 `UiActionMsg`，由 shell 的界面 system 决定。
 - `OskOutcome::Hide` 不再从 bin 回发 `OskCmd::Hide`；shell 的 `release_key`
   已经把键盘标记为隐藏。
 - 计量：白名单 `13`；`relayout/dispatch=0`；`queue_redraw=28`；
@@ -622,7 +624,7 @@ accept/read/flush 轮次不算空闲唤醒。
 - 全量验证通过：workspace 测试（m0 16、m2 17、m3 14、m4 8、m5 24、m6 10、
   shell 88、u0 1）和唤醒测试；`cargo fmt --check`、全量
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。
-- 本轮交叉编译的 stripped 二进制为 `15,094,504` bytes，sha256
-  `922b569e3a1ff1cb957ba5c3d74379f1e614dde6f5d108adfe44d8113b7b4600`。
+- 本轮交叉编译的 stripped 二进制为 `15,160,040` bytes，sha256
+  `7f8a4f9893ec56150a5d8518e04fdf46f702ecda4fdd98303d1d4f0e8552e33e`。
   真机当前停在 Android 16（ADB `10.2.0.6:5555`，SSH/nekoland 未运行），
   尚未部署这一版；等设备切回 Debian 后再做一次最终真机复测。

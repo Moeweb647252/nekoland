@@ -249,15 +249,7 @@ fn refresh_window_list(
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        match action {
-            nekoland_shell::UiAction::OpenWindow(window) => {
-                super::ui_actions::handle_window_list_open(state, output, window);
-            }
-            nekoland_shell::UiAction::CloseWindow(window) => {
-                crate::bridge::close_window(state, window);
-            }
-            action => state.ui.push_action(output, action),
-        }
+        state.ui.push_action(output, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
