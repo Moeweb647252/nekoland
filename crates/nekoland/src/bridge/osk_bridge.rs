@@ -31,27 +31,6 @@ pub(super) fn begin_osk_key_press(
 
 pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
     let slot = TouchSlot(slot_bits.min(u32::MAX as u64) as u32);
-    if let Some(drag) = state.touch_gestures.window_drag
-        && drag.slot == slot
-    {
-        let end = state
-            .touch_positions
-            .get(&slot.0)
-            .copied()
-            .unwrap_or(drag.start);
-        let dx = end.x - drag.start.x;
-        let dy = end.y - drag.start.y;
-        if (dx * dx + dy * dy).sqrt() <= 10.0 {
-            state.touch_gestures.window_drag = None;
-            state.touch_gestures.ignored.insert(slot);
-            state.shell.set_menu(
-                Some(nekoland_shell::ui::TopBarMenuKind::Window),
-                nekoland_shell::ui::InputKind::Touch,
-            );
-            state.queue_all_outputs();
-        }
-        return;
-    }
     let Some(drag) = state.touch_gestures.ui.get(&slot) else {
         return;
     };

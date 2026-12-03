@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use smithay::utils::Serial;
 
-use crate::bridge::{TouchGestures, WindowDrag};
+use crate::bridge::TouchGestures;
 use nekoland_shell::geometry::Point as ShellPoint;
 
 pub struct InputState {
@@ -28,7 +28,7 @@ pub struct InputState {
     pub tablet_tip_down: bool,
     pub tablet_tool_in_proximity: bool,
     pub(crate) pointer_ui: Option<bevy_ecs::prelude::Entity>,
-    pub(crate) pointer_window_drag: Option<WindowDrag>,
+    pub(crate) pointer_shell_down: bool,
     pub(crate) banner_hovered: bool,
     pub injected_tablet: Option<smithay::input::tablet::Tablet>,
     pub injected_tablet_descriptor: Option<smithay::input::tablet::TabletDescriptor>,
@@ -56,7 +56,7 @@ impl Default for InputState {
             tablet_tip_down: false,
             tablet_tool_in_proximity: false,
             pointer_ui: None,
-            pointer_window_drag: None,
+            pointer_shell_down: false,
             banner_hovered: false,
             injected_tablet: None,
             injected_tablet_descriptor: None,

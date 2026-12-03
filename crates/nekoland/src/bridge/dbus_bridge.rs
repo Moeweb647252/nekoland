@@ -301,7 +301,6 @@ pub(crate) fn focus_network_password(state: &mut Nekoland) {
     state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
         nekoland_shell::policy::OskMsg::InternalActivated(secret),
     ));
-    state.shell.dispatch();
     if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
         refresh_osk_work_area(state, output);
         state.queue_redraw(output);
@@ -351,7 +350,6 @@ pub(super) fn submit_network_password(state: &mut Nekoland) -> (Option<String>, 
     state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
         nekoland_shell::policy::OskMsg::InternalDeactivated,
     ));
-    state.shell.dispatch();
     if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
         refresh_osk_work_area(state, output);
         state.queue_redraw(output);

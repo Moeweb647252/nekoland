@@ -35,7 +35,6 @@ pub(crate) fn refresh_osk_work_area(state: &mut Nekoland, output: Entity) {
     }
     crate::transaction::finish(state, "superseded by OSK");
     state.shell.set_work_area(output, area);
-    state.shell.relayout();
     crate::transaction::begin(state, output, "osk resize", None);
     state.queue_redraw(output);
 }
@@ -115,7 +114,6 @@ pub(crate) fn refresh_work_area(state: &mut Nekoland, output: Entity, reason: &s
     }
     crate::transaction::finish(state, "superseded by work area change");
     state.shell.set_work_area(output, area);
-    state.shell.relayout();
     crate::transaction::begin(state, output, reason, None);
     state.queue_redraw(output);
 }

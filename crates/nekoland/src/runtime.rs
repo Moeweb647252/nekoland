@@ -65,6 +65,7 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
         });
     state.shell.sync_window(
         entity,
+        Some(output_of(state, entity)),
         &app_id,
         &title,
         None,
@@ -120,9 +121,16 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
             }),
         )
     });
-    state
-        .shell
-        .sync_window(entity, &app_id, &title, None, hints, None, false);
+    state.shell.sync_window(
+        entity,
+        Some(output_of(state, entity)),
+        &app_id,
+        &title,
+        None,
+        hints,
+        None,
+        false,
+    );
     crate::bridge::update_foreign_toplevel(state, entity);
     let has_buffer =
         smithay::backend::renderer::utils::with_renderer_surface_state(&root, |state| {
@@ -137,16 +145,9 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
     let mapped = state.shell.world().get::<Unmapped>(entity).is_none();
     if has_buffer && !mapped {
         let output = output_of(state, entity);
-        let area = crate::bridge::desired_work_area(state, output).unwrap_or_else(|| {
-            let full = state
-                .shell
-                .world()
-                .get::<OutputMode>(output)
-                .map(|mode| mode.logical_size())
-                .unwrap_or_default();
-            nekoland_shell::geometry::Rect::new(0.0, 0.0, full.width, full.height)
-        });
-        state.shell.map_window(entity, output, area);
+        state
+            .shell
+            .send(nekoland_shell::policy::ClientMsg::Mapped(entity));
         if state.shell.world().get::<ParentWindow>(entity).is_none() {
             crate::bridge::mapped_window(state, output);
         }
@@ -159,7 +160,6 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         {
             return;
         }
-        state.shell.relayout();
         state.queue_redraw(output);
         sync_keyboard_focus(state);
         if let Some((_, smithay_output)) = state.outputs.iter().find(|(id, _)| *id == output) {
@@ -187,8 +187,9 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
 
     if !has_buffer && mapped {
         let output = output_of(state, entity);
-        state.shell.unmap_window(entity);
-        state.shell.relayout();
+        state
+            .shell
+            .send(nekoland_shell::policy::ClientMsg::Unmapped(entity));
         state.queue_redraw(output);
         sync_keyboard_focus(state);
     }
@@ -202,13 +203,17 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
             .get::<ClientSize>(entity)
             .is_none_or(|current| current.0 != size)
     });
-    state
-        .shell
-        .sync_window(entity, &app_id, &title, size, hints, None, true);
-    if size_changed && state.shell.world().get::<ParentWindow>(entity).is_some() {
-        state.shell.relayout();
-        state.queue_redraw(output_of(state, entity));
-    }
+    state.shell.sync_window(
+        entity,
+        Some(output_of(state, entity)),
+        &app_id,
+        &title,
+        size,
+        hints,
+        None,
+        true,
+    );
+    let _ = size_changed;
 }
 
 fn output_of(state: &Nekoland, entity: Entity) -> Entity {

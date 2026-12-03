@@ -359,9 +359,9 @@ M0–M6 的任务表引用的是 spec v0.1 的章节号。07 在 v0.2 里重写�
 | U0-16 | 修分屏配对和尺寸检查 | 06 §3 | `bridge/gesture.rs` 的 `split_window` 按 `Stacking` 升序取第一个，挑中的是最底下的窗口；改成 06 §3 的“MRU 里它后面最近的窗口”。`Shell::split` 和 `Stage::split` 都没做 `max(最小尺寸, 320 px)` 的检查，补上：不满足就拒绝、弹回原状，拖动时也不出预览框。测试：从下到上 A、B、C，把 C 拖到左边缘，和 B 分屏；B 的最小宽度超过半屏时拒绝 |
 | U0-17 | 修标题栏错位 | 07 §3.2；04 §9 | 窗口内容按 `LayoutRect` 加 `Visual.offset` 画，`Visual.scale` 用 `RescaleRenderElement`，再乘 `alpha`；标题栏只按 `UiSurface.rect`（`LayoutRect` 的拷贝）画，这三样都没用，所以打开、切换、底边跟手这些动画期间两者分开。另外三处：所有标题栏在所有窗口之后统一入列（`bridge/render.rs` 的 `elements.extend(chrome)`），后面窗口的标题栏压在前面窗口上；标题栏坐标用 `round()`，窗口内容用 `as i32` 截断，1.5 倍下差 1 px；缩放原点取的是内容左上角加外框半尺寸，偏了一个标题栏高度。改成：标题栏和窗口内容在同一处生成，用同一个变换（offset、scale、alpha，原点取外框中心，同一个取整函数），紧跟在自己窗口的内容后面入列。测试：打开动画中途截图，标题栏下沿紧贴内容上沿；两个重叠窗口，后面那个的标题栏被前面的窗口挡住；1.5 倍、窗口 y 为小数时两者之间没有缝。`title_bar_matches_the_window_rect_while_the_open_animation_settles` 里比较 dump 中两个矩形的断言删掉：两者都来自 `LayoutRect`，永远相等 |
 | U0-18 | 首次提交前不发 configure | 03 §2.1；02 §6 | `protocols.rs` 的 `XdgDecorationHandler` 四个回调都直接调 `send_pending_configure()`。`decoration_mode` 和当前状态不同，smithay 会立即发送，客户端在首次提交前就收到一个 0×0 的 configure。改成只写 pending 状态，首次 configure 之前不发；之后的 configure 走 `UpdateOutput.configures`。测试：testclient 加一个参数，在首次提交前创建装饰对象，断言它收到的第一个 configure 就带 03 §2.1 的尺寸 |
-| U0-19 | 手势搬进 shell（重做 U0-12） | 02 §4.1；05 §1、§3、§4 | U0-12 没做完：`bridge/touch.rs`（1811 行）和 `bridge/gesture.rs` 里还有边缘手势、底边、分隔条、滚动、滑块、标题栏拖动、贴边预览、分屏、前台动画的判定；`touch.rs` 的 `compositor_owns_touch` 在 `Shell::touch_owner` 之后又自己判一次归属。按 U0-12 原来的写法做完：归属只在 `touch_owner` 里判；归合成器的触点发 `OwnedTouch`，指针发 `OwnedPointer`；识别器在 shell 的 `Gestures` 里，每个都有合成触点序列的单元测试。bin 现在调的 `snap_window`、`set_snap_preview`、`split`、`pan_canvas`、`set_visual_follow`、`stage_action` 等从 `Shell` 删掉，白名单同步减 |
-| U0-20 | 系统事件和 `UiAction` 改走 Message（补 U0-11、U0-12） | 02 §4.1、§6；07 §2.9 | 音量、亮度、蓝牙、网络、电源、旋转、通知这些 `set_*`、`toggle_*` 改成 `SystemMsg`；界面块的动作改成发 `UiActionMsg`，由 shell 的 system 处理，删掉 `set_menu`、`set_control_center`、`set_power_menu`、`set_control_page`、`osk_*` 这类方法。`bridge/ui_actions.rs` 只留把 egui 输出换成 `UiActionMsg` 的部分 |
-| U0-21 | 去掉 `relayout()` 和 `dispatch()`（重做 U0-14） | 02 §1、§6；04 §3；06 §5 | 两个方法从 `Shell` 删掉。排版只在 shell 的调度里跑，configure 只从 `UpdateOutput.configures` 发；要当场给答案的只有 02 §6 表里的查询（`touch_owner`、`initial_configure`、`popup_constraint`）。`queue_redraw` 只留客户端提交、光标、VBlank 三种原因。做完以后白名单等于 02 §6 的表 |
+| U0-19 | 手势搬进 shell（重做 U0-12） | 02 §4.1；05 §1、§3、§4 | U0-12 没做完：`bridge/touch.rs`（1811 行）和 `bridge/gesture.rs` 里还有边缘手势、底边、分隔条、滚动、滑块、标题栏拖动、贴边预览、分屏、前台动画的判定；`touch.rs` 的 `compositor_owns_touch` 在 `Shell::touch_owner` 之后又自己判一次归属。按 U0-12 原来的写法做完：归属只在 `touch_owner` 里判；归合成器的触点发 `OwnedTouch`，指针发 `OwnedPointer`；识别器在 shell 的 `Gestures` 里，每个都有合成触点序列的单元测试。bin 现在调的 `snap_window`、`set_snap_preview`、`split`、`pan_canvas`、`set_visual_follow`、`stage_action` 等从 `Shell` 删掉，白名单同步减。做法按 02 R-ECS-7 到 R-ECS-10，见 `.agents/skills/nekoland-bevy-ecs/SKILL.md` §9：识别器是普通 Rust 类型；`PolicySet::Input` 只产出内部的 `StageCmd`；舞台转换放进 `PolicySet::Stage` 的 system（现在这个 set 是空的）；新的 Message 和资源先写进 spec 02 |
+| U0-20 | 系统事件和 `UiAction` 改走 Message（补 U0-11、U0-12） | 02 §4.1、§6；07 §2.9 | 音量、亮度、蓝牙、网络、电源、旋转、通知这些 `set_*`、`toggle_*` 改成 `SystemMsg`；界面块的动作改成发 `UiActionMsg`，由 shell 的 system 处理，删掉 `set_menu`、`set_control_center`、`set_power_menu`、`set_control_page`、`osk_*` 这类方法。`bridge/ui_actions.rs` 只留把 egui 输出换成 `UiActionMsg` 的部分。`SystemMsg` 在 `IngestSet` 里写进资源（值没变不写），`PolicySet::System` 靠 `Changed` 响应；`policy.rs` 里 `handle_messages` 这种读进所有 Message、用大 `match` 分发的 system，按 R-ECS-8 拆开 |
+| U0-21 | 去掉 `relayout()` 和 `dispatch()`（重做 U0-14） | 02 §1、§6；04 §3；06 §5 | 两个方法从 `Shell` 删掉。排版只在 shell 的调度里跑，configure 只从 `UpdateOutput.configures` 发；要当场给答案的只有 02 §6 表里的查询（`touch_owner`、`initial_configure`、`popup_constraint`）。`queue_redraw` 只留客户端提交、光标、VBlank 三种原因。排版、焦点、动画、导出现在是 `fn(&mut World)`（共 23 个），改成参数带类型的 system，由 `Changed` 驱动（R-ECS-7、R-ECS-9）；`BridgeSet` 改名 `ExportSet`，和 02 §1 一致。最后在 `nekoland-shell` 打开 `clippy::too_many_lines`。做完以后白名单等于 02 §6 的表 |
 
 验收：
 
@@ -384,6 +384,12 @@ U0-15 到 U0-21 的验收（2026-12-03 第四次 review 后补。U0-10 到 U0-14
 - `shell_write_api` 的白名单等于 02 §6 的表；`Shell` 上没有 `relayout`、`dispatch`。
 - 一次注入 20 个触摸 move：每轮 `schedule_runs` 为 1，排版最多 1 次。U0-15 时记下的基线必须大于 1，否则说明计数器还是数不到问题。
 - `bridge/touch.rs`、`bridge/gesture.rs` 里没有手势状态，也不调 `Shell` 的写方法；`TouchGestures` 只剩 U0-12 列的三件事。
+- shell 照 02 R-ECS-7 到 R-ECS-10 用 bevy：
+  - `fn …(world: &mut World)` 只剩 02 §1 列出的例外；
+  - 02 §1 表里每个 SystemSet 都有 system；
+  - 没有输入、也没有动画的一轮 `update()`，排版 0 次（有测试）；
+  - `clippy::too_many_lines` 打开后 clippy 通过。
+  只把 bin 的代码原样搬进 shell 的一个大 system，不算完成。
 - `docs/metrics.md` 里每个任务都记了 U0-15 列的四个数，只减不增。
 - 全部测试和唤醒测试通过；平板上部署一次，打开窗口、拖窗口、底边上滑的时候，看标题栏和内容是不是贴在一起。
 

@@ -114,7 +114,29 @@ impl Plugin for ShellPlugin {
             .add_message::<apps::AppListMsg>()
             .add_message::<switcher::SwitcherMsg>()
             .add_message::<policy::SwipeMsg>()
+            .add_message::<policy::ClientMsg>()
+            .add_message::<policy::AnimateForeground>()
+            .add_message::<policy::StageCmd>()
+            .add_message::<policy::SystemCmd>()
+            .add_message::<policy::InputCmd>()
+            .add_message::<policy::LayoutCmd>()
             .configure_sets(bevy_app::PreUpdate, IngestSet::Ingest)
+            .add_systems(
+                bevy_app::PreUpdate,
+                (
+                    policy::ingest_power_messages,
+                    policy::ingest_device_messages,
+                    policy::ingest_status_messages,
+                    policy::ingest_ui_messages,
+                    policy::ingest_osk_messages,
+                    policy::ingest_focus_messages,
+                    policy::ingest_activity,
+                    policy::ingest_app_list,
+                    policy::ingest_switcher,
+                    policy::ingest_client_messages,
+                )
+                    .in_set(IngestSet::Ingest),
+            )
             .configure_sets(
                 bevy_app::Update,
                 (
@@ -134,9 +156,12 @@ impl Plugin for ShellPlugin {
             .add_systems(
                 bevy_app::Update,
                 (
-                    layout::layout_single,
-                    layout::layout_thumbnails,
-                    layout::sync_layout_rects,
+                    policy::apply_layout_commands,
+                    policy::layout_windows.run_if(policy::window_layout_changed),
+                    policy::queue_layout_transactions,
+                    policy::sync_layout_rects,
+                    policy::layout_thumbnails,
+                    policy::derive_window_states,
                 )
                     .chain()
                     .in_set(PolicySet::Layout),
@@ -169,17 +194,48 @@ impl Plugin for ShellPlugin {
             )
             .add_systems(
                 bevy_app::Update,
-                (policy::handle_messages, policy::handle_timers)
+                policy::translate_ui_actions.in_set(PolicySet::Input),
+            )
+            .add_systems(
+                bevy_app::Update,
+                (
+                    policy::record_touch_contacts,
+                    policy::begin_touch_gestures,
+                    policy::update_touch_gestures,
+                    policy::end_touch_gestures,
+                    policy::handle_pointer_gestures,
+                    policy::handle_touchpad_swipes,
+                )
                     .chain()
                     .in_set(PolicySet::Input),
             )
             .add_systems(
                 bevy_app::Update,
-                policy::ingest_input.in_set(PolicySet::Input),
+                policy::apply_stage_commands.in_set(PolicySet::Stage),
             )
             .add_systems(
                 bevy_app::Update,
                 osk::apply_shell_config_system.in_set(PolicySet::System),
+            )
+            .add_systems(
+                bevy_app::Update,
+                (
+                    policy::apply_input_commands,
+                    policy::apply_overlay_commands,
+                    policy::apply_system_status_commands,
+                    policy::apply_osk_commands,
+                    policy::apply_power_commands,
+                    policy::apply_notification_commands,
+                    policy::apply_misc_commands,
+                    policy::timer_power,
+                    policy::timer_ui,
+                    policy::timer_input,
+                )
+                    .in_set(PolicySet::System),
+            )
+            .add_systems(
+                bevy_app::Update,
+                policy::begin_foreground_animations.in_set(PolicySet::Animate),
             );
     }
 }

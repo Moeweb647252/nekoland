@@ -76,11 +76,11 @@ fn twenty_touch_moves_show_repeated_scheduling() {
     max_layout = max_layout.max(stats.layout_updates);
     eprintln!("20 touch moves: max schedule_runs={max_schedule}, max layout_updates={max_layout}");
     assert!(
-        max_schedule > 1,
-        "schedule_runs stayed at {max_schedule}; the counter misses nested schedules"
+        max_schedule == 1,
+        "schedule_runs was {max_schedule}; one main-loop turn must schedule once"
     );
     assert!(
-        max_layout > 1,
-        "layout_updates stayed at {max_layout}; the counter misses extra layouts"
+        max_layout <= 1,
+        "layout_updates was {max_layout}; one input batch must lay out at most once"
     );
 }

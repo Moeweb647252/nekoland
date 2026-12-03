@@ -471,7 +471,6 @@ pub(crate) fn handle_key_binding(
                 opened_by,
                 action: ui::UiAction::CloseControlCenter,
             });
-            state.shell.dispatch();
             state.queue_all_outputs();
             return true;
         }
@@ -516,7 +515,6 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
         state
             .shell
             .send(nekoland_shell::switcher::SwitcherMsg::Cancel);
-        state.shell.dispatch();
         state.queue_redraw(output);
         return true;
     }
@@ -525,7 +523,7 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
         .shell
         .world()
         .get_resource::<nekoland_shell::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0);
+        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0);
     if launchpad {
         state.shell.send(nekoland_shell::policy::UiActionMsg {
             output,
@@ -533,7 +531,6 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
             opened_by,
             action: ui::UiAction::CloseLaunchpad,
         });
-        state.shell.dispatch();
         state.queue_redraw(output);
         return true;
     }
@@ -549,7 +546,6 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
             opened_by,
             action: ui::UiAction::CloseWindowList,
         });
-        state.shell.dispatch();
         state.queue_redraw(output);
         return true;
     }
@@ -791,7 +787,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                 return;
             };
             if state.shell.maximize_window(output, window) {
-                state.shell.relayout();
                 state.queue_redraw(output);
             }
         }
@@ -803,7 +798,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                 return;
             };
             if state.shell.restore_window(output, window) {
-                state.shell.relayout();
                 state.queue_redraw(output);
             }
         }
@@ -814,13 +808,14 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             let Some(window) = focused_window(state, output) else {
                 return;
             };
-            if state
+            state
                 .shell
-                .snap_window(output, window, matches!(action, BindingAction::SnapLeft))
-            {
-                state.shell.relayout();
-                state.queue_redraw(output);
-            }
+                .send(nekoland_shell::policy::SystemMsg::SnapWindow {
+                    output,
+                    window,
+                    left: matches!(action, BindingAction::SnapLeft),
+                });
+            state.queue_redraw(output);
         }
         BindingAction::Center => {
             let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
@@ -830,7 +825,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                 return;
             };
             if state.shell.center_in_viewport(output, window) {
-                state.shell.relayout();
                 state.queue_redraw(output);
             }
         }
@@ -854,7 +848,12 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                 BindingAction::PanDown => (0.0, screen.height),
                 _ => (0.0, 0.0),
             };
-            pan_canvas(state, output, dx, dy);
+            state
+                .shell
+                .send(nekoland_shell::policy::OwnedPointer::Axis {
+                    output,
+                    delta: ShellPoint::new(-dx, -dy),
+                });
         }
     }
 }
@@ -940,11 +939,16 @@ fn inject_pointer_motion(
             .send(nekoland_shell::policy::SystemMsg::BannerHover(
                 banner_hovered,
             ));
-        state.shell.dispatch();
         state.queue_redraw(output);
     }
-    if let Some(drag) = state.pointer_window_drag {
-        apply_window_drag(state, drag, ShellPoint::new(x, y));
+    if pointer_gesture_active(state) || state.pointer_shell_down {
+        send_owned_pointer(
+            state,
+            nekoland_shell::policy::OwnedPointer::Move {
+                output,
+                pos: ShellPoint::new(x, y),
+            },
+        );
         return;
     }
     let target = state
@@ -959,6 +963,18 @@ fn inject_pointer_motion(
             );
             state.queue_redraw(output);
         }
+        return;
+    }
+    if state.shell.touch_owner(output, ShellPoint::new(x, y))
+        == nekoland_shell::TouchOwner::Compositor
+    {
+        send_owned_pointer(
+            state,
+            nekoland_shell::policy::OwnedPointer::Move {
+                output,
+                pos: ShellPoint::new(x, y),
+            },
+        );
         return;
     }
     pointer_moved(state, output, x, y);
@@ -1018,6 +1034,69 @@ fn pointer_top_edge_dwell(state: &mut Nekoland, output: Entity, y: f64) {
     }
 }
 
+fn pointer_gesture_active(state: &Nekoland) -> bool {
+    state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::policy::Gestures>()
+        .is_some_and(|gestures| {
+            gestures
+                .window_drag
+                .is_some_and(|drag| drag.source == nekoland_shell::policy::GestureSource::Pointer)
+                || gestures.divider.is_some_and(|drag| {
+                    drag.source == nekoland_shell::policy::GestureSource::Pointer
+                })
+        })
+}
+
+fn send_owned_pointer(state: &mut Nekoland, pointer: nekoland_shell::policy::OwnedPointer) {
+    state.shell.send(pointer);
+}
+
+fn pointer_button_kind(button: &str) -> Result<ui::PointerButton, String> {
+    match button {
+        "left" => Ok(ui::PointerButton::Primary),
+        "right" => Ok(ui::PointerButton::Secondary),
+        "middle" => Ok(ui::PointerButton::Middle),
+        other => Err(format!("unknown button {other}")),
+    }
+}
+
+fn send_pointer_button_action(
+    state: &mut Nekoland,
+    output: Entity,
+    point: ShellPoint,
+    button: &str,
+    action: nekoland_ipc::ButtonAction,
+) -> Result<(), String> {
+    let button = pointer_button_kind(button)?;
+    let pressed = matches!(
+        action,
+        nekoland_ipc::ButtonAction::Press | nekoland_ipc::ButtonAction::Tap
+    );
+    send_owned_pointer(
+        state,
+        nekoland_shell::policy::OwnedPointer::Button {
+            output,
+            pos: point,
+            button,
+            pressed,
+        },
+    );
+    if matches!(action, nekoland_ipc::ButtonAction::Tap) {
+        send_owned_pointer(
+            state,
+            nekoland_shell::policy::OwnedPointer::Button {
+                output,
+                pos: point,
+                button,
+                pressed: false,
+            },
+        );
+    }
+    Ok(())
+}
+
 fn inject_pointer_button(
     state: &mut Nekoland,
     pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
@@ -1030,53 +1109,9 @@ fn inject_pointer_button(
         action,
         nekoland_ipc::ButtonAction::Press | nekoland_ipc::ButtonAction::Tap
     );
-    if button == "left"
-        && pressed
-        && state.pointer_ui.is_none()
-        && state.pointer_window_drag.is_none()
-    {
-        let ui_entity = state.ui.surface_at(output, point.x, point.y);
-        let ui_kind =
-            ui_entity.and_then(|entity| state.ui.surface(entity).map(|surface| surface.key.kind));
-        if let Some(entity) = ui_entity
-            && let Some(ui::SurfaceKind::TitleBar(window)) = ui_kind
-            && matches!(
-                state.ui.widget_at(entity, point.x, point.y),
-                Some(ui::UiAction::FocusWindow(focused)) if focused == window
-            )
-        {
-            focus_window(state, window);
-            let origin = state
-                .shell
-                .world()
-                .get::<LayoutRect>(window)
-                .map(|rect| rect.0)
-                .unwrap_or_default();
-            state.pointer_window_drag = Some(WindowDrag {
-                slot: TouchSlot(0),
-                window,
-                start: point,
-                origin,
-                kind: WindowDragKind::Move,
-            });
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemMsg::KeyPressed);
-            return Ok(());
-        }
-        let drag_allowed = ui_kind.is_none_or(|kind| matches!(kind, ui::SurfaceKind::TitleBar(_)));
-        if drag_allowed
-            && let Some(drag) = window_drag_candidate(state, output, TouchSlot(0), point)
-        {
-            state.pointer_window_drag = Some(drag);
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemMsg::KeyPressed);
-            return Ok(());
-        }
-    }
-    if !pressed && let Some(drag) = state.pointer_window_drag.take() {
-        gesture::finish_window_drag(state, output, drag, point, state.clock_now());
+    if pointer_gesture_active(state) || state.pointer_shell_down {
+        send_pointer_button_action(state, output, point, button, action)?;
+        state.pointer_shell_down = pressed;
         return Ok(());
     }
     let inside_top_bar = state.ui.contains(output, point.x, point.y);
@@ -1126,6 +1161,25 @@ fn inject_pointer_button(
     if button == "left" && pressed && dismiss_top_bar_menu(state, output) {
         return Ok(());
     }
+    if button == "left"
+        && pressed
+        && let Some(entity) = state.ui.surface_at(output, point.x, point.y)
+        && state
+            .ui
+            .surface(entity)
+            .is_some_and(|surface| matches!(surface.key.kind, ui::SurfaceKind::TitleBar(_)))
+        && !matches!(
+            state.ui.widget_at(entity, point.x, point.y),
+            Some(ui::UiAction::CloseWindow(_) | ui::UiAction::MaximizeWindow(_))
+        )
+    {
+        send_pointer_button_action(state, output, point, button, action)?;
+        state.pointer_shell_down = pressed;
+        state
+            .shell
+            .send(nekoland_shell::policy::SystemMsg::KeyPressed);
+        return Ok(());
+    }
     if let Some(entity) = state
         .pointer_ui
         .or_else(|| state.ui.surface_at(output, point.x, point.y))
@@ -1148,6 +1202,17 @@ fn inject_pointer_button(
             state.queue_redraw(output);
         }
         state.pointer_ui = pressed.then_some(entity);
+        return Ok(());
+    }
+    if button == "left"
+        && pressed
+        && state.shell.touch_owner(output, point) == nekoland_shell::TouchOwner::Compositor
+    {
+        send_pointer_button_action(state, output, point, button, action)?;
+        state.pointer_shell_down = pressed;
+        state
+            .shell
+            .send(nekoland_shell::policy::SystemMsg::KeyPressed);
         return Ok(());
     }
     state.pointer_ui = None;
@@ -1227,7 +1292,13 @@ fn inject_pointer_axis(
     let hit = state.ui.surface_at(output, point.x, point.y);
     let over_window = window_at_point(state, output, point).is_some();
     if hit.is_none() && !over_window {
-        pan_canvas(state, output, -dx, -dy);
+        send_owned_pointer(
+            state,
+            nekoland_shell::policy::OwnedPointer::Axis {
+                output,
+                delta: ShellPoint::new(dx, dy),
+            },
+        );
         return;
     }
     let time = InputTime::from_millis(millis_u32(state.clock_now()));

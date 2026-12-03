@@ -270,7 +270,6 @@ impl Nekoland {
         let area = crate::bridge::work_area_after_resize(self, entity, old_logical, new_logical);
         crate::transaction::finish(self, "superseded by output config");
         self.shell.set_work_area(entity, area);
-        self.shell.relayout();
         crate::transaction::begin(self, entity, "output config", None);
         self.queue_redraw(entity);
     }

@@ -113,8 +113,9 @@ pub fn begin(
         if let Some(transform) = transform {
             apply_output_transform(state, output, transform);
         }
-        state.shell.relayout();
-        state.queue_redraw(output);
+        state
+            .shell
+            .set_pending_transaction(PendingTransaction::default());
         return;
     }
 
@@ -261,7 +262,6 @@ pub fn finish(state: &mut Nekoland, why: &str) {
     if let Some(transform) = active.transform {
         apply_output_transform(state, active.output, transform);
     }
-    state.shell.relayout();
     state.queue_redraw(active.output);
 
     for member in active.members.values() {

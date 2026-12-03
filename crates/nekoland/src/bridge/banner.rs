@@ -98,7 +98,6 @@ pub(super) fn build_banner(
     if let Some(surface) = state.ui.surface_mut(entity) {
         surface.rect = rect;
     }
-    state.shell.dispatch();
     let input = BannerInput {
         view,
         hash,

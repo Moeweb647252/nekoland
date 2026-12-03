@@ -262,13 +262,8 @@ impl Nekoland {
                     .map(|(entity, _)| *entity)
                     .collect::<Vec<_>>()
                 {
-                    self.shell.send(nekoland_shell::policy::UiActionMsg {
-                        output: entity,
-                        surface: None,
-                        opened_by: nekoland_shell::ui::InputKind::Keyboard,
-                        action: nekoland_shell::ui::UiAction::CloseWindowList,
-                    });
-                    self.shell.dispatch();
+                    self.shell
+                        .send(nekoland_shell::policy::StageCmd::ExitOverview { output: entity });
                     self.queue_redraw(entity);
                 }
                 nekoland_ipc::Response::empty(id)
@@ -289,13 +284,8 @@ impl Nekoland {
     fn stage_overview(&mut self) {
         let outputs: Vec<Entity> = self.outputs.iter().map(|(entity, _)| *entity).collect();
         for entity in outputs {
-            self.shell.send(nekoland_shell::policy::UiActionMsg {
-                output: entity,
-                surface: None,
-                opened_by: nekoland_shell::ui::InputKind::Keyboard,
-                action: nekoland_shell::ui::UiAction::Overview,
-            });
-            self.shell.dispatch();
+            self.shell
+                .send(nekoland_shell::policy::StageCmd::ShowOverview { output: entity });
             self.queue_redraw(entity);
         }
     }
@@ -327,7 +317,6 @@ impl Nekoland {
                 opened_by: nekoland_shell::ui::InputKind::Keyboard,
                 action: action.clone(),
             });
-            self.shell.dispatch();
             self.queue_redraw(output);
         }
     }
@@ -340,11 +329,12 @@ impl Nekoland {
             return nekoland_ipc::Response::err(id, "window has no output");
         };
         crate::transaction::finish(self, "superseded by single");
-        self.shell.activate_single(output, entity);
+        self.shell.send(nekoland_shell::policy::StageCmd::Maximize {
+            output,
+            window: entity,
+        });
         crate::bridge::raise_window(self, entity);
         crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(entity));
-        self.shell.relayout();
-        crate::transaction::begin(self, output, "single", None);
         self.queue_redraw(output);
         nekoland_ipc::Response::empty(id)
     }
@@ -371,16 +361,15 @@ impl Nekoland {
             Some(nekoland_ipc::SplitRatio::TwoThirds) => nekoland_shell::stage::Ratio::TWO_THIRDS,
             Some(nekoland_ipc::SplitRatio::Half) | None => nekoland_shell::stage::Ratio::ONE_HALF,
         };
-        if !self.shell.split(output, first, second, ratio) {
-            return nekoland_ipc::Response::err(
-                id,
-                "split would make a window smaller than 320 px",
-            );
-        }
+        self.shell.send(nekoland_shell::policy::StageCmd::Split {
+            output,
+            first,
+            second,
+            ratio,
+            focus: None,
+        });
         crate::bridge::raise_window(self, first);
         crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(first));
-        self.shell.relayout();
-        crate::transaction::begin(self, output, "split", None);
         self.queue_redraw(output);
         nekoland_ipc::Response::empty(id)
     }

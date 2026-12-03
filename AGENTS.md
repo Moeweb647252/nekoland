@@ -55,12 +55,15 @@ cargo test --workspace
   - `shell_write_api` 测试里白名单的长度；
   - bin 里 `relayout()` 和 `dispatch()` 的调用数；
   - bin 里 `queue_redraw` 的调用数；
-  - 一次注入 20 个触摸 move 时，每轮最大的 `schedule_runs`。
+  - 一次注入 20 个触摸 move 时，每轮最大的 `schedule_runs`；
+  - shell 里 `fn …(world: &mut World)` 的个数（spec 02 R-ECS-7）。
 
   ```sh
   grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l
   grep -rn "queue_redraw" crates/nekoland/src | wc -l
+  grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l
   ```
+- 把策略搬进 shell 时，照 `.agents/skills/nekoland-bevy-ecs/SKILL.md` §9 拆成 system，不要整段搬进一个大 system。
 - `Shell` 的写方法以 `shell_write_api` 的白名单为准，只许删不许加；要加先改 spec 02 §6（R-ECS-6）。不要用改名、包一层函数之类的办法让计数下降。
 
 ## 5. 约定

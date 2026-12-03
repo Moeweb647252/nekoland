@@ -73,7 +73,7 @@ pub fn update_focus(world: &mut World) {
         .is_some_and(|panel| panel.open || panel.progress > 0.0);
     let launchpad_open = world
         .get_resource::<crate::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0);
+        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0);
     let power_menu_open = world
         .get_resource::<crate::ui::PowerMenu>()
         .is_some_and(|menu| menu.open);

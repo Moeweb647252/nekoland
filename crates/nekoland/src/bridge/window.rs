@@ -1,8 +1,11 @@
 use super::*;
 
 pub(crate) fn set_keyboard_focus(state: &mut Nekoland, target: FocusTarget) {
-    state.shell.set_keyboard_focus(target);
-    crate::runtime::sync_keyboard_focus(state);
+    if let FocusTarget::Window(entity) = target {
+        state
+            .shell
+            .send(nekoland_shell::policy::ClientMsg::Focus(entity));
+    }
 }
 
 pub(crate) fn close_window(state: &mut Nekoland, entity: Entity) {
@@ -28,42 +31,47 @@ pub(crate) fn update_foreign_toplevel(state: &mut Nekoland, entity: Entity) {
 }
 
 pub(crate) fn set_fullscreen(state: &mut Nekoland, entity: Entity, on: bool) {
-    let Some(output) = state.shell.world().get::<OnOutput>(entity).map(|on| on.0) else {
-        return;
-    };
-    let split = state
-        .shell
-        .world()
-        .get::<OutputStage>(output)
-        .is_some_and(|stage| stage.0.mode.kind() == StageKind::Split);
-    if split {
-        tracing::debug!("ignoring fullscreen request while split");
-        return;
-    }
-    state.shell.set_window_fullscreen(entity, on);
     state
         .shell
-        .send(nekoland_shell::policy::SystemMsg::HideStatusBar);
+        .send(nekoland_shell::policy::ClientMsg::FullscreenRequest(
+            entity, on,
+        ));
+    if let Some(output) = state.shell.world().get::<OnOutput>(entity).map(|on| on.0) {
+        let split = state
+            .shell
+            .world()
+            .get::<OutputStage>(output)
+            .is_some_and(|stage| stage.0.mode.kind() == StageKind::Split);
+        if split {
+            tracing::debug!("ignoring fullscreen request while split");
+            return;
+        }
+        state
+            .shell
+            .send(nekoland_shell::policy::SystemMsg::HideStatusBar);
+    }
     crate::transaction::finish(state, "superseded by fullscreen");
-    state.shell.relayout();
-    crate::transaction::begin(state, output, "fullscreen", None);
     state.arm_clock_timer();
-    state.queue_redraw(output);
 }
 
 pub(crate) fn focus_window(state: &mut Nekoland, entity: Entity) {
     let Some(output) = state.shell.world().get::<OnOutput>(entity).map(|on| on.0) else {
         return;
     };
-    state.shell.activate_floating_window(output, entity);
-    raise_window(state, entity);
-    state.shell.relayout();
+    state
+        .shell
+        .send(nekoland_shell::policy::ClientMsg::Focus(entity));
+    state
+        .shell
+        .send(nekoland_shell::policy::ClientMsg::Raised(entity));
     set_keyboard_focus(state, FocusTarget::Window(entity));
     state.queue_redraw(output);
 }
 
 pub(crate) fn raise_window(state: &mut Nekoland, entity: Entity) {
-    state.shell.raise_window(entity);
+    state
+        .shell
+        .send(nekoland_shell::policy::ClientMsg::Raised(entity));
 }
 
 pub(crate) fn move_window(
@@ -83,8 +91,11 @@ pub(crate) fn move_window(
         return Err("no such window".to_owned());
     }
     let old_output = state.shell.world().get::<OnOutput>(entity).map(|on| on.0);
-    state.shell.reassign_window_output(entity, target);
-    state.shell.relayout();
+    state
+        .shell
+        .send(nekoland_shell::policy::ClientMsg::MoveToOutput(
+            entity, target,
+        ));
     if let Some(old) = old_output {
         state.queue_redraw(old);
     }
@@ -169,7 +180,6 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
         .unwrap_or_default();
     let work_area = work_area_after_resize(state, entity, old_logical, area);
     state.shell.set_work_area(entity, work_area);
-    state.shell.relayout();
     crate::transaction::begin(state, entity, "rotation", Some(transform));
     state.queue_redraw(entity);
 }

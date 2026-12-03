@@ -23,6 +23,10 @@
 
 - **R-ECS-1**：`PolicySet` 里的 system 只读写 shell 定义的组件、资源和 Message，以及 `PendingOps`。
 - **R-ECS-2**：跨 system 传数据用组件、资源或 Message。不要把需要被别的 system 看到的状态藏在 `Local` 里。
+- **R-ECS-7**：策略只在 `update()` 里由调度运行。每条策略写成参数带类型的 system（`Query`、`Res`、`MessageReader` 等），注册进上表对应的 SystemSet。`PolicySet` 和 `ExportSet` 里不用 exclusive system（`fn(&mut World)`），`Shell` 的方法也不直接调用策略函数。确实需要 exclusive system 的，写进本节并注明原因。
+- **R-ECS-8**：按上表一行一行拆 system，相邻两步之间用 Message 或组件传数据：`Input` 只产出 shell 内部的命令 Message（比如 `StageCmd`），`Stage` 只按命令改 `OutputStage`，`Layout` 只根据舞台和工作区写 `TargetRect`、`TargetStates`。不要写一个 system 读进所有 Message、用一个大 `match` 一路改到布局。内部 Message 也写进 §4。
+- **R-ECS-9**：下游由变化驱动。`Layout` 和 `ExportSet` 的 system 只在输入变了时干活（用 `run_if` 或 `Changed` 过滤）；写组件和资源用 `set_if_neq`，值没变就不标记变化。这样，没有变化的一轮不排版；一轮里不管来了多少触摸移动，最多排版一次。
+- **R-ECS-10**：有内部状态的策略（手势识别器、电源状态机、屏幕键盘、事务）写成不依赖 World 的普通 Rust 类型，放在资源或组件里。system 只负责把 Message 喂给它，再把它的输出写成 Message 或组件。单元测试直接测这个类型，不用建 `App`。
 - 所有 system 和 SystemSet 都由 shell 注册，bin 不往 `App` 里加 system（R-CRATE-2）。`ExportSet` 的结果放进 `UpdateOutput`，`update()` 返回后由 bin 调 smithay（§6）。
 - `Startup` 调度在第一次 `update()` 时运行，负责插入默认资源、生成内置界面的根节点。
 
@@ -129,6 +133,8 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 | `Osd` | shell | 当前提示的类型和数值 | 各 system |
 | `PendingOps` | shell | 出站操作队列（见 §5） | 策略 system |
 | `PendingTransaction` | shell | 本轮布局变化要不要合成一个事务；原因；旋转时附带的新输出变换（06 §5） | 布局 system |
+| `GestureRecognizers` | shell | `WindowDragRecognizer`、`DividerRecognizer`、`CanvasPanRecognizer`、`TouchpadRecognizer`、`EdgeGestureRecognizer` 各一份；system 只喂 `OwnedTouch` / `OwnedPointer`，识别器本身不碰 World（R-ECS-10） | `PolicySet::Input` |
+| `StageCommands` / `SystemCommands` | shell | 内部命令 Message：`StageCmd`、`SystemCmd`；新加命令先在本节和 §4 登记 | `PolicySet::Input` 写，`PolicySet::Stage` / `PolicySet::System` 读 |
 
 - “主要写入方”写着 bridge 或 loader 的，都由 bridge 发 Message，再由 shell 的 `IngestSet` 写进资源，bin 不直接写。
 - loader 找到的字体数据（07 §2.6）只给 egui 用，由 bin 持有，不进 World。
@@ -160,6 +166,22 @@ pub struct OwnedTouch {           // 只有归合成器的触点才会写这条
 pub struct OwnedPointer { /* 指针在内置界面上的移动、点击、滚轮 */ }
 pub struct KeyAction(pub Action); // 命中了一条快捷键绑定
 pub struct UiActionMsg(pub Entity, pub UiAction); // 界面块实体和它触发的动作（07 §2.9）
+
+pub enum StageCmd {
+    // PolicySet::Input 产出的内部命令；PolicySet::Stage 只按命令改 OutputStage。
+    Open(Entity), Close(Entity), Focus(Entity),
+    Maximize(Entity), Restore(Entity), Snap { window: Entity, side: Side },
+    Split { output: Entity, first: Entity, second: Entity, ratio: Ratio },
+    SetSplitRatio { output: Entity, ratio: Ratio }, LeaveSplit { output: Entity, keep: Entity },
+    Overview { output: Entity }, ExitOverview { output: Entity },
+    PreviousApp { output: Entity }, PanCanvas { output: Entity, delta: Point },
+}
+
+pub enum SystemCmd {
+    // PolicySet::Input 把 UiActionMsg / 手势识别结果翻译成系统层命令，
+    // PolicySet::System 再写资源并产出 PendingOps。
+    Power(PowerAction), Lock, Unlock, ReloadConfig,
+}
 
 pub enum SystemMsg {
     PowerButton { pressed: bool },

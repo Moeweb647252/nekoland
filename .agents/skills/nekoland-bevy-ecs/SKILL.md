@@ -100,8 +100,23 @@ description: 在 nekoland 里写或改 bevy_ecs / bevy_app 相关代码时使用
 - 手势识别器、舞台转换、电源状态机、屏幕键盘、事务都要有单元测试，覆盖阈值附近的边界（R-TEST-1）。识别器写成纯状态机，喂 `OwnedTouch` 之类的 Message，不碰 World 之外的东西。
 - 每个 bug 修复附一个能复现它的测试（R-TEST-2）。
 - 提交前：`cargo test -p nekoland-shell`、`cargo clippy --workspace --all-targets -- -D warnings`。
-- 每个任务结束时数一遍过渡接口的调用，记进 `docs/metrics.md`，只许减少（plan U0-10）：
+- 每个任务结束时把 `AGENTS.md` §4 列的几个数记进 `docs/metrics.md`，只许减少（plan U0-15）。
 
-  ```sh
-  grep -rn "world_mut()\|app_mut()" crates/nekoland/src | wc -l
-  ```
+## 9. 把策略落成 system（spec 02 R-ECS-7 到 R-ECS-10）
+
+把策略从 bin 搬进 shell，要按数据流拆开，不要整段搬进一个 system，也不要挂成 `Shell` 的方法。以“拖标题栏到左边缘，松手分屏”为例：
+
+1. **bin**：按下时用 `Shell::touch_owner` 判归属；归合成器的触点 `send(OwnedTouch)`。bin 到此为止。
+2. **`PolicySet::Input`**：用 `MessageReader<OwnedTouch>` 把触点喂给 `Gestures` 资源里的识别器。识别器是普通 Rust 类型（R-ECS-10），输出写成内部 Message，比如 `StageCmd::Snap { window, side }`；预览框写进 `SnapPreview` 组件。
+3. **`PolicySet::Stage`**：用 `MessageReader<StageCmd>` 改 `OutputStage`。合法性检查放在这一步，比如分屏的最小宽度。
+4. **`PolicySet::Layout`**：舞台、工作区、`SizeHints` 变了才重算（`Changed<…>` 或 `run_if`），用 `set_if_neq` 写 `TargetRect` 和 `TargetStates`。
+5. **`ExportSet::Configure`**：把 `Changed<TargetRect>` 的窗口整理进 `UpdateOutput.configures`。`PolicySet::Animate` 写的 `Visual`，由 `ExportSet::Damage` 换算成重画。
+
+- 系统事件也一样：`SystemMsg` 在 `IngestSet` 里写进资源，值没变就不写；`PolicySet::System` 里的 system 靠 `Changed` 或 `is_changed()` 响应。
+- 内置界面：`UiActionMsg` 在 `PolicySet::Input` 里换成 `StageCmd`、`SystemCmd` 之类的内部命令，不在一个 system 里直接改到底。
+- 新加的内部 Message、资源、组件，先写进 spec 02 的表（§2 到 §4），写清谁写谁读，再写代码，放在同一个提交里。
+- 自查：
+  - `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src` 只剩 spec 02 §1 列出的例外；
+  - 上表每个 SystemSet 里至少有一个 system；
+  - 没有输入、也没有动画的一轮 `update()`，排版 0 次；
+  - shell 里没有超过 100 行的 system 函数。

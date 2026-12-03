@@ -81,208 +81,14 @@ fn quit_app(state: &mut Nekoland, output: Entity) {
 }
 
 pub(super) fn perform_ui_action(state: &mut Nekoland, output: Entity, action: ui::UiAction) {
-    if state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::osk::Osk>()
-        .is_some_and(|osk| osk.form_picker_open)
-        && !matches!(
-            action,
-            ui::UiAction::OskForm(_) | ui::UiAction::OskFormMenu | ui::UiAction::Consume
-        )
-    {
-        state.shell.close_osk_form_picker();
-        state.queue_redraw(output);
-    }
     let opened_by = state.ui.last_input(output);
-    if let ui::UiAction::OpenWindow(window) = action {
-        handle_window_list_open(state, output, window);
-        return;
-    }
     state.shell.send(nekoland_shell::policy::UiActionMsg {
         output,
         surface: None,
         opened_by,
-        action: action.clone(),
+        action,
     });
-    if shell_handles_action(&action) {
-        state.queue_redraw(output);
-        return;
-    }
-    let outcome = state.shell.apply_ui_action(&action, opened_by);
-    match outcome {
-        ui::UiActionOutcome::Unhandled => {}
-        ui::UiActionOutcome::StateOnly => {
-            state.queue_redraw(output);
-            return;
-        }
-        ui::UiActionOutcome::WifiScan => {
-            crate::dbus::send(
-                state,
-                crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::ScanWifi),
-            );
-            state.queue_redraw(output);
-            return;
-        }
-        ui::UiActionOutcome::HideNotification => {
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemMsg::HideNotification);
-            state.queue_redraw(output);
-            return;
-        }
-        ui::UiActionOutcome::RotationChanged => {
-            crate::bridge::sync_accelerometer(state);
-            let locked = state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::Rotation>()
-                .is_some_and(|rotation| rotation.locked);
-            show_osd(
-                state,
-                if locked {
-                    "旋转已锁定"
-                } else {
-                    "自动旋转已开启"
-                },
-                None,
-                ui::OsdKind::Info,
-            );
-            state.queue_redraw(output);
-            return;
-        }
-        ui::UiActionOutcome::OskModeChanged => {
-            crate::bridge::sync_fcitx_osk_mode(state);
-            refresh_osk_work_area(state, output);
-            let text = state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::osk::Osk>()
-                .map(|osk| match osk.mode {
-                    nekoland_shell::config::OskMode::Auto => "屏幕键盘：自动",
-                    nekoland_shell::config::OskMode::Always => "屏幕键盘：总是",
-                    nekoland_shell::config::OskMode::Never => "屏幕键盘：关闭",
-                })
-                .unwrap_or("屏幕键盘不可用");
-            show_osd(state, text, None, ui::OsdKind::Info);
-            state.queue_redraw(output);
-            return;
-        }
-    }
-    if perform_osk_action(state, output, &action) {
-        return;
-    }
-    if perform_notification_action(state, &action) {
-        return;
-    }
-    if perform_network_action(state, &action) {
-        return;
-    }
-    if perform_control_center_action(state, output, &action) {
-        return;
-    }
-    if perform_toggle_action(state, &action) {
-        return;
-    }
-    if perform_audio_action(state, output, &action) {
-        return;
-    }
-    if perform_window_action(state, output, &action) {
-        return;
-    }
-    if perform_menu_action(state, output, &action) {
-        return;
-    }
-    if perform_power_action(state, output, &action) {
-        return;
-    }
-    match action {
-        ui::UiAction::OpenWindow(_)
-        | ui::UiAction::RestoreSplit { .. }
-        | ui::UiAction::Overview
-        | ui::UiAction::CloseWindowList => {}
-        ui::UiAction::CloseControlCenter
-        | ui::UiAction::ToggleControlCenter
-        | ui::UiAction::ToggleRotationLock
-        | ui::UiAction::CycleOsk
-        | ui::UiAction::ToggleWifi
-        | ui::UiAction::ToggleBluetooth
-        | ui::UiAction::ToggleMute
-        | ui::UiAction::ToggleDoNotDisturb => {}
-        ui::UiAction::NetworkPage
-        | ui::UiAction::BluetoothPage
-        | ui::UiAction::NetworkBack
-        | ui::UiAction::NetworkScan
-        | ui::UiAction::ConnectNetwork(_)
-        | ui::UiAction::FocusPassword
-        | ui::UiAction::SubmitNetworkPassword => {}
-        ui::UiAction::SliderBrightness
-        | ui::UiAction::SliderVolume
-        | ui::UiAction::SetBrightness(_)
-        | ui::UiAction::SetVolume(_)
-        | ui::UiAction::SetNetworkPassword(_) => {}
-        ui::UiAction::ClearNotification(_)
-        | ui::UiAction::ClearNotifications
-        | ui::UiAction::NotificationDefault(_)
-        | ui::UiAction::NotificationAction(_)
-        | ui::UiAction::DismissNotification => {}
-        ui::UiAction::CalendarPrevious | ui::UiAction::CalendarNext => {}
-        ui::UiAction::ToggleNotificationGroup(_) => {}
-        ui::UiAction::Lock
-        | ui::UiAction::Suspend
-        | ui::UiAction::Logout
-        | ui::UiAction::PowerOff
-        | ui::UiAction::Reboot
-        | ui::UiAction::ActivatePower(_)
-        | ui::UiAction::ConfirmPower(_)
-        | ui::UiAction::CancelPower => {}
-        ui::UiAction::OskKey(_)
-        | ui::UiAction::OskAlternate(_)
-        | ui::UiAction::OskCandidate(_)
-        | ui::UiAction::OskPagePrevious
-        | ui::UiAction::OskPageNext
-        | ui::UiAction::OskDrag
-        | ui::UiAction::OskForm(_)
-        | ui::UiAction::OskFormMenu => {}
-        ui::UiAction::FocusWindow(_)
-        | ui::UiAction::MaximizeWindow(_)
-        | ui::UiAction::SnapWindow(_, _)
-        | ui::UiAction::CenterWindow(_)
-        | ui::UiAction::CloseWindow(_) => {}
-        ui::UiAction::Consume => {}
-        ui::UiAction::CloseOsd
-        | ui::UiAction::ClosePowerMenu
-        | ui::UiAction::OpenSystemMenu
-        | ui::UiAction::OpenAppMenu
-        | ui::UiAction::OpenWindowMenu
-        | ui::UiAction::OpenImeMenu
-        | ui::UiAction::OpenBatteryMenu
-        | ui::UiAction::OpenWifiMenu
-        | ui::UiAction::OpenNotificationCenter
-        | ui::UiAction::CloseNotificationCenter
-        | ui::UiAction::OpenLaunchpad
-        | ui::UiAction::CloseLaunchpad
-        | ui::UiAction::SetLaunchpadQuery(_)
-        | ui::UiAction::SetLaunchpadPage(_)
-        | ui::UiAction::NextLaunchpadPage
-        | ui::UiAction::PreviousLaunchpadPage
-        | ui::UiAction::OpenLaunchpadContext(_)
-        | ui::UiAction::CloseLaunchpadContext
-        | ui::UiAction::ReorderLaunchpadApp { .. }
-        | ui::UiAction::HideLaunchpadApp(_)
-        | ui::UiAction::OpenDesktopFile(_)
-        | ui::UiAction::LaunchApp(_)
-        | ui::UiAction::SwitcherSelect(_)
-        | ui::UiAction::CloseSwitcher
-        | ui::UiAction::SetInputMethod(_)
-        | ui::UiAction::CloseTopBarMenu
-        | ui::UiAction::AboutSystem
-        | ui::UiAction::AboutApp
-        | ui::UiAction::QuitApp
-        | ui::UiAction::RevealStatusBar
-        | ui::UiAction::HideStatusBar
-        | ui::UiAction::DismissBanner => {}
-    }
+    state.queue_redraw(output);
 }
 
 fn shell_handles_action(action: &ui::UiAction) -> bool {
@@ -321,24 +127,7 @@ fn shell_handles_action(action: &ui::UiAction) -> bool {
 }
 
 pub(super) fn handle_window_list_open(state: &mut Nekoland, output: Entity, window: Entity) {
-    let Some(window_output) = state.shell.world().get::<OnOutput>(window).map(|on| on.0) else {
-        return;
-    };
-    crate::transaction::finish(state, "superseded by window list");
-    state.shell.send(nekoland_shell::policy::UiActionMsg {
-        output,
-        surface: None,
-        opened_by: ui::InputKind::Touch,
-        action: ui::UiAction::CloseWindowList,
-    });
-    state.shell.dispatch();
-    state.shell.focus_floating(window_output, window);
-    crate::bridge::raise_window(state, window);
-    set_keyboard_focus(state, FocusTarget::Window(window));
-    state.shell.center_in_viewport(window_output, window);
-    state.shell.relayout();
-    crate::transaction::begin(state, window_output, "window list", None);
-    state.queue_redraw(window_output);
+    perform_ui_action(state, output, ui::UiAction::OpenWindow(window));
 }
 
 fn perform_osk_action(state: &mut Nekoland, output: Entity, action: &ui::UiAction) -> bool {
@@ -746,11 +535,13 @@ fn perform_window_action(state: &mut Nekoland, _output: Entity, action: &ui::UiA
                 return true;
             };
             crate::transaction::finish(state, "superseded by overview split");
-            if !state.shell.split(window_output, *first, *second, *ratio) {
-                return true;
-            }
-            state.shell.focus_side(window_output, *focused);
-            state.shell.relayout();
+            state.shell.send(nekoland_shell::policy::SystemMsg::Split {
+                output: window_output,
+                first: *first,
+                second: *second,
+                ratio: *ratio,
+                focus: Some(*focused),
+            });
             crate::transaction::begin(state, window_output, "overview split", None);
             state.queue_redraw(window_output);
         }
@@ -775,7 +566,6 @@ fn perform_window_action(state: &mut Nekoland, _output: Entity, action: &ui::UiA
                 state.shell.maximize_window(window_output, *window)
             };
             if changed {
-                state.shell.relayout();
                 state.queue_redraw(window_output);
             }
         }
@@ -784,10 +574,14 @@ fn perform_window_action(state: &mut Nekoland, _output: Entity, action: &ui::UiA
             else {
                 return true;
             };
-            if state.shell.snap_window(window_output, *window, *left) {
-                state.shell.relayout();
-                state.queue_redraw(window_output);
-            }
+            state
+                .shell
+                .send(nekoland_shell::policy::SystemMsg::SnapWindow {
+                    output: window_output,
+                    window: *window,
+                    left: *left,
+                });
+            state.queue_redraw(window_output);
         }
         ui::UiAction::CenterWindow(window) => {
             let Some(window_output) = state.shell.world().get::<OnOutput>(*window).map(|on| on.0)
@@ -795,7 +589,6 @@ fn perform_window_action(state: &mut Nekoland, _output: Entity, action: &ui::UiA
                 return true;
             };
             if state.shell.center_in_viewport(window_output, *window) {
-                state.shell.relayout();
                 state.queue_redraw(window_output);
             }
         }

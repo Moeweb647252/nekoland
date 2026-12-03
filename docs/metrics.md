@@ -348,3 +348,22 @@ accept/read/flush 轮次不算空闲唤醒。
   第一个 configure 是 `461x248`，等于窗口外框减去 32 px 标题栏。
 - 顺带修复指针按在标题栏上时不更新 MRU 的问题：现在先 `focus_window` 再开始拖动，
   否则改用 MRU 配对后，拖动非 MRU 首位的窗口不会出现贴边预览。
+
+## U0-19 手势搬进 shell — 2026-12-03
+
+- `shell_write_api` 白名单长度：`130`（删除 `pan_canvas`、`set_visual_follow`、
+  `stage_action`、`stage_previous_app`、`snap_window`、`set_snap_preview`、
+  `clear_snap_previews`、`split`、`set_split_ratio`、`leave_split`）。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`45`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`129`。
+- 一次触摸 Down 后注入 20 个 Motion：`schedule_runs` 每轮最大 `2`，排版每轮最多 `2` 次。
+- 手势状态 `window_drag`、`divider`、`last_title_click` 已搬到 shell 的 `Gestures`；
+  `bridge/touch.rs` 只保留触点归属后的转发、egui 事件转换，以及 OSK 拖动等界面输入。
+  window drag、分隔条、贴边预览和触控板点击由 shell 处理。
+- 新增 shell 单元测试：
+  - `gesture_tests::title_drag_moves_the_window_and_shows_a_snap_preview`
+  - `gesture_tests::divider_drag_snaps_the_split_ratio`
+  - `gesture_tests::three_finger_pan_uses_centroid_delta`
+  - `gesture_tests::background_tap_emits_pointer_click`
+- 测试：`m2` 17/17、`m3` 13/14（仅基线已有的 overview golden 失败）、
+  `m4` 8/8、`m5` 24/24、`m6` 10/10；`nekoland-shell` 91/91。

@@ -79,6 +79,44 @@ pub enum SpawnRequest {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FcitxOp {
+    SelectCandidate(i32),
+    PreviousPage,
+    NextPage,
+    Toggle,
+    SetVirtualKeyboardVisible(bool),
+    RefreshInputMethods,
+    SetInputMethod(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DbusRequest {
+    Fcitx(FcitxOp),
+    SetWifi(bool),
+    SetBluetooth(bool),
+    ToggleMute,
+    ScanWifi,
+    ConnectWifi {
+        ssid: String,
+        password: Option<String>,
+    },
+    SetBrightness(f32),
+    SetVolume(f32),
+    Suspend,
+    Logout,
+    PowerOff,
+    Reboot,
+    NotificationClose {
+        id: u32,
+        reason: u32,
+    },
+    NotificationAction {
+        id: u32,
+        action: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     FocusKeyboard(FocusTarget),
@@ -94,6 +132,10 @@ pub enum Op {
     VolumeRepeat,
     SetOutputPower(Entity, bool),
     SetBacklight(f32),
+    SetVolume(f64),
+    Dbus(DbusRequest),
+    Osk(crate::osk::OskOutcome),
+    SaveOskState,
     SetPower(PowerState),
     PowerTap,
     StartLocker,
@@ -109,11 +151,6 @@ pub enum Op {
     SaveLaunchpadState {
         order: Vec<String>,
         hidden: Vec<String>,
-    },
-    PanCanvas {
-        output: Entity,
-        dx: f64,
-        dy: f64,
     },
     GestureFinished(crate::gesture::GestureKind),
     GestureProgress(crate::gesture::GestureProgress),

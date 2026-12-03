@@ -300,14 +300,12 @@ impl XdgShellHandler for Nekoland {
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
         if let Some(entity) = runtime::entity_for_toplevel(self, &surface) {
-            self.shell.sync_fullscreen_request(entity, true);
             crate::bridge::set_fullscreen(self, entity, true);
         }
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         if let Some(entity) = runtime::entity_for_toplevel(self, &surface) {
-            self.shell.sync_fullscreen_request(entity, false);
             crate::bridge::set_fullscreen(self, entity, false);
         }
     }

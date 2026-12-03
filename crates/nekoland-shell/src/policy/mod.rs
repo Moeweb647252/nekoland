@@ -1,5 +1,21 @@
 //! Input-driven shell policy that does not depend on smithay (R-CRATE-1).
 
+mod ingest;
+mod input;
+mod layout;
+mod recognizer;
+mod stage;
+mod system;
+mod ui_input;
+
+pub use ingest::*;
+pub use input::*;
+pub use layout::*;
+pub use recognizer::*;
+pub use stage::*;
+pub use system::*;
+pub use ui_input::*;
+
 use std::time::Duration;
 
 use bevy_ecs::prelude::*;
@@ -7,16 +23,257 @@ use bevy_ecs::system::SystemParam;
 
 use crate::{
     ShellConfig,
-    components::{InputDevices, OutputStage},
+    animation::{SpringConfig, VisualAnimation, VisualSpring},
+    components::{
+        CanvasRect, CanvasViewport, InputDevices, LayoutRect, OnOutput, OutputStage, SizeHints,
+        SnapPreview, Stacking, TargetRect, TargetStates, Visual, WorkArea,
+    },
     geometry::Point as ShellPoint,
     gesture::{TouchPhase, TouchSlot},
     ops::{Op, PendingOps, TimerKey},
     shell::TouchOwner,
+    stage::{Side, StageMode, divider_hit, leaves_split, nearest_ratio},
     switcher::{Switcher, SwitcherModifier, SwitcherMsg},
     system::{Power, PowerState},
     time::{FrameClock, TimerFired},
-    ui::{InputKind, PowerMenu, UiAction},
+    ui::{Density, InputKind, PowerMenu, UiAction, UiMetrics},
 };
+
+#[derive(Message, Debug, Clone, PartialEq)]
+pub enum StageCmd {
+    FocusFloating {
+        output: Entity,
+        window: Entity,
+    },
+    FocusSide {
+        output: Entity,
+        side: Side,
+    },
+    Snap {
+        output: Entity,
+        window: Entity,
+        left: bool,
+    },
+    Split {
+        output: Entity,
+        first: Entity,
+        second: Entity,
+        ratio: crate::stage::Ratio,
+        focus: Option<Side>,
+    },
+    SetSplitRatio {
+        output: Entity,
+        ratio: crate::stage::Ratio,
+    },
+    LeaveSplit {
+        output: Entity,
+        keep: Entity,
+    },
+    ShowOverview {
+        output: Entity,
+    },
+    ExitOverview {
+        output: Entity,
+    },
+    Maximize {
+        output: Entity,
+        window: Entity,
+    },
+    Restore {
+        output: Entity,
+        window: Entity,
+    },
+    ToggleMaximize {
+        output: Entity,
+        window: Entity,
+    },
+    OpenFromOverview {
+        output: Entity,
+        window: Entity,
+    },
+    RestoreSplitFromOverview {
+        output: Entity,
+        first: Entity,
+        second: Entity,
+        ratio: crate::stage::Ratio,
+        focused: Side,
+    },
+    SwitcherSelect {
+        output: Entity,
+        window: Entity,
+    },
+    SwitchRelative {
+        output: Entity,
+        next: bool,
+    },
+    SelectRecent {
+        output: Entity,
+        index: usize,
+    },
+    PanCanvas {
+        output: Entity,
+        delta: ShellPoint,
+    },
+    CenterWindow {
+        output: Entity,
+        window: Entity,
+    },
+    Raise {
+        output: Entity,
+        window: Entity,
+    },
+    Preview {
+        output: Entity,
+        window: Entity,
+        preview: Option<SnapPreview>,
+    },
+}
+
+#[derive(Message, Debug, Clone, PartialEq)]
+pub enum SystemCmd {
+    ClosePopups,
+    CloseControlCenter,
+    ToggleControlCenter {
+        opened_by: InputKind,
+    },
+    SetControlCenter {
+        open: bool,
+        progress: f64,
+        opened_by: InputKind,
+    },
+    SetNotificationCenter {
+        open: bool,
+        progress: f64,
+        opened_by: InputKind,
+    },
+    SetLaunchpadProgress(f64),
+    SetWindowListProgress(f64),
+    ToggleNotificationGroup(String),
+    CalendarDelta(i32),
+    CloseNotificationCenter,
+    NotificationDefault(u32),
+    NotificationAction(usize),
+    ConnectNetwork(String),
+    SubmitNetworkPassword,
+    FocusPassword,
+    SetNetworkPassword(String),
+    LaunchApp(String),
+    OpenDesktopFile(String),
+    QuitApp,
+    AboutSystem,
+    AboutApp,
+    SetInputMethod(String),
+    PowerActivate(crate::ui::PowerAction),
+    PowerConfirm(crate::ui::PowerAction),
+    ClearText,
+    SetOskTextInputPresence(bool),
+    OskKey(crate::osk::OskKeyId),
+    OskAlternate(usize),
+    OskHighlightAlternate(usize),
+    OskCandidate(usize),
+    OskPagePrevious,
+    OskPageNext,
+    DismissBanner,
+    OpenControlCenter {
+        page: crate::system::QuickPage,
+        opened_by: InputKind,
+    },
+    ToggleMenu {
+        kind: crate::ui::TopBarMenuKind,
+        opened_by: InputKind,
+    },
+    CloseMenu,
+    ClosePowerMenu,
+    ConfirmPower(crate::ui::PowerAction),
+    CancelPower,
+    MoveOsk {
+        position: ShellPoint,
+    },
+    SetOskForm(crate::osk::OskForm),
+    ToggleOskFormPicker,
+    CloseOskFormPicker,
+    OskHide,
+    OskManualShow,
+    OskManualHide,
+    OskManualToggle,
+    OskPress {
+        key: crate::osk::OskKeyId,
+        screen: crate::geometry::Rect,
+    },
+    OskRelease {
+        key: crate::osk::OskKeyId,
+        time: Duration,
+    },
+    OskClearPressed,
+    OskScrollCandidates {
+        delta: isize,
+        window: usize,
+    },
+    ToggleRotationLock,
+    CycleOsk,
+    ToggleDoNotDisturb,
+    ClearNotifications,
+    ClearNotification(u32),
+    ClearTextField {
+        entity: Entity,
+    },
+    SetTextField {
+        entity: Entity,
+        value: String,
+    },
+    EditTextField {
+        entity: Entity,
+        edit: crate::ui::TextFieldEdit,
+    },
+    SpawnTextField {
+        field: crate::ui::UiTextField,
+    },
+    SetPasswordDraft {
+        key: String,
+        value: String,
+    },
+    CloseOsd,
+    RevealStatusBar,
+    HideStatusBar,
+    Launchpad(crate::apps::LaunchpadCmd),
+    NetworkPage,
+    BluetoothPage,
+    NetworkBack,
+    NetworkScan {
+        scanning: bool,
+    },
+    SetNetworkPasswordSsid(Option<String>),
+    SetNetworkError(Option<String>),
+    SetVolumePercent(f64),
+    ToggleVolumeMuted,
+    SetVolumeMuted(bool),
+    ToggleWifi,
+    ToggleBluetooth,
+    SetBacklightPercent(f64),
+    CloseWindowList,
+    SwitcherSelect(Entity),
+    CloseSwitcher,
+    NotificationClosed(u32),
+    ArmTimer(TimerKey, Duration),
+    DisarmTimer(TimerKey),
+    SaveOskState,
+}
+
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub enum ClientMsg {
+    Mapped(Entity),
+    Unmapped(Entity),
+    Destroyed(Entity),
+    FullscreenRequest(Entity, bool),
+    MinimizeRequest(Entity),
+    MoveToOutput(Entity, Entity),
+    InteractedWith(Entity),
+    Focus(Entity),
+    Raised(Entity),
+}
+
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimateForeground(pub Entity);
 
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OwnedTouch {
@@ -65,6 +322,46 @@ pub struct Gestures {
     pub swipe_from_touch: bool,
     pub touchpad_fingers: u32,
     pub swipe_pos: ShellPoint,
+    pub window_drag: Option<WindowDrag>,
+    pub divider: Option<DividerDrag>,
+    pub last_title_click: Option<(Entity, ShellPoint, Duration)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GestureSource {
+    Touch(TouchSlot),
+    Pointer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowDragKind {
+    Move,
+    ResizeLeft,
+    ResizeRight,
+    ResizeTop,
+    ResizeBottom,
+    ResizeTopLeft,
+    ResizeTopRight,
+    ResizeBottomLeft,
+    ResizeBottomRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowDrag {
+    pub source: GestureSource,
+    pub output: Entity,
+    pub window: Entity,
+    pub start: ShellPoint,
+    pub origin: crate::geometry::Rect,
+    pub kind: WindowDragKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DividerDrag {
+    pub source: GestureSource,
+    pub output: Entity,
+    pub vertical: bool,
+    pub position: ShellPoint,
 }
 
 #[derive(Message, Debug, Clone, PartialEq)]
@@ -133,6 +430,18 @@ pub enum SystemMsg {
     Osk(OskMsg),
     InternalFocus(Option<Entity>),
     NotificationClosed(u32),
+    Split {
+        output: Entity,
+        first: Entity,
+        second: Entity,
+        ratio: crate::stage::Ratio,
+        focus: Option<Side>,
+    },
+    SnapWindow {
+        output: Entity,
+        window: Entity,
+        left: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,6 +536,11 @@ pub struct MessageParams<'w, 's> {
     internal_focus: ResMut<'w, crate::system::InternalFocus>,
     ops: ResMut<'w, PendingOps>,
     outputs: Query<'w, 's, &'static mut crate::components::OutputStage>,
+    areas: Query<'w, 's, &'static WorkArea>,
+    hints: Query<'w, 's, (Entity, &'static SizeHints)>,
+    states: Query<'w, 's, &'static mut TargetStates>,
+    viewports: Query<'w, 's, &'static mut CanvasViewport>,
+    canvas: Query<'w, 's, &'static CanvasRect>,
     switcher_msgs: MessageReader<'w, 's, SwitcherMsg>,
 }
 
@@ -259,6 +573,11 @@ pub fn handle_messages(params: MessageParams) {
         mut internal_focus,
         mut ops,
         mut outputs,
+        areas,
+        hints,
+        mut states,
+        mut viewports,
+        canvas,
         mut switcher_msgs,
     } = params;
     for event in messages.read() {
@@ -532,6 +851,90 @@ pub fn handle_messages(params: MessageParams) {
                     .items
                     .retain(|notification| notification.id != id);
             }
+            SystemMsg::Split {
+                output,
+                first,
+                second,
+                ratio,
+                focus,
+            } => {
+                eprintln!(
+                    "shell split msg output={output:?} first={first:?} second={second:?} ratio={ratio:?} focus={focus:?}"
+                );
+                let area = areas.get(output).map(|area| area.0).unwrap_or_default();
+                let minima: Vec<(Entity, f64)> = hints
+                    .iter()
+                    .map(|(entity, hints)| {
+                        (
+                            entity,
+                            if area.height > area.width {
+                                hints.min.height
+                            } else {
+                                hints.min.width
+                            },
+                        )
+                    })
+                    .collect();
+                let minimum = |entity| {
+                    minima
+                        .iter()
+                        .find(|(candidate, _)| *candidate == entity)
+                        .map_or(0.0, |(_, minimum)| *minimum)
+                };
+                if let Ok(mut stage) = outputs.get_mut(output)
+                    && stage
+                        .0
+                        .enter_split(first, second, ratio, true, area, minimum)
+                        .is_ok()
+                {
+                    eprintln!("shell split entered");
+                    if let Some(focus) = focus {
+                        stage.0.focus_side(focus);
+                    }
+                    for window in [first, second] {
+                        if let Ok(mut states) = states.get_mut(window) {
+                            states.tiled = true;
+                            states.maximized = false;
+                            states.activated = window == first;
+                        }
+                    }
+                    ops.push(Op::FocusWindow(first));
+                }
+            }
+            SystemMsg::SnapWindow {
+                output,
+                window,
+                left,
+            } => {
+                let area = areas.get(output).map(|area| area.0).unwrap_or_default();
+                let minima: Vec<(Entity, f64)> = hints
+                    .iter()
+                    .map(|(entity, hints)| {
+                        (
+                            entity,
+                            if area.height > area.width {
+                                hints.min.height
+                            } else {
+                                hints.min.width
+                            },
+                        )
+                    })
+                    .collect();
+                let minimum = |entity| {
+                    minima
+                        .iter()
+                        .find(|(candidate, _)| *candidate == entity)
+                        .map_or(0.0, |(_, minimum)| *minimum)
+                };
+                if let Ok(mut stage) = outputs.get_mut(output)
+                    && stage.0.snap(window, left, area, minimum).is_some()
+                    && let Ok(mut states) = states.get_mut(window)
+                {
+                    states.activated = true;
+                    states.tiled = true;
+                    states.maximized = false;
+                }
+            }
         }
     }
     for UserActivity(at) in activity.read() {
@@ -727,6 +1130,108 @@ pub fn handle_messages(params: MessageParams) {
                 }
                 window_list.progress = 0.0;
             }
+            UiAction::FocusWindow(window) | UiAction::OpenWindow(window) => {
+                if let Ok(mut stage) = outputs.get_mut(msg.output) {
+                    stage.0.focus_floating(window);
+                }
+                if let Ok(mut states) = states.get_mut(window) {
+                    states.activated = true;
+                }
+                ops.push(Op::FocusWindow(window));
+            }
+            UiAction::MaximizeWindow(window) => {
+                let changed = outputs
+                    .get_mut(msg.output)
+                    .is_ok_and(|mut stage| stage.0.maximize(window));
+                if changed && let Ok(mut states) = states.get_mut(window) {
+                    states.activated = true;
+                    states.maximized = true;
+                    states.tiled = false;
+                }
+            }
+            UiAction::SnapWindow(window, left) => {
+                let area = areas.get(msg.output).map(|area| area.0).unwrap_or_default();
+                let minima: Vec<(Entity, f64)> = hints
+                    .iter()
+                    .map(|(entity, hints)| {
+                        (
+                            entity,
+                            if area.height > area.width {
+                                hints.min.height
+                            } else {
+                                hints.min.width
+                            },
+                        )
+                    })
+                    .collect();
+                let minimum = |entity| {
+                    minima
+                        .iter()
+                        .find(|(candidate, _)| *candidate == entity)
+                        .map_or(0.0, |(_, minimum)| *minimum)
+                };
+                if let Ok(mut stage) = outputs.get_mut(msg.output)
+                    && stage.0.snap(window, left, area, minimum).is_some()
+                    && let Ok(mut states) = states.get_mut(window)
+                {
+                    states.activated = true;
+                    states.tiled = true;
+                    states.maximized = false;
+                }
+            }
+            UiAction::RestoreSplit {
+                first,
+                second,
+                ratio,
+                focused,
+            } => {
+                let area = areas.get(msg.output).map(|area| area.0).unwrap_or_default();
+                let minima: Vec<(Entity, f64)> = hints
+                    .iter()
+                    .map(|(entity, hints)| {
+                        (
+                            entity,
+                            if area.height > area.width {
+                                hints.min.height
+                            } else {
+                                hints.min.width
+                            },
+                        )
+                    })
+                    .collect();
+                let minimum = |entity| {
+                    minima
+                        .iter()
+                        .find(|(candidate, _)| *candidate == entity)
+                        .map_or(0.0, |(_, minimum)| *minimum)
+                };
+                if let Ok(mut stage) = outputs.get_mut(msg.output)
+                    && stage
+                        .0
+                        .enter_split(first, second, ratio, true, area, minimum)
+                        .is_ok()
+                {
+                    stage.0.focus_side(focused);
+                    for window in [first, second] {
+                        if let Ok(mut states) = states.get_mut(window) {
+                            states.tiled = true;
+                            states.maximized = false;
+                            states.activated = window == first;
+                        }
+                    }
+                }
+            }
+            UiAction::CenterWindow(window) => {
+                let area = areas.get(msg.output).map(|area| area.0).unwrap_or_default();
+                let canvas = canvas.get(window).map(|canvas| canvas.0).ok();
+                if let Ok(mut viewport) = viewports.get_mut(msg.output)
+                    && let Some(canvas) = canvas
+                {
+                    viewport.x = canvas.x + canvas.width * 0.5 - area.width * 0.5;
+                    viewport.y = canvas.y + canvas.height * 0.5 - area.height * 0.5;
+                }
+            }
+            UiAction::CloseWindow(window) => ops.push(Op::CloseWindow(window)),
             UiAction::SwitcherSelect(window) => {
                 if let Some(mut stage) = outputs.iter_mut().next() {
                     stage.0.focus_floating(window);
@@ -787,18 +1292,36 @@ pub fn handle_messages(params: MessageParams) {
 #[derive(SystemParam)]
 pub struct GestureParams<'w, 's> {
     touches: MessageReader<'w, 's, OwnedTouch>,
+    pointers: MessageReader<'w, 's, OwnedPointer>,
     gestures: ResMut<'w, Gestures>,
     config: Res<'w, ShellConfig>,
+    devices: Res<'w, InputDevices>,
     clock: Res<'w, FrameClock>,
     ops: ResMut<'w, PendingOps>,
     outputs: Query<'w, 's, Entity, With<OutputStage>>,
     sizes: Query<'w, 's, &'static crate::components::OutputMode>,
     stages: Query<'w, 's, &'static mut crate::components::OutputStage>,
+    windows: Query<'w, 's, (Entity, &'static LayoutRect, Option<&'static OnOutput>)>,
+    geometry: Query<
+        'w,
+        's,
+        (
+            &'static mut CanvasRect,
+            &'static mut TargetRect,
+            Option<&'static mut TargetStates>,
+        ),
+    >,
+    viewports: Query<'w, 's, &'static mut CanvasViewport>,
+    hints: Query<'w, 's, &'static SizeHints>,
+    areas: Query<'w, 's, &'static WorkArea>,
+    stacking: Query<'w, 's, (Entity, &'static mut Stacking)>,
+    commands: Commands<'w, 's>,
     panel: ResMut<'w, crate::ControlCenter>,
     notification_panel: ResMut<'w, crate::system::NotificationPanel>,
     launchpad: ResMut<'w, crate::apps::Launchpad>,
     window_list: ResMut<'w, crate::components::WindowListState>,
-    edge: Res<'w, EdgeGestureStart>,
+    edge: ResMut<'w, EdgeGestureStart>,
+    system: MessageWriter<'w, SystemMsg>,
     redraw: ResMut<'w, crate::ops::RedrawRequest>,
     swipes: MessageReader<'w, 's, SwipeMsg>,
 }
@@ -806,18 +1329,28 @@ pub struct GestureParams<'w, 's> {
 pub fn ingest_input(params: GestureParams) {
     let GestureParams {
         mut touches,
+        mut pointers,
         mut gestures,
         config,
+        devices,
         clock,
         mut ops,
         outputs,
         sizes,
         mut stages,
+        windows,
+        mut geometry,
+        mut viewports,
+        hints,
+        areas,
+        mut stacking,
+        mut commands,
         mut panel,
         mut notification_panel,
         mut launchpad,
         mut window_list,
-        edge,
+        mut edge,
+        mut system,
         mut redraw,
         mut swipes,
     } = params;
@@ -836,6 +1369,16 @@ pub fn ingest_input(params: GestureParams) {
             crate::gesture::TouchPhase::Down => {
                 gestures.active.retain(|entry| entry.slot != touch.slot);
                 gestures.active.push(touch.clone());
+                if gestures.window_drag.is_some()
+                    || gestures.divider.is_some()
+                    || gestures.bottom.is_some()
+                    || gestures.top.is_some()
+                    || gestures.right.is_some()
+                    || gestures.swipe.is_some()
+                    || gestures.canvas.is_some()
+                {
+                    continue;
+                }
                 let input = crate::gesture::TouchSample {
                     slot: touch.slot,
                     phase: touch.phase,
@@ -865,11 +1408,71 @@ pub fn ingest_input(params: GestureParams) {
                     } else {
                         (panel.open, panel.progress)
                     };
+                    if !start.0 {
+                        let fullscreen = windows.iter().any(|(window, _, on)| {
+                            on.is_some_and(|on| on.0 == touch.output)
+                                && geometry.get(window).is_ok_and(|(_, _, states)| {
+                                    states.is_some_and(|states| states.fullscreen)
+                                })
+                        });
+                        if fullscreen {
+                            system.write(SystemMsg::RevealStatusBar);
+                        }
+                    }
+                    *edge = EdgeGestureStart {
+                        output: Some(touch.output),
+                        open: start.0,
+                        progress: start.1,
+                    };
                     gesture.begin_at(input, start.0, start.1);
                     gestures.top = Some((touch.slot, gesture));
                     gestures.touchpad = None;
                     if !start.0 {
                         panel.progress = 0.0;
+                    }
+                } else if only_pointer && gestures.window_drag.is_none() {
+                    let metrics = UiMetrics::of(Density::resolve(
+                        &config.0,
+                        devices
+                            .touchscreens
+                            .values()
+                            .any(|mapped| *mapped == touch.output),
+                        false,
+                    ));
+                    let area = areas.get(touch.output).map(|area| area.0);
+                    if let Some(drag) = begin_divider_drag(
+                        &gestures,
+                        &stages,
+                        &areas,
+                        touch.output,
+                        GestureSource::Touch(touch.slot),
+                        touch.pos,
+                    ) {
+                        gestures.divider = Some(drag);
+                        gestures.touchpad = None;
+                        redraw.queue(touch.output);
+                    } else if let Some(drag) = window_drag_at(
+                        &windows,
+                        &mut stages,
+                        &mut geometry,
+                        &mut stacking,
+                        metrics,
+                        touch.output,
+                        GestureSource::Touch(touch.slot),
+                        touch.pos,
+                    ) {
+                        let _ = area;
+                        gestures.window_drag = Some(drag);
+                        gestures.touchpad = None;
+                        redraw.queue(touch.output);
+                    } else if gestures.canvas.is_none() {
+                        gestures.touchpad = Some(TouchpadState {
+                            slot: touch.slot,
+                            start: touch.pos,
+                            last: touch.pos,
+                            started: touch.time,
+                            moved: false,
+                        });
                     }
                 } else if gestures.active.len() >= 4 && gestures.swipe.is_none() {
                     let centroid_now = centroid(&gestures.active).unwrap_or(touch.pos);
@@ -919,6 +1522,31 @@ pub fn ingest_input(params: GestureParams) {
                 {
                     entry.pos = touch.pos;
                     entry.time = touch.time;
+                }
+                if let Some(drag) = gestures
+                    .window_drag
+                    .filter(|drag| drag.source == GestureSource::Touch(touch.slot))
+                {
+                    update_window_drag(
+                        drag,
+                        touch.pos,
+                        &mut geometry,
+                        &viewports,
+                        &stages,
+                        &areas,
+                        &hints,
+                        &mut commands,
+                        &mut redraw,
+                    );
+                    continue;
+                }
+                if let Some(mut drag) = gestures
+                    .divider
+                    .filter(|drag| drag.source == GestureSource::Touch(touch.slot))
+                {
+                    drag.position = touch.pos;
+                    gestures.divider = Some(drag);
+                    continue;
                 }
                 if gestures.swipe_from_touch
                     && gestures.swipe.is_some()
@@ -1018,11 +1646,11 @@ pub fn ingest_input(params: GestureParams) {
                     let delta = centroid_now - canvas.last;
                     canvas.last = centroid_now;
                     if delta.x.abs() > 0.01 || delta.y.abs() > 0.01 {
-                        ops.push(Op::PanCanvas {
-                            output: touch.output,
-                            dx: -delta.x,
-                            dy: -delta.y,
-                        });
+                        if let Ok(mut viewport) = viewports.get_mut(touch.output) {
+                            viewport.x -= delta.x;
+                            viewport.y -= delta.y;
+                        }
+                        redraw.queue(touch.output);
                     }
                 } else if let Some(pad) = gestures.touchpad.as_mut()
                     && pad.slot == touch.slot
@@ -1044,6 +1672,37 @@ pub fn ingest_input(params: GestureParams) {
                 }
             }
             crate::gesture::TouchPhase::Up => {
+                if let Some(drag) = gestures
+                    .window_drag
+                    .filter(|drag| drag.source == GestureSource::Touch(touch.slot))
+                {
+                    gestures.window_drag = None;
+                    gestures.last_title_click = finish_window_drag(
+                        drag,
+                        touch.pos,
+                        touch.time,
+                        gestures.last_title_click,
+                        &mut stages,
+                        &mut geometry,
+                        &viewports,
+                        &areas,
+                        &hints,
+                        &mut stacking,
+                        &mut commands,
+                        &mut redraw,
+                    );
+                    gestures.active.retain(|entry| entry.slot != touch.slot);
+                    continue;
+                }
+                if let Some(drag) = gestures
+                    .divider
+                    .filter(|drag| drag.source == GestureSource::Touch(touch.slot))
+                {
+                    gestures.divider = None;
+                    finish_divider_drag(drag, &mut stages, &areas, &mut redraw);
+                    gestures.active.retain(|entry| entry.slot != touch.slot);
+                    continue;
+                }
                 gestures.active.retain(|entry| entry.slot != touch.slot);
                 if gestures.swipe_from_touch {
                     if let Some(gesture) = gestures.swipe.take() {
@@ -1062,7 +1721,19 @@ pub fn ingest_input(params: GestureParams) {
                             &mut launchpad,
                             &mut window_list,
                         );
-                        ops.push(Op::GestureFinished(kind));
+                        if matches!(
+                            kind,
+                            crate::gesture::GestureKind::NextApp
+                                | crate::gesture::GestureKind::PreviousApp
+                        ) {
+                            animate_foreground(
+                                &mut commands,
+                                &stages,
+                                &config,
+                                &clock,
+                                touch.output,
+                            );
+                        }
                     }
                     gestures.swipe_from_touch = false;
                     gestures.canvas = None;
@@ -1081,7 +1752,19 @@ pub fn ingest_input(params: GestureParams) {
                             &mut launchpad,
                             &mut window_list,
                         );
-                        ops.push(Op::GestureFinished(kind));
+                        if matches!(
+                            kind,
+                            crate::gesture::GestureKind::NextApp
+                                | crate::gesture::GestureKind::PreviousApp
+                        ) {
+                            animate_foreground(
+                                &mut commands,
+                                &stages,
+                                &config,
+                                &clock,
+                                touch.output,
+                            );
+                        }
                     } else {
                         gestures.bottom = Some((slot, gesture));
                     }
@@ -1133,6 +1816,19 @@ pub fn ingest_input(params: GestureParams) {
                 redraw.queue(touch.output);
             }
             crate::gesture::TouchPhase::Cancel => {
+                if let Some(drag) = gestures
+                    .window_drag
+                    .filter(|drag| drag.source == GestureSource::Touch(touch.slot))
+                {
+                    gestures.window_drag = None;
+                    commands.entity(drag.window).remove::<SnapPreview>();
+                }
+                if gestures
+                    .divider
+                    .is_some_and(|drag| drag.source == GestureSource::Touch(touch.slot))
+                {
+                    gestures.divider = None;
+                }
                 gestures.active.retain(|entry| entry.slot != touch.slot);
                 if let Some(canvas) = gestures.canvas.as_mut() {
                     canvas.slots.retain(|slot| *slot != touch.slot);
@@ -1171,6 +1867,113 @@ pub fn ingest_input(params: GestureParams) {
             }
         }
     }
+    for pointer in pointers.read() {
+        match *pointer {
+            OwnedPointer::Move { output, pos } => {
+                if let Some(drag) = gestures
+                    .window_drag
+                    .filter(|drag| drag.source == GestureSource::Pointer)
+                {
+                    update_window_drag(
+                        drag,
+                        pos,
+                        &mut geometry,
+                        &viewports,
+                        &stages,
+                        &areas,
+                        &hints,
+                        &mut commands,
+                        &mut redraw,
+                    );
+                } else if let Some(mut drag) = gestures
+                    .divider
+                    .filter(|drag| drag.source == GestureSource::Pointer)
+                {
+                    drag.position = pos;
+                    gestures.divider = Some(drag);
+                }
+                let _ = output;
+            }
+            OwnedPointer::Button {
+                output,
+                pos,
+                button,
+                pressed,
+            } => {
+                if pressed {
+                    if gestures.window_drag.is_none() && gestures.divider.is_none() {
+                        let metrics = UiMetrics::of(Density::resolve(
+                            &config.0,
+                            devices
+                                .touchscreens
+                                .values()
+                                .any(|mapped| *mapped == output),
+                            false,
+                        ));
+                        if let Some(drag) = begin_divider_drag(
+                            &gestures,
+                            &stages,
+                            &areas,
+                            output,
+                            GestureSource::Pointer,
+                            pos,
+                        ) {
+                            gestures.divider = Some(drag);
+                            redraw.queue(output);
+                        } else if let Some(drag) = window_drag_at(
+                            &windows,
+                            &mut stages,
+                            &mut geometry,
+                            &mut stacking,
+                            metrics,
+                            output,
+                            GestureSource::Pointer,
+                            pos,
+                        ) {
+                            gestures.window_drag = Some(drag);
+                            redraw.queue(output);
+                        }
+                    }
+                } else {
+                    if let Some(drag) = gestures
+                        .window_drag
+                        .filter(|drag| drag.source == GestureSource::Pointer)
+                    {
+                        gestures.window_drag = None;
+                        gestures.last_title_click = finish_window_drag(
+                            drag,
+                            pos,
+                            clock.now,
+                            gestures.last_title_click,
+                            &mut stages,
+                            &mut geometry,
+                            &viewports,
+                            &areas,
+                            &hints,
+                            &mut stacking,
+                            &mut commands,
+                            &mut redraw,
+                        );
+                    }
+                    if let Some(drag) = gestures
+                        .divider
+                        .filter(|drag| drag.source == GestureSource::Pointer)
+                    {
+                        gestures.divider = None;
+                        finish_divider_drag(drag, &mut stages, &areas, &mut redraw);
+                    }
+                }
+                let _ = button;
+            }
+            OwnedPointer::Axis { output, delta } => {
+                if let Ok(mut viewport) = viewports.get_mut(output) {
+                    viewport.x -= delta.x;
+                    viewport.y -= delta.y;
+                }
+                redraw.queue(output);
+            }
+        }
+    }
     for message in swipes.read() {
         match *message {
             SwipeMsg::Begin { output, fingers } => {
@@ -1201,11 +2004,12 @@ pub fn ingest_input(params: GestureParams) {
                 gestures.swipe_pos.x += dx;
                 gestures.swipe_pos.y += dy;
                 if gestures.touchpad_fingers == 3 {
-                    ops.push(Op::PanCanvas {
-                        output: outputs.iter().next().unwrap_or(Entity::PLACEHOLDER),
-                        dx: -dx,
-                        dy: -dy,
-                    });
+                    let output = outputs.iter().next().unwrap_or(Entity::PLACEHOLDER);
+                    if let Ok(mut viewport) = viewports.get_mut(output) {
+                        viewport.x -= dx;
+                        viewport.y -= dy;
+                    }
+                    redraw.queue(output);
                 } else if gestures.touchpad_fingers >= 4 {
                     let swipe_pos = gestures.swipe_pos;
                     if let Some(gesture) = gestures.swipe.as_mut() {
@@ -1246,7 +2050,13 @@ pub fn ingest_input(params: GestureParams) {
                             &mut launchpad,
                             &mut window_list,
                         );
-                        ops.push(Op::GestureFinished(kind));
+                        if matches!(
+                            kind,
+                            crate::gesture::GestureKind::NextApp
+                                | crate::gesture::GestureKind::PreviousApp
+                        ) {
+                            animate_foreground(&mut commands, &stages, &config, &clock, output);
+                        }
                     }
                 } else if cancelled {
                     gestures.swipe = None;
@@ -1276,6 +2086,7 @@ mod gesture_tests {
         gesture::{TouchPhase, TouchSlot},
         shell::TouchOwner,
     };
+    use bevy_app::App;
     use std::time::Duration;
 
     fn touch(slot: u32, phase: TouchPhase, x: f64, y: f64, ms: u64) -> OwnedTouch {
@@ -1289,33 +2100,150 @@ mod gesture_tests {
         }
     }
 
-    #[test]
-    fn three_finger_pan_uses_centroid_delta() {
+    fn gesture_app() -> (App, Entity) {
         let mut app = crate::shell_app();
         app.finish();
         app.cleanup();
+        let output = app
+            .world_mut()
+            .spawn((
+                crate::components::OutputStage(crate::stage::Stage::new()),
+                CanvasViewport::default(),
+                WorkArea(crate::geometry::Rect::new(0.0, 0.0, 800.0, 600.0)),
+            ))
+            .id();
+        (app, output)
+    }
+
+    fn spawn_window(app: &mut App, output: Entity, rect: crate::geometry::Rect) -> Entity {
+        app.world_mut()
+            .spawn((
+                crate::components::Window,
+                OnOutput(output),
+                LayoutRect(rect),
+                CanvasRect(rect),
+                TargetRect(rect),
+                TargetStates::default(),
+                Stacking(1),
+            ))
+            .id()
+    }
+
+    #[test]
+    fn three_finger_pan_uses_centroid_delta() {
+        let (mut app, output) = gesture_app();
         for slot in 0..3 {
-            app.world_mut().write_message(touch(
-                slot,
-                TouchPhase::Down,
-                100.0 + slot as f64 * 40.0,
-                400.0,
-                0,
-            ));
+            let mut down = touch(slot, TouchPhase::Down, 100.0 + slot as f64 * 40.0, 400.0, 0);
+            down.output = output;
+            app.world_mut().write_message(down);
         }
         app.update();
-        app.world_mut()
-            .write_message(touch(0, TouchPhase::Motion, 110.0, 410.0, 16));
+        let mut motion = touch(0, TouchPhase::Motion, 110.0, 410.0, 16);
+        motion.output = output;
+        app.world_mut().write_message(motion);
         app.update();
-        let ops = app.world().resource::<PendingOps>();
-        assert!(ops.0.iter().any(|op| matches!(op, Op::PanCanvas { .. })));
+        let viewport = app.world().get::<CanvasViewport>(output).unwrap();
+        assert!(viewport.x != 0.0 || viewport.y != 0.0);
+    }
+
+    #[test]
+    fn title_drag_moves_the_window_and_shows_a_snap_preview() {
+        let (mut app, output) = gesture_app();
+        let rect = crate::geometry::Rect::new(100.0, 100.0, 400.0, 300.0);
+        let window = spawn_window(&mut app, output, rect);
+        let other = spawn_window(
+            &mut app,
+            output,
+            crate::geometry::Rect::new(540.0, 100.0, 240.0, 300.0),
+        );
+        let stage = &mut app
+            .world_mut()
+            .get_mut::<crate::components::OutputStage>(output)
+            .unwrap()
+            .0;
+        stage.recents = vec![
+            crate::stage::RecentItem::Single(window),
+            crate::stage::RecentItem::Single(other),
+        ];
+
+        let mut down = touch(0, TouchPhase::Down, 120.0, 110.0, 0);
+        down.output = output;
+        app.world_mut().write_message(down);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Gestures>()
+                .window_drag
+                .is_some_and(|drag| drag.window == window)
+        );
+
+        let mut motion = touch(0, TouchPhase::Motion, 6.0, 110.0, 16);
+        motion.output = output;
+        app.world_mut().write_message(motion);
+        app.update();
+        assert!(app.world().get::<SnapPreview>(window).is_some());
+
+        let mut up = touch(0, TouchPhase::Up, 6.0, 110.0, 32);
+        up.output = output;
+        app.world_mut().write_message(up);
+        app.update();
+        assert!(app.world().get::<SnapPreview>(window).is_none());
+    }
+
+    #[test]
+    fn divider_drag_snaps_the_split_ratio() {
+        let (mut app, output) = gesture_app();
+        let first = spawn_window(
+            &mut app,
+            output,
+            crate::geometry::Rect::new(0.0, 0.0, 400.0, 600.0),
+        );
+        let second = spawn_window(
+            &mut app,
+            output,
+            crate::geometry::Rect::new(400.0, 0.0, 400.0, 600.0),
+        );
+        app.world_mut()
+            .get_mut::<crate::components::OutputStage>(output)
+            .unwrap()
+            .0
+            .mode = StageMode::Split {
+            first,
+            second,
+            ratio: crate::stage::Ratio::ONE_HALF,
+            focused: Side::First,
+        };
+
+        let mut down = touch(0, TouchPhase::Down, 400.0, 300.0, 0);
+        down.output = output;
+        app.world_mut().write_message(down);
+        app.update();
+        assert!(app.world().resource::<Gestures>().divider.is_some());
+
+        let mut motion = touch(0, TouchPhase::Motion, 520.0, 300.0, 16);
+        motion.output = output;
+        app.world_mut().write_message(motion);
+        app.update();
+        let mut up = touch(0, TouchPhase::Up, 520.0, 300.0, 32);
+        up.output = output;
+        app.world_mut().write_message(up);
+        app.update();
+        let stage = app
+            .world()
+            .get::<crate::components::OutputStage>(output)
+            .unwrap();
+        assert!(matches!(
+            stage.0.mode,
+            StageMode::Split {
+                ratio: crate::stage::Ratio::TWO_THIRDS,
+                ..
+            }
+        ));
     }
 
     #[test]
     fn background_tap_emits_pointer_click() {
-        let mut app = crate::shell_app();
-        app.finish();
-        app.cleanup();
+        let (mut app, _) = gesture_app();
         app.world_mut()
             .write_message(touch(0, TouchPhase::Down, 320.0, 240.0, 0));
         app.update();
@@ -1340,6 +2268,523 @@ fn centroid(touches: &[OwnedTouch]) -> Option<ShellPoint> {
         sum.x / touches.len() as f64,
         sum.y / touches.len() as f64,
     ))
+}
+
+fn begin_divider_drag(
+    _gestures: &Gestures,
+    stages: &Query<&mut OutputStage>,
+    areas: &Query<&WorkArea>,
+    output: Entity,
+    source: GestureSource,
+    point: ShellPoint,
+) -> Option<DividerDrag> {
+    let area = areas.get(output).ok()?.0;
+    let mode = stages.get(output).ok()?.0.mode.clone();
+    let StageMode::Split { ratio, .. } = mode else {
+        return None;
+    };
+    let vertical = area.height > area.width;
+    divider_hit(area, ratio, vertical, point).then_some(DividerDrag {
+        source,
+        output,
+        vertical,
+        position: point,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn window_drag_at(
+    windows: &Query<(Entity, &LayoutRect, Option<&OnOutput>)>,
+    stages: &mut Query<&mut OutputStage>,
+    geometry: &mut Query<(&mut CanvasRect, &mut TargetRect, Option<&mut TargetStates>)>,
+    stacking: &mut Query<(Entity, &mut Stacking)>,
+    metrics: UiMetrics,
+    output: Entity,
+    source: GestureSource,
+    point: ShellPoint,
+) -> Option<WindowDrag> {
+    let stacks: Vec<(Entity, u32)> = stacking
+        .iter()
+        .map(|(entity, stack)| (entity, stack.0))
+        .collect();
+    let mut candidates: Vec<(Entity, crate::geometry::Rect, u32, bool)> = windows
+        .iter()
+        .filter_map(|(entity, rect, on)| {
+            if on.is_none_or(|on| on.0 != output) {
+                return None;
+            }
+            let stack = stacks
+                .iter()
+                .find(|(candidate, _)| *candidate == entity)
+                .map_or(0, |(_, stack)| *stack);
+            let fullscreen = geometry
+                .get(entity)
+                .ok()
+                .and_then(|(_, _, states)| states.map(|states| states.fullscreen))
+                .unwrap_or(false);
+            Some((entity, rect.0, stack, fullscreen))
+        })
+        .collect();
+    candidates.sort_by_key(|(entity, _, stack, _)| (*stack, *entity));
+    for (window, rect, _, fullscreen) in candidates.into_iter().rev() {
+        let local = ShellPoint::new(point.x - rect.x, point.y - rect.y);
+        let title_height = metrics.title_bar_height as f64;
+        let resize_edge = metrics.resize_edge as f64;
+        let in_title = local.x >= 0.0
+            && local.x < rect.width - 48.0
+            && local.y >= -title_height
+            && local.y <= title_height;
+        let in_resize_band = local.x >= -resize_edge
+            && local.x <= rect.width + resize_edge
+            && local.y >= -resize_edge
+            && local.y <= rect.height + resize_edge;
+        let kind = if !fullscreen && in_title {
+            WindowDragKind::Move
+        } else if !fullscreen && in_resize_band {
+            let left = local.x <= resize_edge;
+            let right = local.x >= rect.width - resize_edge;
+            let top = local.y <= resize_edge;
+            let bottom = local.y >= rect.height - resize_edge;
+            if top && left {
+                WindowDragKind::ResizeTopLeft
+            } else if top && right {
+                WindowDragKind::ResizeTopRight
+            } else if bottom && left {
+                WindowDragKind::ResizeBottomLeft
+            } else if bottom && right {
+                WindowDragKind::ResizeBottomRight
+            } else if left {
+                WindowDragKind::ResizeLeft
+            } else if right {
+                WindowDragKind::ResizeRight
+            } else if top {
+                WindowDragKind::ResizeTop
+            } else if bottom {
+                WindowDragKind::ResizeBottom
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        if kind == WindowDragKind::Move
+            && let Ok(mut stage) = stages.get_mut(output)
+        {
+            stage.0.focus_floating(window);
+        }
+        if let Ok((_, _, states)) = geometry.get_mut(window)
+            && let Some(mut states) = states
+        {
+            states.activated = true;
+        }
+        let max = stacking.iter().map(|(_, stack)| stack.0).max().unwrap_or(0);
+        if let Ok((_, mut stack)) = stacking.get_mut(window) {
+            stack.0 = max.saturating_add(1);
+        }
+        return Some(WindowDrag {
+            source,
+            output,
+            window,
+            start: point,
+            origin: rect,
+            kind,
+        });
+    }
+    None
+}
+
+fn snap_preview_for(
+    stages: &Query<&mut OutputStage>,
+    hints: &Query<&SizeHints>,
+    output: Entity,
+    window: Entity,
+    point: ShellPoint,
+    area: crate::geometry::Rect,
+) -> Option<SnapPreview> {
+    let stage = stages.get(output).ok()?;
+    let minimum = |candidate| {
+        hints
+            .get(candidate)
+            .map(|hints| {
+                if area.height > area.width {
+                    hints.min.height
+                } else {
+                    hints.min.width
+                }
+            })
+            .unwrap_or(0.0)
+    };
+    const EDGE: f64 = 24.0;
+    if point.x <= area.x + EDGE && stage.0.snap_fits(window, true, area, minimum) {
+        Some(SnapPreview {
+            window,
+            left: true,
+            maximized: false,
+        })
+    } else if point.x >= area.x + area.width - EDGE
+        && stage.0.snap_fits(window, false, area, minimum)
+    {
+        Some(SnapPreview {
+            window,
+            left: false,
+            maximized: false,
+        })
+    } else if point.y <= area.y + EDGE {
+        Some(SnapPreview {
+            window,
+            left: false,
+            maximized: true,
+        })
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_window_drag(
+    drag: WindowDrag,
+    point: ShellPoint,
+    geometry: &mut Query<(&mut CanvasRect, &mut TargetRect, Option<&mut TargetStates>)>,
+    viewports: &Query<&mut CanvasViewport>,
+    stages: &Query<&mut OutputStage>,
+    areas: &Query<&WorkArea>,
+    hints: &Query<&SizeHints>,
+    commands: &mut Commands,
+    redraw: &mut crate::ops::RedrawRequest,
+) {
+    if drag.kind == WindowDragKind::Move
+        && stages.get(drag.output).is_ok_and(|stage| {
+            matches!(
+                stage.0.mode,
+                StageMode::Single(window) if window == drag.window
+            )
+        })
+    {
+        return;
+    }
+    let viewport = viewports.get(drag.output).copied().unwrap_or_default();
+    let delta = ShellPoint::new(point.x - drag.start.x, point.y - drag.start.y);
+    if drag.kind == WindowDragKind::Move
+        && let Ok(area) = areas.get(drag.output).map(|area| area.0)
+    {
+        match snap_preview_for(stages, hints, drag.output, drag.window, point, area) {
+            Some(preview) => {
+                commands.entity(drag.window).insert(preview);
+            }
+            None => {
+                commands.entity(drag.window).remove::<SnapPreview>();
+            }
+        }
+    }
+    let (mut x, mut y, mut width, mut height) = (
+        drag.origin.x,
+        drag.origin.y,
+        drag.origin.width,
+        drag.origin.height,
+    );
+    use WindowDragKind::*;
+    if matches!(
+        drag.kind,
+        Move | ResizeLeft | ResizeTopLeft | ResizeBottomLeft
+    ) {
+        x += delta.x;
+    }
+    if matches!(drag.kind, Move | ResizeTop | ResizeTopLeft | ResizeTopRight) {
+        y += delta.y;
+    }
+    if matches!(drag.kind, ResizeLeft | ResizeTopLeft | ResizeBottomLeft) {
+        width -= delta.x;
+    }
+    if matches!(drag.kind, ResizeRight | ResizeTopRight | ResizeBottomRight) {
+        width += delta.x;
+    }
+    if matches!(drag.kind, ResizeTop | ResizeTopLeft | ResizeTopRight) {
+        height -= delta.y;
+    }
+    if matches!(
+        drag.kind,
+        ResizeBottom | ResizeBottomLeft | ResizeBottomRight
+    ) {
+        height += delta.y;
+    }
+    const MIN_WIDTH: f64 = 240.0;
+    const MIN_HEIGHT: f64 = 160.0;
+    if width < MIN_WIDTH {
+        if matches!(drag.kind, ResizeLeft | ResizeTopLeft | ResizeBottomLeft) {
+            x -= MIN_WIDTH - width;
+        }
+        width = MIN_WIDTH;
+    }
+    if height < MIN_HEIGHT {
+        if matches!(drag.kind, ResizeTop | ResizeTopLeft | ResizeTopRight) {
+            y -= MIN_HEIGHT - height;
+        }
+        height = MIN_HEIGHT;
+    }
+    if let Ok((mut canvas, mut target, _)) = geometry.get_mut(drag.window) {
+        canvas.0 = crate::geometry::Rect::new(viewport.x + x, viewport.y + y, width, height);
+        target.0 = crate::geometry::Rect::new(x, y, width, height);
+    }
+    redraw.queue(drag.output);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_window_drag(
+    drag: WindowDrag,
+    end: ShellPoint,
+    now: Duration,
+    last_title_click: Option<(Entity, ShellPoint, Duration)>,
+    stages: &mut Query<&mut OutputStage>,
+    geometry: &mut Query<(&mut CanvasRect, &mut TargetRect, Option<&mut TargetStates>)>,
+    viewports: &Query<&mut CanvasViewport>,
+    areas: &Query<&WorkArea>,
+    hints: &Query<&SizeHints>,
+    stacking: &mut Query<(Entity, &mut Stacking)>,
+    commands: &mut Commands,
+    redraw: &mut crate::ops::RedrawRequest,
+) -> Option<(Entity, ShellPoint, Duration)> {
+    let _ = stacking;
+    commands.entity(drag.window).remove::<SnapPreview>();
+    let dx = end.x - drag.start.x;
+    let dy = end.y - drag.start.y;
+    let distance = (dx * dx + dy * dy).sqrt();
+    if drag.kind == WindowDragKind::Move && distance <= 10.0 {
+        let double = last_title_click.is_some_and(|(window, pos, at)| {
+            window == drag.window
+                && now.saturating_sub(at) <= Duration::from_millis(300)
+                && (pos.x - drag.start.x).abs() < 16.0
+                && (pos.y - drag.start.y).abs() < 16.0
+        });
+        if let Ok(mut stage) = stages.get_mut(drag.output) {
+            if double {
+                let maximized = matches!(
+                    stage.0.mode,
+                    StageMode::Single(window) if window == drag.window
+                );
+                if maximized {
+                    stage.0.restore_floating(drag.window);
+                } else {
+                    stage.0.maximize(drag.window);
+                }
+                if let Ok((_, _, states)) = geometry.get_mut(drag.window)
+                    && let Some(mut states) = states
+                {
+                    states.activated = true;
+                    states.maximized = !maximized;
+                    states.tiled = false;
+                }
+                redraw.queue(drag.output);
+                return None;
+            }
+            stage.0.focus_floating(drag.window);
+        }
+        redraw.queue(drag.output);
+        return Some((drag.window, drag.start, now));
+    }
+    if drag.kind == WindowDragKind::Move && dy > 24.0 {
+        if let Ok(mut stage) = stages.get_mut(drag.output)
+            && stage.0.mode.contains(drag.window)
+        {
+            stage.0.restore_floating(drag.window);
+        }
+        if let Ok((_, _, states)) = geometry.get_mut(drag.window)
+            && let Some(mut states) = states
+        {
+            states.activated = true;
+            states.maximized = false;
+            states.tiled = false;
+        }
+        let viewport = viewports.get(drag.output).copied().unwrap_or_default();
+        let canvas = geometry
+            .get(drag.window)
+            .map(|(canvas, _, _)| canvas.0)
+            .unwrap_or(drag.origin);
+        let x = end.x - viewport.x - canvas.width * 0.5;
+        let y = end.y - viewport.y - 20.0;
+        if let Ok((mut canvas_rect, mut target, _)) = geometry.get_mut(drag.window) {
+            canvas_rect.0 = crate::geometry::Rect::new(
+                viewport.x + x,
+                viewport.y + y,
+                canvas.width,
+                canvas.height,
+            );
+            target.0 = crate::geometry::Rect::new(x, y, canvas.width, canvas.height);
+        }
+        redraw.queue(drag.output);
+        return None;
+    }
+    if drag.kind != WindowDragKind::Move {
+        redraw.queue(drag.output);
+        return None;
+    }
+    let Ok(area) = areas.get(drag.output).map(|area| area.0) else {
+        return None;
+    };
+    const EDGE: f64 = 24.0;
+    let left = end.x <= area.x + EDGE;
+    let right = end.x >= area.x + area.width - EDGE;
+    let top = end.y <= area.y + EDGE;
+    let maximized = stages.get(drag.output).is_ok_and(|stage| {
+        matches!(
+            stage.0.mode,
+            StageMode::Single(window) if window == drag.window
+        )
+    });
+    if !left && !right {
+        redraw.queue(drag.output);
+        return None;
+    }
+    if top && !maximized {
+        if let Ok(mut stage) = stages.get_mut(drag.output) {
+            stage.0.maximize(drag.window);
+        }
+        if let Ok((_, _, states)) = geometry.get_mut(drag.window)
+            && let Some(mut states) = states
+        {
+            states.activated = true;
+            states.maximized = true;
+            states.tiled = false;
+        }
+        redraw.queue(drag.output);
+        return None;
+    }
+    if maximized
+        && (left || right)
+        && let Ok(mut stage) = stages.get_mut(drag.output)
+    {
+        stage.0.restore_floating(drag.window);
+    }
+    if left || right {
+        let other = stages
+            .get(drag.output)
+            .ok()
+            .and_then(|stage| stage.0.next_mru_window(drag.window));
+        if let Some(other) = other {
+            let (first, second) = if left {
+                (drag.window, other)
+            } else {
+                (other, drag.window)
+            };
+            let minimum = |candidate| {
+                hints
+                    .get(candidate)
+                    .map(|hints| {
+                        if area.height > area.width {
+                            hints.min.height
+                        } else {
+                            hints.min.width
+                        }
+                    })
+                    .unwrap_or(0.0)
+            };
+            let split = stages.get_mut(drag.output).ok().is_some_and(|mut stage| {
+                stage
+                    .0
+                    .enter_split(
+                        first,
+                        second,
+                        crate::stage::Ratio::ONE_HALF,
+                        true,
+                        area,
+                        minimum,
+                    )
+                    .is_ok()
+            });
+            if split {
+                for window in [first, second] {
+                    if let Ok((_, _, states)) = geometry.get_mut(window)
+                        && let Some(mut states) = states
+                    {
+                        states.tiled = true;
+                        states.maximized = false;
+                        states.activated = window == drag.window;
+                    }
+                }
+                redraw.queue(drag.output);
+                return None;
+            }
+        }
+    }
+    let viewport = viewports.get(drag.output).copied().unwrap_or_default();
+    if let Ok((mut canvas, mut target, _)) = geometry.get_mut(drag.window) {
+        canvas.0 = crate::geometry::Rect::new(
+            viewport.x + drag.origin.x,
+            viewport.y + drag.origin.y,
+            drag.origin.width,
+            drag.origin.height,
+        );
+        target.0 = drag.origin;
+    }
+    redraw.queue(drag.output);
+    None
+}
+
+fn finish_divider_drag(
+    drag: DividerDrag,
+    stages: &mut Query<&mut OutputStage>,
+    areas: &Query<&WorkArea>,
+    redraw: &mut crate::ops::RedrawRequest,
+) {
+    let Ok(area) = areas.get(drag.output).map(|area| area.0) else {
+        return;
+    };
+    let Ok(mut stage) = stages.get_mut(drag.output) else {
+        return;
+    };
+    let StageMode::Split { first, second, .. } = stage.0.mode.clone() else {
+        return;
+    };
+    let position = if drag.vertical {
+        drag.position.y
+    } else {
+        drag.position.x
+    };
+    if let Some(keep) = leaves_split(area, position, drag.vertical) {
+        let keep = match keep {
+            Side::First => first,
+            Side::Second => second,
+        };
+        stage.0.leave_split(keep);
+    } else {
+        stage
+            .0
+            .set_split_ratio(nearest_ratio(area, position, drag.vertical));
+    }
+    redraw.queue(drag.output);
+}
+
+fn animate_foreground(
+    commands: &mut Commands,
+    stages: &Query<&mut OutputStage>,
+    config: &ShellConfig,
+    clock: &FrameClock,
+    output: Entity,
+) {
+    let Some(window) = stages
+        .get(output)
+        .ok()
+        .and_then(|stage| stage.0.mode.focused())
+    else {
+        return;
+    };
+    let start = Visual {
+        offset: ShellPoint::new(0.0, 24.0),
+        scale: 1.0,
+        alpha: 0.55,
+        corner_radius: 0.0,
+    };
+    let spring = SpringConfig {
+        stiffness: config.0.animation.stiffness,
+        damping_ratio: config.0.animation.damping_ratio,
+        slowdown: config.0.animation.slowdown,
+    };
+    commands.entity(window).insert((
+        start,
+        VisualAnimation {
+            spring: VisualSpring::from_visual(start, Visual::default(), spring),
+            last: clock.now,
+        },
+    ));
 }
 
 fn finish_gesture_action(

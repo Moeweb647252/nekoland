@@ -37,12 +37,11 @@ use crate::backend::Backend;
 use bevy_ecs::prelude::{Entity, With, Without};
 use nekoland_ipc::InjectCommand;
 use nekoland_shell::{
-    animation::{SpringConfig, VisualAnimation, VisualSpring},
     components::*,
     focus::FocusTarget,
     geometry::{Point as ShellPoint, Rect as ShellRect, Size as ShellSize},
-    gesture::{BottomEdgeGesture, GestureKind, TopEdgeGesture, TouchPhase, TouchSample, TouchSlot},
-    stage::{Side, StageKind, StageMode, divider_hit, leaves_split, nearest_ratio},
+    gesture::{TouchPhase, TouchSlot},
+    stage::{Side, StageKind, StageMode},
     ui,
 };
 
@@ -106,13 +105,8 @@ pub(crate) use dbus_bridge::{
 };
 pub(crate) use debug_runtime::DebugRuntime;
 use frame::{visible_layers, visible_windows, window_content_offset};
-use gesture::{
-    apply_gesture, apply_osk_drag, apply_window_drag, begin_divider_drag, begin_touchpad,
-    finish_divider_drag, finish_touchpad, gesture_config, layer_under, move_touchpad,
-    note_window_interaction, pan_canvas, pan_canvas_from_touches, reset_follow_visual, stage_kind,
-    touch_sample, window_at_point, window_drag_candidate,
-};
-pub(crate) use gesture::{focus_under, gesture_pause, tablet_focus_under};
+use gesture::{apply_osk_drag, note_window_interaction, stage_kind, window_at_point};
+pub(crate) use gesture::{focus_under, tablet_focus_under};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{
@@ -161,7 +155,6 @@ pub(crate) use window::{
 };
 use window_list::build_window_list;
 
-const QUICK_SETTINGS_HEIGHT_RATIO: f64 = 0.7;
 const ROTATION_SNAPSHOT_FADE: Duration = Duration::from_millis(220);
 
 smithay::backend::renderer::element::render_elements! {
@@ -185,9 +178,6 @@ pub struct PendingPresentation {
 
 #[derive(Default)]
 pub struct TouchGestures {
-    bottom: Option<(TouchSlot, BottomEdgeGesture)>,
-    top: Option<(TouchSlot, TopEdgeGesture)>,
-    divider: Option<DividerDrag>,
     ui: HashMap<TouchSlot, UiTouchDrag>,
     popups: HashMap<TouchSlot, Entity>,
     scroll: Option<UiScrollDrag>,
@@ -195,26 +185,7 @@ pub struct TouchGestures {
     active: HashSet<TouchSlot>,
     multi: HashSet<TouchSlot>,
     forwarded: HashSet<TouchSlot>,
-    touchpad: Option<TouchpadDrag>,
     osk: Option<OskDrag>,
-    canvas: Option<CanvasGesture>,
-    window_drag: Option<WindowDrag>,
-    last_title_click: Option<(Entity, ShellPoint, Duration)>,
-}
-
-#[derive(Clone)]
-struct CanvasGesture {
-    slots: HashSet<TouchSlot>,
-    last: ShellPoint,
-}
-
-#[derive(Clone)]
-struct TouchpadDrag {
-    slot: TouchSlot,
-    last: ShellPoint,
-    start: ShellPoint,
-    start_time: Duration,
-    moved: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -222,28 +193,6 @@ struct OskDrag {
     slot: TouchSlot,
     start: ShellPoint,
     position: ShellPoint,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct WindowDrag {
-    slot: TouchSlot,
-    pub(crate) window: Entity,
-    pub(crate) start: ShellPoint,
-    pub(crate) origin: ShellRect,
-    pub(crate) kind: WindowDragKind,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowDragKind {
-    Move,
-    ResizeLeft,
-    ResizeRight,
-    ResizeTop,
-    ResizeBottom,
-    ResizeTopLeft,
-    ResizeTopRight,
-    ResizeBottomLeft,
-    ResizeBottomRight,
 }
 
 #[derive(Clone)]
@@ -335,14 +284,6 @@ impl UiRenderCache {
             .map(|image| image.width as u64 * image.height as u64 * 4)
             .sum()
     }
-}
-
-#[derive(Clone, Copy)]
-struct DividerDrag {
-    slot: TouchSlot,
-    output: Entity,
-    vertical: bool,
-    position: ShellPoint,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

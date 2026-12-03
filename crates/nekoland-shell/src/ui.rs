@@ -591,7 +591,7 @@ pub fn sync_ui_surfaces(
                 notification_panel.opened_by,
             ));
         }
-        if launchpad.open || launchpad.progress > 0 {
+        if launchpad.open || launchpad.progress > 0.0 {
             desired.push((
                 output,
                 SurfaceKind::Launchpad,

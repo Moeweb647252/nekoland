@@ -1,0 +1,300 @@
+//! PolicySet::Layout: change-driven projection of stage/workspace to windows.
+//! No exclusive systems and no re-entrant layout (02 R-ECS-7, R-ECS-9).
+
+use bevy_ecs::prelude::*;
+
+use crate::{
+    components::{
+        CanvasRect, CanvasViewport, ClientSize, LayoutRect, OnOutput, OutputMode, OutputStage,
+        ParentWindow, SizeHints, TargetRect, TargetStates, Unmapped, WantsFullscreen, Window,
+        WorkArea,
+    },
+    geometry::{Rect, Size},
+    stage::{Side, StageMode},
+};
+
+pub fn window_layout_changed(
+    stages: Query<Entity, Changed<OutputStage>>,
+    viewports: Query<Entity, Changed<CanvasViewport>>,
+    areas: Query<Entity, Changed<WorkArea>>,
+    modes: Query<Entity, Changed<OutputMode>>,
+    windows: Query<
+        Entity,
+        Or<(
+            Changed<CanvasRect>,
+            Changed<ClientSize>,
+            Changed<SizeHints>,
+            Changed<ParentWindow>,
+            Changed<WantsFullscreen>,
+            Added<OnOutput>,
+        )>,
+    >,
+) -> bool {
+    !(stages.is_empty()
+        && viewports.is_empty()
+        && areas.is_empty()
+        && modes.is_empty()
+        && windows.is_empty())
+}
+
+type LayoutWindow<'a> = (
+    Entity,
+    &'a OnOutput,
+    Option<&'a ParentWindow>,
+    Option<&'a CanvasRect>,
+    Option<&'a ClientSize>,
+    Option<&'a SizeHints>,
+    Option<&'a TargetStates>,
+    Option<&'a WantsFullscreen>,
+    &'a mut TargetRect,
+);
+
+pub fn layout_windows(
+    mut commands: Commands,
+    outputs: Query<(
+        Entity,
+        &OutputStage,
+        &WorkArea,
+        &OutputMode,
+        &CanvasViewport,
+    )>,
+    mut windows: Query<LayoutWindow, (With<Window>, Without<Unmapped>)>,
+    mut stats: ResMut<crate::ops::LayoutStats>,
+) {
+    stats.last_updates = stats.last_updates.saturating_add(1);
+    stats.max_updates = stats.max_updates.max(stats.last_updates);
+
+    let snapshot: Vec<LayoutSnapshot> = windows
+        .iter()
+        .map(|(_, _, _, _, _, _, _, _, rect)| LayoutSnapshot { target: rect.0 })
+        .collect();
+    let targets: Vec<(Entity, Rect)> = windows.iter().map(|row| (row.0, row.8.0)).collect();
+    let mut desired = Vec::new();
+    for (entity, on, parent, canvas, client, hints, states, wants, target) in windows.iter_mut() {
+        let Some(output) = outputs.iter().find(|(candidate, ..)| *candidate == on.0) else {
+            continue;
+        };
+        let (_, stage, area, mode, viewport) = output;
+        let full = Rect::new(
+            0.0,
+            0.0,
+            mode.logical_size().width,
+            mode.logical_size().height,
+        );
+        let fullscreen =
+            wants.is_some_and(|wants| wants.0) || states.is_some_and(|states| states.fullscreen);
+        if let Some(parent) = parent {
+            let Some((_, parent_rect)) =
+                targets.iter().find(|(candidate, _)| *candidate == parent.0)
+            else {
+                continue;
+            };
+            let desired_size = client
+                .map(|size| size.0)
+                .unwrap_or_else(|| Size::new(parent_rect.width * 0.6, parent_rect.height * 0.6));
+            let hints = hints.copied().unwrap_or_default();
+            let max_width = (area.0.width - 64.0).max(hints.min.width.max(1.0));
+            let max_height = (area.0.height - 64.0).max(hints.min.height.max(1.0));
+            let size = Size::new(
+                desired_size
+                    .width
+                    .clamp(hints.min.width.max(1.0), max_width),
+                desired_size
+                    .height
+                    .clamp(hints.min.height.max(1.0), max_height),
+            );
+            let rect = Rect::new(
+                parent_rect.x + (parent_rect.width - size.width) * 0.5,
+                parent_rect.y + (parent_rect.height - size.height) * 0.5,
+                size.width,
+                size.height,
+            );
+            let canvas_rect = Rect::new(
+                rect.x + viewport.x,
+                rect.y + viewport.y,
+                rect.width,
+                rect.height,
+            );
+            commands.entity(entity).insert(CanvasRect(canvas_rect));
+            desired.push((entity, rect));
+            continue;
+        }
+        match &stage.0.mode {
+            StageMode::Canvas => {
+                let canvas_rect = canvas.map(|canvas| canvas.0).unwrap_or_else(|| {
+                    Rect::new(
+                        viewport.x + area.0.x + (area.0.width - target.0.width) * 0.5,
+                        viewport.y + area.0.y + (area.0.height - target.0.height) * 0.5,
+                        target.0.width.max(320.0),
+                        target.0.height.max(240.0),
+                    )
+                });
+                let target = if fullscreen {
+                    full
+                } else {
+                    Rect::new(
+                        canvas_rect.x - viewport.x,
+                        canvas_rect.y - viewport.y,
+                        canvas_rect.width,
+                        canvas_rect.height,
+                    )
+                };
+                desired.push((entity, target));
+            }
+            StageMode::Single(window) if *window == entity => {
+                desired.push((entity, if fullscreen { full } else { area.0 }));
+            }
+            StageMode::Split {
+                first,
+                second,
+                ratio,
+                focused,
+            } => {
+                if *first == entity || *second == entity {
+                    let vertical = area.0.height > area.0.width;
+                    let (first_rect, second_rect) =
+                        crate::stage::split_rects(area.0, *ratio, vertical);
+                    let target = if *first == entity {
+                        first_rect
+                    } else {
+                        second_rect
+                    };
+                    desired.push((entity, target));
+                    let _ = focused;
+                }
+            }
+            _ => {}
+        }
+    }
+    for (entity, rect) in desired {
+        if let Ok((_, _, _, _, _, _, _, _, mut target)) = windows.get_mut(entity) {
+            target.set_if_neq(TargetRect(rect));
+        }
+    }
+}
+
+struct LayoutSnapshot {
+    target: Rect,
+}
+
+pub fn sync_layout_rects(
+    transactions: Res<crate::ops::PendingTransaction>,
+    mut windows: Query<
+        (
+            Entity,
+            &TargetRect,
+            Option<&OnOutput>,
+            Option<&mut LayoutRect>,
+        ),
+        (With<Window>, Without<Unmapped>),
+    >,
+    mut commands: Commands,
+) {
+    for (entity, target, output, layout) in &mut windows {
+        if transactions
+            .output
+            .is_some_and(|frozen| output.is_some_and(|output| output.0 == frozen))
+        {
+            continue;
+        }
+        match layout {
+            Some(mut layout) => {
+                layout.set_if_neq(LayoutRect(target.0));
+            }
+            None => {
+                commands.entity(entity).insert(LayoutRect(target.0));
+            }
+        }
+    }
+}
+
+pub fn queue_layout_transactions(
+    areas: Query<Entity, Changed<WorkArea>>,
+    fullscreen: Query<(Entity, &OnOutput), Changed<WantsFullscreen>>,
+    mut transaction: ResMut<crate::ops::PendingTransaction>,
+) {
+    if transaction.reason.is_some() {
+        return;
+    }
+    if let Some(output) = areas.iter().next() {
+        transaction.reason = Some("work area".to_owned());
+        transaction.output = Some(output);
+        return;
+    }
+    if let Some((_, output)) = fullscreen.iter().next() {
+        transaction.reason = Some("fullscreen".to_owned());
+        transaction.output = Some(output.0);
+    }
+}
+
+pub fn layout_thumbnails(
+    outputs: Query<(Entity, &OutputStage, &OutputMode)>,
+    windows: Query<(Entity, &OnOutput), (With<Window>, Without<Unmapped>)>,
+    mut thumbnails: Query<&mut crate::components::ThumbnailRect>,
+    mut commands: Commands,
+) {
+    for (output, stage, mode) in &outputs {
+        let visible: Vec<Entity> = windows
+            .iter()
+            .filter(|(_, on)| on.0 == output)
+            .map(|(entity, _)| entity)
+            .collect();
+        let StageMode::Overview { .. } = &stage.0.mode else {
+            for window in &visible {
+                commands
+                    .entity(*window)
+                    .remove::<crate::components::ThumbnailRect>();
+            }
+            continue;
+        };
+        let recents = stage
+            .0
+            .recents
+            .iter()
+            .filter_map(|item| match item {
+                crate::stage::RecentItem::Single(window) if visible.contains(window) => {
+                    Some(crate::stage::RecentItem::Single(*window))
+                }
+                crate::stage::RecentItem::Split {
+                    first,
+                    second,
+                    ratio,
+                } if visible.contains(first) || visible.contains(second) => {
+                    Some(crate::stage::RecentItem::Split {
+                        first: *first,
+                        second: *second,
+                        ratio: *ratio,
+                    })
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let logical = mode.logical_size();
+        let area = Rect::new(
+            32.0,
+            60.0,
+            (logical.width - 64.0).max(1.0),
+            (logical.height - 96.0).max(1.0),
+        );
+        let rects = crate::layout::overview_thumbnail_rects(area, &recents);
+        for window in &visible {
+            commands
+                .entity(*window)
+                .remove::<crate::components::ThumbnailRect>();
+        }
+        for (window, rect) in rects {
+            if let Ok(mut thumbnail) = thumbnails.get_mut(window) {
+                thumbnail.set_if_neq(crate::components::ThumbnailRect(rect));
+            } else {
+                commands
+                    .entity(window)
+                    .insert(crate::components::ThumbnailRect(rect));
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _side_is_first(side: Side) -> bool {
+    side == Side::First
+}

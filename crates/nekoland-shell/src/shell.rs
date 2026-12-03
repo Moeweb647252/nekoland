@@ -39,6 +39,7 @@ pub struct UpdateOutput {
     pub outputs: Vec<OutputChange>,
     pub redraw: Vec<Entity>,
     pub ops: Vec<Op>,
+    pub transaction: Option<crate::ops::PendingTransaction>,
 }
 
 impl UpdateOutput {
@@ -47,6 +48,7 @@ impl UpdateOutput {
         self.outputs.clear();
         self.redraw.clear();
         self.ops.clear();
+        self.transaction = None;
     }
 }
 
@@ -54,6 +56,7 @@ pub struct Shell {
     app: App,
     timers: TimerService,
     pending_backend: Vec<TimerKey>,
+    last_transaction: Option<crate::ops::PendingTransaction>,
 }
 
 impl Shell {
@@ -83,6 +86,7 @@ impl Shell {
             app,
             timers,
             pending_backend: Vec::new(),
+            last_transaction: None,
         }
     }
 
@@ -132,7 +136,8 @@ impl Shell {
     }
 
     pub fn update(&mut self, frame: &FrameInput, out: &mut UpdateOutput) {
-        out.clear();
+        out.ops.clear();
+        out.redraw.clear();
         self.note_schedule_run();
         {
             let mut clock = self.app.world_mut().resource_mut::<FrameClock>();
@@ -157,26 +162,31 @@ impl Shell {
                 other => external.push(other),
             }
         }
-        out.ops = external;
-        out.redraw = self.app.world_mut().resource_mut::<RedrawRequest>().take();
-        out.configures = self
+        out.ops.extend(external);
+        out.redraw
+            .extend(self.app.world_mut().resource_mut::<RedrawRequest>().take());
+        out.configures.extend(
+            self.app
+                .world_mut()
+                .resource_mut::<crate::ops::PendingConfigures>()
+                .take(),
+        );
+        out.outputs.extend(
+            self.app
+                .world_mut()
+                .resource_mut::<crate::ops::PendingOutputChanges>()
+                .take(),
+        );
+        let transaction = self
             .app
-            .world_mut()
-            .resource_mut::<crate::ops::PendingConfigures>()
-            .take();
-        out.outputs = self
-            .app
-            .world_mut()
-            .resource_mut::<crate::ops::PendingOutputChanges>()
-            .take();
-    }
-
-    /// Runs one scheduler tick without draining inbound Messages or taking
-    /// outbound operations. Used by bridge code that must observe a shell
-    /// state change synchronously, such as touch ownership after a Down.
-    pub fn dispatch(&mut self) {
-        self.note_schedule_run();
-        self.app.update();
+            .world()
+            .get_resource::<crate::ops::PendingTransaction>()
+            .cloned()
+            .filter(|transaction| transaction.reason.is_some());
+        if transaction != self.last_transaction {
+            out.transaction = transaction.clone();
+            self.last_transaction = transaction;
+        }
     }
 
     fn note_schedule_run(&mut self) {
@@ -268,14 +278,6 @@ impl Shell {
         self.timers.arm(key, at);
     }
 
-    /// Re-runs the layout policy for every output. Used by bridge operations
-    /// that change stage or work-area inputs synchronously.
-    pub fn relayout(&mut self) {
-        crate::layout::layout_single(self.app.world_mut());
-        crate::layout::layout_thumbnails(self.app.world_mut());
-        crate::layout::sync_layout_rects(self.app.world_mut());
-    }
-
     pub fn spawn_output(&mut self, info: OutputInfo, mode: OutputMode, position: Point) -> Entity {
         let status_height = 0.0;
         let logical = mode.logical_size();
@@ -322,6 +324,9 @@ impl Shell {
 
     pub fn despawn(&mut self, entity: Entity) {
         self.app.world_mut().entity_mut(entity).despawn();
+        self.app
+            .world_mut()
+            .write_message(crate::policy::ClientMsg::Destroyed(entity));
     }
 
     pub fn remove_from_stage(&mut self, output: Entity, entity: Entity) {
@@ -356,6 +361,7 @@ impl Shell {
     pub fn sync_window(
         &mut self,
         entity: Entity,
+        output: Option<Entity>,
         app_id: &str,
         title: &str,
         size: Option<Size>,
@@ -364,6 +370,13 @@ impl Shell {
         commit: bool,
     ) {
         let world = self.app.world_mut();
+        if let Some(output) = output
+            && world
+                .get::<OnOutput>(entity)
+                .is_none_or(|current| current.0 != output)
+        {
+            world.entity_mut(entity).insert(OnOutput(output));
+        }
         if let Some(mut info) = world.get_mut::<AppInfo>(entity)
             && (info.app_id != app_id || info.title != title)
         {
@@ -520,13 +533,6 @@ impl Shell {
         world.entity_mut(output).despawn();
     }
 
-    pub fn pan_canvas(&mut self, output: Entity, dx: f64, dy: f64) {
-        if let Some(mut viewport) = self.app.world_mut().get_mut::<CanvasViewport>(output) {
-            viewport.x += dx;
-            viewport.y += dy;
-        }
-    }
-
     pub fn set_window_canvas_geometry(&mut self, entity: Entity, canvas: Rect, target: Rect) {
         let world = self.app.world_mut();
         if let Some(mut current) = world.get_mut::<CanvasRect>(entity) {
@@ -590,24 +596,6 @@ impl Shell {
         }
     }
 
-    pub fn stage_action(&mut self, output: Entity, action: crate::gesture::GestureKind) {
-        if let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) {
-            match action {
-                crate::gesture::GestureKind::WindowList => stage.0.show_overview(),
-                crate::gesture::GestureKind::Launchpad => {}
-                crate::gesture::GestureKind::NextApp => stage.0.switch_relative(true),
-                crate::gesture::GestureKind::PreviousApp => stage.0.switch_relative(false),
-                _ => {}
-            }
-        }
-    }
-
-    pub fn stage_previous_app(&mut self, output: Entity) {
-        if let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) {
-            stage.0.previous_app();
-        }
-    }
-
     pub fn activate_single(&mut self, output: Entity, window: Entity) {
         let world = self.app.world_mut();
         if let Some(mut stage) = world.get_mut::<OutputStage>(output) {
@@ -650,62 +638,6 @@ impl Shell {
         changed
     }
 
-    pub fn snap_window(&mut self, output: Entity, window: Entity, left: bool) -> bool {
-        let world = self.app.world();
-        let area = world
-            .get::<WorkArea>(output)
-            .map(|area| area.0)
-            .unwrap_or_default();
-        let minima: Vec<(Entity, f64)> = world
-            .try_query::<(Entity, &SizeHints)>()
-            .map(|mut query| {
-                query
-                    .iter(world)
-                    .map(|(entity, hints)| {
-                        (
-                            entity,
-                            if area.height > area.width {
-                                hints.min.height
-                            } else {
-                                hints.min.width
-                            },
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let minimum = |entity| {
-            minima
-                .iter()
-                .find(|(candidate, _)| *candidate == entity)
-                .map_or(0.0, |(_, min)| *min)
-        };
-        let world = self.app.world_mut();
-        let changed = world
-            .get_mut::<OutputStage>(output)
-            .is_some_and(|mut stage| stage.0.snap(window, left, area, minimum).is_some());
-        if changed {
-            if let Some(mut states) = world.get_mut::<TargetStates>(window) {
-                states.activated = true;
-                states.tiled = true;
-                states.maximized = false;
-            }
-            if let Some(stage) = world.get::<OutputStage>(output)
-                && let Some(other) = stage
-                    .0
-                    .mode
-                    .windows()
-                    .into_iter()
-                    .find(|candidate| *candidate != window)
-                && let Some(mut states) = world.get_mut::<TargetStates>(other)
-            {
-                states.activated = false;
-                states.tiled = true;
-            }
-        }
-        changed
-    }
-
     pub fn center_in_viewport(&mut self, output: Entity, window: Entity) -> bool {
         let world = self.app.world_mut();
         let Some(area) = world.get::<WorkArea>(output).map(|area| area.0) else {
@@ -729,57 +661,8 @@ impl Shell {
         self.app.world_mut().entity_mut(entity).insert(visual);
     }
 
-    pub fn set_snap_preview(&mut self, entity: Entity, preview: Option<SnapPreview>) {
-        match preview {
-            Some(preview) => {
-                self.app.world_mut().entity_mut(entity).insert(preview);
-            }
-            None => {
-                self.app
-                    .world_mut()
-                    .entity_mut(entity)
-                    .remove::<SnapPreview>();
-            }
-        }
-    }
-
-    pub fn clear_snap_previews(&mut self, output: Entity) {
-        let windows: Vec<Entity> = self
-            .app
-            .world_mut()
-            .try_query::<(Entity, &OnOutput, &SnapPreview)>()
-            .map(|mut query| {
-                query
-                    .iter(self.app.world())
-                    .filter(|(_, on, _)| on.0 == output)
-                    .map(|(entity, _, _)| entity)
-                    .collect()
-            })
-            .unwrap_or_default();
-        for window in windows {
-            self.app
-                .world_mut()
-                .entity_mut(window)
-                .remove::<SnapPreview>();
-        }
-    }
-
     pub fn animate_visual(&mut self, entity: Entity, animation: VisualAnimation) {
         self.app.world_mut().entity_mut(entity).insert(animation);
-    }
-
-    pub fn set_visual_follow(&mut self, output: Entity, offset_y: f64, progress: f64) {
-        let world = self.app.world_mut();
-        let windows = world
-            .get::<OutputStage>(output)
-            .map(|stage| stage.0.mode.windows())
-            .unwrap_or_default();
-        for entity in windows {
-            if let Some(mut visual) = world.get_mut::<Visual>(entity) {
-                visual.offset = Point::new(0.0, offset_y);
-                visual.scale = 1.0 - progress * 0.08;
-            }
-        }
     }
 
     pub fn reset_visuals(&mut self, output: Entity) {
@@ -790,18 +673,6 @@ impl Shell {
             .unwrap_or_default();
         for entity in windows {
             world.entity_mut(entity).insert(Visual::default());
-        }
-    }
-
-    pub fn set_split_ratio(&mut self, output: Entity, ratio: crate::stage::Ratio) {
-        if let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) {
-            stage.0.set_split_ratio(ratio);
-        }
-    }
-
-    pub fn leave_split(&mut self, output: Entity, keep: Entity) {
-        if let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) {
-            stage.0.leave_split(keep);
         }
     }
 
@@ -1440,59 +1311,6 @@ impl Shell {
         self.app.world_mut().insert_resource(edge);
     }
 
-    pub fn split(
-        &mut self,
-        output: Entity,
-        first: Entity,
-        second: Entity,
-        ratio: crate::stage::Ratio,
-    ) -> bool {
-        let world = self.app.world();
-        let area = world
-            .get::<WorkArea>(output)
-            .map(|area| area.0)
-            .unwrap_or_else(|| {
-                world
-                    .get::<OutputMode>(output)
-                    .map(|mode| {
-                        let size = mode.logical_size();
-                        Rect::new(0.0, 0.0, size.width, size.height)
-                    })
-                    .unwrap_or_default()
-            });
-        let minima: Vec<(Entity, f64)> = world
-            .try_query::<(Entity, &SizeHints)>()
-            .map(|mut query| {
-                query
-                    .iter(world)
-                    .map(|(entity, hints)| {
-                        (
-                            entity,
-                            if area.height > area.width {
-                                hints.min.height
-                            } else {
-                                hints.min.width
-                            },
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let minimum = |entity| {
-            minima
-                .iter()
-                .find(|(candidate, _)| *candidate == entity)
-                .map_or(0.0, |(_, min)| *min)
-        };
-        let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) else {
-            return false;
-        };
-        stage
-            .0
-            .enter_split(first, second, ratio, true, area, minimum)
-            .is_ok()
-    }
-
     pub fn return_from_overview(&mut self, output: Entity) {
         if let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) {
             stage.0.return_from_overview();
@@ -1667,7 +1485,7 @@ impl Shell {
             .get_resource::<crate::system::SessionLock>()
             .is_some_and(|lock| lock.state != crate::system::LockState::Unlocked);
         if locked {
-            return TouchOwner::Client;
+            return TouchOwner::Compositor;
         }
         let power_off = world
             .get_resource::<crate::system::Power>()
@@ -1680,11 +1498,26 @@ impl Shell {
         if power_off {
             return TouchOwner::Compositor;
         }
+        let gesture_busy =
+            world
+                .get_resource::<crate::policy::Gestures>()
+                .is_some_and(|gestures| {
+                    gestures.window_drag.is_some()
+                        || gestures.divider.is_some()
+                        || gestures.bottom.is_some()
+                        || gestures.top.is_some()
+                        || gestures.right.is_some()
+                        || gestures.swipe.is_some()
+                        || gestures.canvas.is_some()
+                });
+        if gesture_busy {
+            return TouchOwner::Compositor;
+        }
         let power_menu = world
             .get_resource::<crate::ui::PowerMenu>()
             .is_some_and(|menu| menu.open);
         if power_menu {
-            return TouchOwner::Client;
+            return TouchOwner::Compositor;
         }
         let config = world
             .get_resource::<crate::ShellConfig>()
@@ -1702,7 +1535,7 @@ impl Shell {
         {
             let screen = Rect::new(0.0, 0.0, display.width, display.height);
             if crate::osk::keyboard_rect(screen, osk).contains(point) {
-                return TouchOwner::Client;
+                return TouchOwner::Compositor;
             }
         }
         if world
@@ -1713,10 +1546,24 @@ impl Shell {
                     .any(|(_, surface)| surface.output == output && surface.rect.contains(point))
             })
         {
-            return TouchOwner::Client;
+            return TouchOwner::Compositor;
         }
+        let touchscreen = world
+            .get_resource::<crate::components::InputDevices>()
+            .is_some_and(|devices| {
+                devices
+                    .touchscreens
+                    .values()
+                    .any(|mapped| *mapped == output)
+            });
+        let metrics = world
+            .get_resource::<crate::ShellConfig>()
+            .map(|config| {
+                crate::ui::UiMetrics::of(crate::ui::Density::resolve(&config.0, touchscreen, false))
+            })
+            .unwrap_or_else(|| crate::ui::UiMetrics::of(crate::ui::Density::Compact));
         if let Some(stage) = world.get::<OutputStage>(output) {
-            let windows: Vec<Entity> = world
+            let mut windows: Vec<(Entity, u32)> = world
                 .try_query::<(Entity, &crate::components::OnOutput, &LayoutRect)>()
                 .map(|mut query| {
                     query
@@ -1730,13 +1577,45 @@ impl Shell {
                             stage.0.mode.windows().contains(entity)
                                 || matches!(&stage.0.mode, crate::stage::StageMode::Canvas)
                         })
-                        .filter(|(_, _, rect)| rect.0.contains(point))
-                        .map(|(entity, _, _)| entity)
+                        .filter(|(_, _, rect)| {
+                            let edge = metrics.resize_edge as f64;
+                            rect.0.contains(point)
+                                || Rect::new(
+                                    rect.0.x - edge,
+                                    rect.0.y - edge,
+                                    rect.0.width + edge * 2.0,
+                                    rect.0.height + edge * 2.0,
+                                )
+                                .contains(point)
+                        })
+                        .map(|(entity, _, _)| {
+                            (
+                                entity,
+                                world
+                                    .get::<Stacking>(entity)
+                                    .map_or(0, |stacking| stacking.0),
+                            )
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
-            if !windows.is_empty() {
-                return TouchOwner::Client;
+            windows.sort_by_key(|(entity, stacking)| (*stacking, *entity));
+            for (entity, _) in windows.into_iter().rev() {
+                let Some(rect) = world.get::<LayoutRect>(entity).map(|rect| rect.0) else {
+                    continue;
+                };
+                let edge = metrics.resize_edge as f64;
+                let local = Point::new(point.x - rect.x, point.y - rect.y);
+                let resize = local.x <= edge
+                    || local.y <= edge
+                    || local.x >= rect.width - edge
+                    || local.y >= rect.height - edge;
+                if resize {
+                    return TouchOwner::Compositor;
+                }
+                if rect.contains(point) {
+                    return TouchOwner::Client;
+                }
             }
         }
         if world
@@ -1757,7 +1636,7 @@ impl Shell {
         {
             let vertical = area.0.height > area.0.width;
             if crate::stage::divider_hit(area.0, *ratio, vertical, point) {
-                return TouchOwner::Client;
+                return TouchOwner::Compositor;
             }
         }
         TouchOwner::Compositor
@@ -1803,7 +1682,6 @@ mod tests {
         "center_in_viewport",
         "clear",
         "clear_notifications",
-        "clear_snap_previews",
         "clear_text_field",
         "close_osd",
         "close_osk_form_picker",
@@ -1813,7 +1691,6 @@ mod tests {
         "despawn",
         "despawn_output",
         "dismiss_menu",
-        "dispatch",
         "drain_backend_timers",
         "edit_text_field",
         "finish_top_gesture",
@@ -1821,7 +1698,6 @@ mod tests {
         "focus_floating",
         "focus_side",
         "initial_configure",
-        "leave_split",
         "load_osk_state",
         "map_window",
         "mark_configured",
@@ -1842,10 +1718,8 @@ mod tests {
         "osk_set_pressed_key",
         "osk_show_alternates",
         "osk_toggle_form_picker",
-        "pan_canvas",
         "raise_window",
         "reassign_window_output",
-        "relayout",
         "remove_from_stage",
         "remove_notification",
         "reset_visuals",
@@ -1883,8 +1757,6 @@ mod tests {
         "set_power_menu",
         "set_power_state",
         "set_rotation",
-        "set_snap_preview",
-        "set_split_ratio",
         "set_status_bar_reveal",
         "set_suspended_windows",
         "set_target_states",
@@ -1892,21 +1764,16 @@ mod tests {
         "set_ui_rect",
         "set_unmapped",
         "set_visual",
-        "set_visual_follow",
         "set_volume_muted",
         "set_volume_percent",
         "set_window_canvas_geometry",
         "set_window_fullscreen",
         "set_work_area",
         "show_power_confirm",
-        "snap_window",
         "spawn_layer",
         "spawn_output",
         "spawn_text_field",
         "spawn_window",
-        "split",
-        "stage_action",
-        "stage_previous_app",
         "switch_menu",
         "sync_exclusive_zone",
         "sync_fullscreen_request",

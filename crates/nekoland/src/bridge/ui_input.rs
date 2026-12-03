@@ -17,7 +17,7 @@ fn active_internal_surface(state: &Nekoland, output: Entity) -> Option<Entity> {
         .shell
         .world()
         .get_resource::<nekoland_shell::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0)
+        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0)
         .then(|| {
             state
                 .ui

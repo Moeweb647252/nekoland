@@ -1,6 +1,19 @@
 use super::*;
 
 pub(crate) fn apply_update(state: &mut Nekoland) {
+    if let Some(transaction) = state.shell_out.transaction.take()
+        && let Some(output) = transaction.output
+    {
+        crate::transaction::begin(
+            state,
+            output,
+            transaction
+                .reason
+                .clone()
+                .unwrap_or_else(|| "layout".to_owned()),
+            transaction.output_transform,
+        );
+    }
     apply_configures(state);
     apply_outputs(state);
     apply_ops(state);
@@ -104,9 +117,7 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                 state.shell.arm_timer(key, duration);
             }
             nekoland_shell::ops::Op::DisarmTimer(key) => state.shell.timer_mut().disarm(&key),
-            nekoland_shell::ops::Op::GesturePause(slot) => {
-                crate::bridge::gesture_pause(state, slot);
-            }
+            nekoland_shell::ops::Op::GesturePause(_) => {}
             nekoland_shell::ops::Op::LongPress(slot) => {
                 crate::bridge::osk_long_press(state, slot);
             }
@@ -159,14 +170,7 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                 }
             }
             nekoland_shell::ops::Op::Quit => state.loop_signal.stop(),
-            nekoland_shell::ops::Op::PanCanvas { output, dx, dy } => {
-                crate::bridge::pan_canvas(state, output, dx, dy);
-            }
-            nekoland_shell::ops::Op::GestureFinished(kind) => {
-                if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-                    crate::bridge::apply_gesture(state, output, kind);
-                }
-            }
+            nekoland_shell::ops::Op::GestureFinished(_) => {}
             nekoland_shell::ops::Op::GestureProgress(_progress) => {}
             nekoland_shell::ops::Op::ControlCenterProgress(progress) => {
                 state.shell.set_control_center_progress(progress);

@@ -41,10 +41,10 @@ pub struct AppList {
 #[derive(Message, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AppListMsg(pub Vec<AppEntry>);
 
-#[derive(Resource, Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Resource, Debug, Clone, PartialEq, Default)]
 pub struct Launchpad {
     pub open: bool,
-    pub progress: u8,
+    pub progress: f64,
     pub page: u32,
     pub query: String,
     pub opened_by: InputKind,
@@ -52,13 +52,27 @@ pub struct Launchpad {
     pub search_focus: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchpadCmd {
+    Toggle(InputKind),
+    Close,
+    SetQuery(String),
+    SetPage(u32),
+    NextPage,
+    PreviousPage,
+    OpenContext(String),
+    CloseContext,
+    ReorderApp { id: String, before: Option<String> },
+    HideApp(String),
+}
+
 impl Launchpad {
     pub fn progress(&self) -> f64 {
-        self.progress as f64 / 100.0
+        self.progress
     }
 
     pub fn set_progress(&mut self, progress: f64) {
-        self.progress = (progress.clamp(0.0, 1.0) * 100.0).round() as u8;
+        self.progress = progress.clamp(0.0, 1.0);
     }
 
     pub fn visible_entries<'a>(&self, list: &'a AppList) -> impl Iterator<Item = &'a AppEntry> {

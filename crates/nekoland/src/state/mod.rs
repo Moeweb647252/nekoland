@@ -478,6 +478,7 @@ impl Nekoland {
         crate::runtime::focus(self);
         crate::bridge::log_keyboard_focus(self);
         crate::bridge::apply_update(self);
+        self.shell_out.clear();
         self.rearm_timer();
         let _ = self.dh.flush_clients();
         self.debug.stats.loop_iterations = self.debug.stats.loop_iterations.saturating_add(1);
