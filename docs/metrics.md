@@ -564,3 +564,11 @@ accept/read/flush 轮次不算空闲唤醒。
 - `stats` 的 `schedule_runs` API 已删除；真实时钟唤醒测试仍通过，静止时无唤醒。
 - 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo test --workspace -- --test-threads=1` 全部通过。
+- 返工后真机复测：stripped `15,094,528` bytes，sha256
+  `dee8b499c0f722ece14801a0487cb143d8526558a01bc395a9ec143d856d08cb`；
+  备份 `/opt/nekoland/bin/nekoland.bak-u0-rework`。DSI-1 `1200x2000` 正常出图；
+  静止 5 秒 `loop_iterations` 只随两次 `stats` 请求增加，`frames.rendered` 保持
+  `5`，`registered_timers=0`，RSS `118,868 KiB`。触摸、浮动屏幕键盘、控制中心
+  （指针点顶栏按钮，`control_center.open=true`）和电源键 `Off`/`Active` 均通过；
+  截图 `/tmp/neko-rework-osk.png`、`/tmp/neko-rework-cc.png`、
+  `/tmp/neko-rework-after-power.png`。
