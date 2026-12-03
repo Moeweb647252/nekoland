@@ -52,7 +52,6 @@ pub enum StageCmd {
         first: Entity,
         second: Entity,
         ratio: crate::stage::Ratio,
-        focus: Option<Side>,
     },
     SetSplitRatio {
         output: Entity,

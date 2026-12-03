@@ -606,6 +606,8 @@ accept/read/flush 轮次不算空闲唤醒。
 - `ClientMsg` 收口为 spec 02 §4.1 的 11 项；删掉不在 spec 里的 `Focus`、
   `Raised`、`MoveToOutput`。焦点和 raise 由 shell 在 `InteractedWith` /
   `Mapped` / `ActivateRequest` 后处理；窗口映射不再由 bin 主动 raise。
+- `StageCmd::Split` 删掉多出的 `focus` 字段；分屏焦点仍由
+  `RestoreSplitFromOverview { focused }` 表达，命令形状回到 02 §4.1。
 - 实现 spec 02 §4.1 的 `KeyAction`：bin 只发送命中的 `BindingAction`，
   快捷键的舞台、关闭、Launchpad/窗口列表和画布平移由 shell 的 key system 处理。
 - `reassign_window_output` 收口到 shell：`Shell::despawn` 把输出上的窗口
@@ -620,7 +622,7 @@ accept/read/flush 轮次不算空闲唤醒。
 - 全量验证通过：workspace 测试（m0 16、m2 17、m3 14、m4 8、m5 24、m6 10、
   shell 88、u0 1）和唤醒测试；`cargo fmt --check`、全量
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。
-- 本轮交叉编译的 stripped 二进制为 `15,094,528` bytes，sha256
-  `91f02ad692d4ad5d645cf638306729cdf1f197dda590b6f3b565c0279e917b61`。
+- 本轮交叉编译的 stripped 二进制为 `15,094,504` bytes，sha256
+  `922b569e3a1ff1cb957ba5c3d74379f1e614dde6f5d108adfe44d8113b7b4600`。
   真机当前停在 Android 16（ADB `10.2.0.6:5555`，SSH/nekoland 未运行），
   尚未部署这一版；等设备切回 Debian 后再做一次最终真机复测。

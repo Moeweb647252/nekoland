@@ -241,7 +241,6 @@ fn apply_stage_split_command(
             first,
             second,
             ratio,
-            focus,
         } => {
             raise_window(*first, stacking);
             enter_split(
@@ -249,7 +248,7 @@ fn apply_stage_split_command(
                 *first,
                 *second,
                 *ratio,
-                focus.as_ref(),
+                None,
                 "split",
                 stages,
                 areas,

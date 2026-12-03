@@ -450,7 +450,6 @@ impl Nekoland {
             first,
             second,
             ratio,
-            focus: None,
         });
         nekoland_ipc::Response::empty(id)
     }
