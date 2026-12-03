@@ -478,7 +478,6 @@ impl Nekoland {
         self.rearm_timer();
         let _ = self.dh.flush_clients();
         self.debug.stats.loop_iterations = self.debug.stats.loop_iterations.saturating_add(1);
-        self.shell.begin_loop_iteration();
     }
 
     fn dispatch_backend_timer(&mut self, key: nekoland_shell::ops::TimerKey) {

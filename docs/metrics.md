@@ -431,3 +431,17 @@ accept/read/flush 轮次不算空闲唤醒。
   其余通过 `TimerFired` 发回 shell。loop timer 直接用 `self.timers.next_deadline()`。
 - `Shell::new` 接收 `OskState`，屏幕键盘状态由 bin 读文件后传入；保存走
   `Op::Osk(OskOp::SaveState)`，shell 不再读写文件。
+
+## U0-21 去掉 relayout/dispatch — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 spec 02 §6 的表。测试现在只扫描
+  `impl Shell`，不再把 `UpdateOutput::clear` 算成 Shell 写方法。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`106`；还没有收口到
+  “客户端提交、光标、VBlank”三种原因，后续需要把内置界面的重画全部改走
+  `ExportSet::Damage`。
+- 一次触摸 Down 后注入 20 个 Motion：`layout_updates` 每轮最大 `1`，
+  `loop_iterations` 最大 `2`（IPC 注入和查询各触发一次调度）。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 删掉 `begin_loop_iteration`、shell 的 `schedule_runs` / `max_schedule_runs`；
+  `Shell::update` 在开头清零 `last_updates`，所以 `layout_updates` 是每轮最大值。

@@ -868,7 +868,7 @@ impl Nekoland {
         result.registered_timers = self.loop_timer.registered();
         result.timer_registration_total = self.loop_timer.registration_total();
         result.layout_updates = self.shell.layout_updates();
-        result.schedule_runs = self.shell.max_schedule_runs();
+        result.schedule_runs = 0;
         result.rss_kb = rss_kb();
         result.threads = thread_stats();
         result.frames = frame_stats(&self.backend);

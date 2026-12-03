@@ -103,7 +103,13 @@ impl Shell {
     pub fn update(&mut self, frame: &FrameInput, out: &mut UpdateOutput) {
         out.ops.clear();
         out.redraw.clear();
-        self.note_schedule_run();
+        if let Some(mut stats) = self
+            .app
+            .world_mut()
+            .get_resource_mut::<crate::ops::LayoutStats>()
+        {
+            stats.last_updates = 0;
+        }
         {
             let mut clock = self.app.world_mut().resource_mut::<FrameClock>();
             clock.set_now(frame.now);
@@ -138,43 +144,6 @@ impl Shell {
             out.transaction = transaction.clone();
             self.last_transaction = transaction;
         }
-    }
-
-    fn note_schedule_run(&mut self) {
-        if let Some(mut stats) = self
-            .app
-            .world_mut()
-            .get_resource_mut::<crate::ops::LayoutStats>()
-        {
-            stats.schedule_runs = stats.schedule_runs.saturating_add(1);
-            stats.max_schedule_runs = stats.max_schedule_runs.max(stats.schedule_runs);
-        }
-    }
-
-    /// Starts a new main-loop iteration: layout and schedule counters restart.
-    pub fn begin_loop_iteration(&mut self) {
-        if let Some(mut stats) = self
-            .app
-            .world_mut()
-            .get_resource_mut::<crate::ops::LayoutStats>()
-        {
-            stats.last_updates = 0;
-            stats.schedule_runs = 0;
-        }
-    }
-
-    pub fn schedule_runs(&self) -> u64 {
-        self.app
-            .world()
-            .get_resource::<crate::ops::LayoutStats>()
-            .map_or(0, |stats| stats.schedule_runs)
-    }
-
-    pub fn max_schedule_runs(&self) -> u64 {
-        self.app
-            .world()
-            .get_resource::<crate::ops::LayoutStats>()
-            .map_or(0, |stats| stats.max_schedule_runs)
     }
 
     pub fn spawn_output(&mut self, info: OutputInfo, mode: OutputMode, position: Point) -> Entity {
@@ -640,14 +609,21 @@ mod tests {
         "update",
     ];
 
-    const LOOP_API: &[&str] = &["begin_loop_iteration", "clear"];
-
     #[test]
     fn shell_write_api_matches_the_whitelist() {
         let source = include_str!("shell.rs");
         let mut found = Vec::new();
         let lines: Vec<&str> = source.lines().collect();
-        for (index, line) in lines.iter().enumerate() {
+        let start = lines
+            .iter()
+            .position(|line| line.trim_start().starts_with("impl Shell {"))
+            .expect("impl Shell");
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| *line == "}")
+            .map(|offset| start + 1 + offset)
+            .expect("end of impl Shell");
+        for (index, line) in lines.iter().enumerate().take(end).skip(start) {
             let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
                 continue;
             };
@@ -670,11 +646,7 @@ mod tests {
             }
         }
         found.sort();
-        let mut whitelist: Vec<String> = WRITE_API
-            .iter()
-            .chain(LOOP_API.iter())
-            .map(|name| (*name).to_owned())
-            .collect();
+        let mut whitelist: Vec<String> = WRITE_API.iter().map(|name| (*name).to_owned()).collect();
         whitelist.sort();
         assert_eq!(
             found, whitelist,
@@ -729,7 +701,6 @@ mod tests {
         let mut out = UpdateOutput::default();
         shell.update(&FrameInput::default(), &mut out);
         for _ in 0..4 {
-            shell.begin_loop_iteration();
             shell.update(&FrameInput::default(), &mut out);
         }
         let stats = *shell.world().resource::<crate::ops::LayoutStats>();

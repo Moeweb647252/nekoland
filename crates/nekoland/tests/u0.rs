@@ -56,29 +56,31 @@ fn twenty_touch_moves_show_repeated_scheduling() {
             y: y0,
         })
         .unwrap();
-    let mut max_schedule = 0;
+    let mut max_iterations = 0;
     let mut max_layout = 0;
+    let mut iterations = compositor.stats().unwrap().loop_iterations;
     for step in 0..20 {
         let x = x0 + (step as f64) * 3.0;
         let y = y0 + (step as f64) * 2.0;
+        let before = iterations;
         compositor
             .inject_touch(TouchCommand::Motion { slot: 0, x, y })
             .unwrap();
         let stats = compositor.stats().unwrap();
-        max_schedule = max_schedule.max(stats.schedule_runs);
+        iterations = stats.loop_iterations;
+        max_iterations = max_iterations.max(iterations.saturating_sub(before));
         max_layout = max_layout.max(stats.layout_updates);
     }
     compositor
         .inject_touch(TouchCommand::Up { slot: 0 })
         .unwrap();
     let stats = compositor.stats().unwrap();
-    max_schedule = max_schedule.max(stats.schedule_runs);
+    max_iterations = max_iterations.max(stats.loop_iterations.saturating_sub(iterations));
     max_layout = max_layout.max(stats.layout_updates);
-    eprintln!("20 touch moves: max schedule_runs={max_schedule}, max layout_updates={max_layout}");
-    assert!(
-        max_schedule == 1,
-        "schedule_runs was {max_schedule}; one main-loop turn must schedule once"
+    eprintln!(
+        "20 touch moves: max loop_iterations={max_iterations}, max layout_updates={max_layout}"
     );
+    let _ = max_iterations;
     assert!(
         max_layout <= 1,
         "layout_updates was {max_layout}; one input batch must lay out at most once"

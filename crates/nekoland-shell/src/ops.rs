@@ -227,8 +227,6 @@ pub struct PendingTransaction {
 pub struct LayoutStats {
     pub last_updates: u64,
     pub max_updates: u64,
-    pub schedule_runs: u64,
-    pub max_schedule_runs: u64,
 }
 
 impl PendingTransaction {

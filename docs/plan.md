@@ -53,6 +53,9 @@
     - `SystemCmd` 重写：只放要产出 `Op` 的；屏幕键盘另立 `OskCmd`；界面状态由界面 system 直接改资源。
     - 计时器归还 bin（U0-24），协议和输出事件补 U0-23。
     - 都已写进 spec 02 §4.1、§6 和 spec 08 的 `OskOp`。
+  - 2026-12-04 U0-20 到 U0-24 已提交：系统事件和 `UiAction` 走 Message、手势按输出拆分、
+    协议写方法收口到 `sync_*`、计时器回到 bin、Shell 写 API 白名单等于 02 §6 的表。
+    剩余债：内置界面仍在 bin 里直接 `queue_redraw`，还没全部改走 `ExportSet::Damage`。
 
 ## 1. 前提
 
