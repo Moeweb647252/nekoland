@@ -477,3 +477,18 @@ accept/read/flush 轮次不算空闲唤醒。
 - 全量测试通过：workspace 所有测试（含 m0 16、m2 17、m3 14、m4 8、m5 24、
   m6 10、shell 87）全绿；`cargo fmt --check` 和
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## U0 follow-up 真机部署 — 2026-12-04
+
+- 部署二进制：stripped `15,094,552` bytes，`sha256
+  4cdd973d15d25be3d5be7615cbc745c2d6497eb50a8b81d8853fbc74296663e8`；
+  旧版本备份为 `/opt/nekoland/bin/nekoland.bak-u0-followup`。
+- DSI-1 `1200x2000` 正常出图；静态 5 秒前后 `loop_iterations` 只增加
+  `stats` 请求的两次，`frames.rendered` 保持 `14`，RSS `127,748 KiB`，
+  无 DSI IRQ/超时日志。
+- 屏幕键盘：`osk toggle` 打开后截图为
+  `/tmp/neko-osk.png`；触摸形态按钮 `(1184, 1400)` 后，
+  `/tmp/neko-osk-picker2.png` 显示浮动/停靠/分离三项，验证了 OSK 触点由
+  shell 处理。
+- 电源键：`tap` 后 `power.state=Off`，再次 `tap` 恢复 `Active`；
+  `/tmp/neko-after-power.png` 仍显示完整顶栏、画布和键盘，不是纯黑。
