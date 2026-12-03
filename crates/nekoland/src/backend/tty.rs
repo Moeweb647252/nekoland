@@ -87,6 +87,8 @@ impl TtyOutput {
     )> {
         if capture_needed {
             self.capture_frame(renderer, elements, clear_color)?;
+        } else {
+            self.capture_age = 0;
         }
         let result =
             self.compositor
