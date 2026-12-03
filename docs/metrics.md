@@ -541,6 +541,9 @@ accept/read/flush 轮次不算空闲唤醒。
   请求，`frames.rendered` 保持 `3`，`armed_timers` 为空；RSS `116,572 KiB`。
 - 触摸 `(600, 1000)` 和 `osk toggle` 后截图 `/tmp/neko-u0-osk.png` 显示
   浮动键盘完整；`layout_updates` 保持 `1`，RSS `128,504 KiB`。
+- 指针点顶栏控制中心按钮后打开，截图 `/tmp/neko-u0-cc.png` 显示
+  Wi-Fi/蓝牙/勿扰/键盘、亮度和音量控件；再次点击后
+  `control_center.open=false`、`progress=0.0`。
 - 电源键 `tap` 后 `power.state=Off`，再次 `tap` 恢复 `Active`；
   截图 `/tmp/neko-u0-after-power.png` 仍是完整顶栏和画布，不是纯黑。
 - `dmesg` 无 `Wait DSI` / `failed to switch cmd mode` / DSI 超时；
