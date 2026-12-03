@@ -658,7 +658,7 @@ mod tests {
     fn input_device_messages_update_capabilities() {
         let mut shell = crate::Shell::new(
             crate::config::Config::default(),
-            crate::time::ClockMode::Manual,
+            crate::osk::OskState::default(),
         );
         let output = shell.spawn_output(
             crate::components::OutputInfo {

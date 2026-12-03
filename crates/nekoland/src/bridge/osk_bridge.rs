@@ -36,13 +36,13 @@ pub(super) fn begin_osk_key_press(
         },
     ));
     if !alternates.is_empty() {
-        state.shell.timer_mut().arm(
+        state.timers.arm(
             nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
             now + Duration::from_millis(long_press_ms as u64),
         );
     }
     if backspace {
-        state.shell.timer_mut().arm(
+        state.timers.arm(
             nekoland_shell::ops::TimerKey::KeyRepeat,
             now + Duration::from_millis(repeat_delay),
         );
@@ -146,7 +146,7 @@ pub(crate) fn osk_key_repeat(state: &mut Nekoland) {
         .get_resource::<nekoland_shell::ShellConfig>()
         .map(|config| 1000 / config.0.input.keyboard.repeat_rate.max(1) as u64)
         .unwrap_or(60);
-    state.shell.timer_mut().arm(
+    state.timers.arm(
         nekoland_shell::ops::TimerKey::KeyRepeat,
         now + Duration::from_millis(delay.max(16)),
     );

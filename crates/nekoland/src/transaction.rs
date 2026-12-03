@@ -156,8 +156,8 @@ pub fn record_configures(
     }
     let id = active.id;
     let key = TimerKey::TransactionDeadline(id);
-    if !state.shell.timer_mut().has(&key) {
-        state.shell.arm_timer(key, DEADLINE);
+    if !state.timers.has(&key) {
+        state.arm_timer_after(key, DEADLINE);
     }
 }
 
@@ -237,8 +237,7 @@ pub fn finish(state: &mut Nekoland, why: &str) {
         return;
     };
     state
-        .shell
-        .timer_mut()
+        .timers
         .disarm(&TimerKey::TransactionDeadline(active.id));
     state
         .shell

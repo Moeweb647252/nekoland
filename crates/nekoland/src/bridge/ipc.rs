@@ -155,7 +155,6 @@ impl Nekoland {
             return nekoland_ipc::Response::err(id, "clock advance requires manual clock");
         }
         self.clock.manual += Duration::from_millis(ms);
-        self.shell.advance_clock(Duration::from_millis(ms));
         nekoland_ipc::Response::empty(id)
     }
 
@@ -865,7 +864,7 @@ impl Nekoland {
 
     fn stats_json(&mut self) -> Stats {
         let mut result = self.debug.stats.clone();
-        result.armed_timers = self.shell.timer_mut().armed_names();
+        result.armed_timers = self.timers.armed_names();
         result.registered_timers = self.loop_timer.registered();
         result.timer_registration_total = self.loop_timer.registration_total();
         result.layout_updates = self.shell.layout_updates();

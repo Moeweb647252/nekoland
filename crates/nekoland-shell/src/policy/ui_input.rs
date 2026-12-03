@@ -569,15 +569,15 @@ pub fn translate_ui_actions(params: UiActionParams) {
             UiAction::CloseOsd => osd.visible = false,
             UiAction::OskKey(key) => {
                 let outcome = osk.release_key(key, std::time::Duration::ZERO);
-                ops.push(Op::ApplyOskOutcome(outcome));
+                ops.push(Op::Osk(crate::ops::OskOp::Outcome(outcome)));
             }
             UiAction::OskAlternate(index) => {
                 osk.set_alternate_selected(index);
                 if let Some(popup) = osk.alternate.take()
                     && let Some(option) = popup.options.get(index)
                 {
-                    ops.push(Op::ApplyOskOutcome(crate::osk::OskOutcome::Commit(
-                        option.clone(),
+                    ops.push(Op::Osk(crate::ops::OskOp::Outcome(
+                        crate::osk::OskOutcome::Commit(option.clone()),
                     )));
                 }
             }

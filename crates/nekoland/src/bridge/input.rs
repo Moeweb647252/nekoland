@@ -986,8 +986,7 @@ fn pointer_top_edge_dwell(state: &mut Nekoland, output: Entity, y: f64) {
     if !fullscreen || reveal_visible || !in_top_edge {
         if state.top_edge_dwell_armed {
             state
-                .shell
-                .timer_mut()
+                .timers
                 .disarm(&nekoland_shell::ops::TimerKey::TopEdgeDwell);
             state.top_edge_dwell_armed = false;
         }
@@ -995,7 +994,7 @@ fn pointer_top_edge_dwell(state: &mut Nekoland, output: Entity, y: f64) {
     }
     if !state.top_edge_dwell_armed {
         state.top_edge_dwell_armed = true;
-        state.shell.arm_timer(
+        state.arm_timer_after(
             nekoland_shell::ops::TimerKey::TopEdgeDwell,
             Duration::from_millis(500),
         );

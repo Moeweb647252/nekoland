@@ -256,9 +256,9 @@ fn refresh_window_list(
     if repaint_delay.is_zero() {
         state.queue_redraw(output);
     } else if repaint_delay != std::time::Duration::MAX {
-        state.shell.arm_timer(key, repaint_delay);
+        state.arm_timer_after(key, repaint_delay);
     } else {
-        state.shell.timer_mut().disarm(&key);
+        state.timers.disarm(&key);
     }
 }
 

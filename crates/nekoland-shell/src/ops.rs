@@ -133,8 +133,7 @@ pub enum Op {
     SetBacklight(f32),
     SetVolume(f64),
     Dbus(DbusRequest),
-    ApplyOskOutcome(crate::osk::OskOutcome),
-    SaveOskState,
+    Osk(OskOp),
     SetPower(PowerState),
     StartLocker,
     RotateOutput {
@@ -163,6 +162,12 @@ pub enum Op {
     },
     ReloadConfig,
     Quit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OskOp {
+    Outcome(crate::osk::OskOutcome),
+    SaveState(crate::osk::OskState),
 }
 
 #[derive(Resource, Debug, Clone, Default, PartialEq)]

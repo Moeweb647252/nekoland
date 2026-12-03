@@ -417,3 +417,17 @@ accept/read/flush 轮次不算空闲唤醒。
   `ClientMsg::TransactionFinished`。
 - 音量键改发 `SystemMsg::VolumeKey`，重复由 shell 的 `VolumeRepeat` timer 处理；
   传感器改发 `SystemMsg::Orientation`；VT 切走/切回发 `SystemMsg::SessionActive`。
+
+## U0-24 计时器归还 bin — 2026-12-04
+
+- `shell_write_api` 白名单长度：`15`（Shell 的 13 个写方法、`begin_loop_iteration`，
+  以及测试误收进 `shell.rs` 的 `UpdateOutput::clear`）。timer/clock/file 方法已删除。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`106`。
+- 一次触摸 Down 后注入 20 个 Motion：`schedule_runs` 每轮最大 `1`，排版每轮最多 `1` 次。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- `TimerService` 放回 `Nekoland`；`Shell::update` 只把 `Op::ArmTimer` / `Op::DisarmTimer`
+  写进 `UpdateOutput.ops`。bin 在 `after_dispatch` 里取到期的 timer，后端 timer 直接处理，
+  其余通过 `TimerFired` 发回 shell。loop timer 直接用 `self.timers.next_deadline()`。
+- `Shell::new` 接收 `OskState`，屏幕键盘状态由 bin 读文件后传入；保存走
+  `Op::Osk(OskOp::SaveState)`，shell 不再读写文件。

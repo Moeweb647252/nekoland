@@ -114,9 +114,9 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                 }
             }
             nekoland_shell::ops::Op::ArmTimer(key, duration) => {
-                state.shell.arm_timer(key, duration);
+                state.arm_timer_after(key, duration);
             }
-            nekoland_shell::ops::Op::DisarmTimer(key) => state.shell.timer_mut().disarm(&key),
+            nekoland_shell::ops::Op::DisarmTimer(key) => state.timers.disarm(&key),
             nekoland_shell::ops::Op::GesturePause(_) => {}
             nekoland_shell::ops::Op::LongPress(slot) => {
                 crate::bridge::osk_long_press(state, slot);
@@ -142,20 +142,24 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::Dbus(request) => {
                 crate::dbus::send(state, dbus_request(request));
             }
-            nekoland_shell::ops::Op::ApplyOskOutcome(outcome) => {
-                let output = state.outputs.first().map(|(entity, _)| *entity);
-                if let Some(output) = output {
-                    crate::bridge::apply_osk_outcome(state, output, outcome);
+            nekoland_shell::ops::Op::Osk(op) => match op {
+                nekoland_shell::ops::OskOp::Outcome(outcome) => {
+                    let output = state.outputs.first().map(|(entity, _)| *entity);
+                    if let Some(output) = output {
+                        crate::bridge::apply_osk_outcome(state, output, outcome);
+                    }
                 }
-            }
-            nekoland_shell::ops::Op::SaveOskState => {
-                if let Err(error) = state.shell.save_osk_state() {
-                    tracing::warn!(%error, "failed to save OSK state");
+                nekoland_shell::ops::OskOp::SaveState(saved) => {
+                    if let Some(path) = nekoland_shell::osk::state_path()
+                        && let Err(error) = nekoland_shell::osk::save_state(&path, saved)
+                    {
+                        tracing::warn!(%error, "failed to save OSK state");
+                    }
+                    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
+                        crate::bridge::refresh_osk_work_area(state, output);
+                    }
                 }
-                if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-                    crate::bridge::refresh_osk_work_area(state, output);
-                }
-            }
+            },
             nekoland_shell::ops::Op::SetPower(next) => {
                 crate::power::set_state(state, next);
             }

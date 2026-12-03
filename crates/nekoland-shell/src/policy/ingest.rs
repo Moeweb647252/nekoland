@@ -410,7 +410,7 @@ pub fn ingest_osk_messages(
             OskMsg::KeyPress { key, .. } => osk.set_pressed(Some(*key)),
             OskMsg::KeyRelease { key, time } => {
                 let outcome = osk.release_key(*key, *time);
-                ops.push(Op::ApplyOskOutcome(outcome));
+                ops.push(Op::Osk(crate::ops::OskOp::Outcome(outcome)));
             }
             OskMsg::ClearPressed => osk.set_pressed(None),
             OskMsg::ShowAlternates { key, screen } => {

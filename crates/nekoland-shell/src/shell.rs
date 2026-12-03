@@ -6,8 +6,8 @@ use bevy_ecs::prelude::*;
 use crate::{
     components::*,
     geometry::{Point, Rect, Size},
-    ops::{Op, PendingOps, RedrawRequest, TimerKey},
-    time::{FrameClock, TimerFired, TimerService},
+    ops::{Op, PendingOps, RedrawRequest},
+    time::FrameClock,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -52,16 +52,13 @@ impl UpdateOutput {
 
 pub struct Shell {
     app: App,
-    timers: TimerService,
-    pending_backend: Vec<TimerKey>,
     last_transaction: Option<crate::ops::PendingTransaction>,
 }
 
 impl Shell {
-    pub fn new(config: nekoland_config::Config, clock: crate::time::ClockMode) -> Self {
+    pub fn new(config: nekoland_config::Config, saved: crate::osk::OskState) -> Self {
         let mut app = crate::shell_app();
-        let timers = TimerService::default();
-        app.insert_resource(FrameClock::new(clock));
+        app.insert_resource(FrameClock::default());
         app.insert_resource(crate::ShellConfig(config.clone()));
         let now = app.world().resource::<FrameClock>().now;
         app.world_mut()
@@ -77,13 +74,12 @@ impl Shell {
             let mut osk = app.world_mut().resource_mut::<crate::osk::Osk>();
             osk.load_user_overrides();
             osk.apply_config(&config);
+            osk.apply_state(saved);
         }
         app.finish();
         app.cleanup();
         Self {
             app,
-            timers,
-            pending_backend: Vec::new(),
             last_transaction: None,
         }
     }
@@ -100,37 +96,8 @@ impl Shell {
         self.app.world_mut().write_message(msg);
     }
 
-    pub fn timer(&self) -> &TimerService {
-        &self.timers
-    }
-
-    pub fn timer_mut(&mut self) -> &mut TimerService {
-        &mut self.timers
-    }
-
     pub fn clock(&self) -> Duration {
         self.app.world().resource::<FrameClock>().now
-    }
-
-    pub fn set_clock_now(&mut self, now: Duration) {
-        self.app
-            .world_mut()
-            .resource_mut::<FrameClock>()
-            .set_now(now);
-    }
-
-    pub fn advance_clock(&mut self, by: Duration) {
-        self.app
-            .world_mut()
-            .resource_mut::<FrameClock>()
-            .advance(by);
-    }
-
-    pub fn set_next_present(&mut self, output: Entity, at: Duration) {
-        self.app
-            .world_mut()
-            .resource_mut::<FrameClock>()
-            .set_next_present(output, at);
     }
 
     pub fn update(&mut self, frame: &FrameInput, out: &mut UpdateOutput) {
@@ -144,23 +111,9 @@ impl Shell {
                 clock.set_next_present(*output, *at);
             }
         }
-        let due = self.timers.remove_due(frame.now);
-        self.collect_backend_timers(&due);
-        for key in due {
-            self.app.world_mut().write_message(TimerFired(key));
-        }
         self.app.update();
-        let now = self.clock();
         let ops = self.app.world_mut().resource_mut::<PendingOps>().take();
-        let mut external = Vec::new();
-        for op in ops {
-            match op {
-                Op::ArmTimer(key, delay) => self.timers.arm(key, now + delay),
-                Op::DisarmTimer(key) => self.timers.disarm(&key),
-                other => external.push(other),
-            }
-        }
-        out.ops.extend(external);
+        out.ops.extend(ops);
         out.redraw
             .extend(self.app.world_mut().resource_mut::<RedrawRequest>().take());
         out.configures.extend(
@@ -222,58 +175,6 @@ impl Shell {
             .world()
             .get_resource::<crate::ops::LayoutStats>()
             .map_or(0, |stats| stats.max_schedule_runs)
-    }
-
-    pub fn fire_due_timers(&mut self, now: Duration) -> Vec<TimerKey> {
-        self.timers.remove_due(now)
-    }
-
-    /// Removes all due timers and queues their `TimerFired` messages so the
-    /// next `update()` can run the matching policy systems.
-    pub fn take_due_timers(&mut self, now: Duration) -> Vec<TimerKey> {
-        let due = self.timers.remove_due(now);
-        self.collect_backend_timers(&due);
-        for key in &due {
-            self.deliver_timer(key.clone());
-        }
-        due
-    }
-
-    fn collect_backend_timers(&mut self, due: &[TimerKey]) {
-        self.pending_backend.extend(
-            due.iter()
-                .filter(|key| {
-                    matches!(
-                        key,
-                        TimerKey::HeadlessVBlank(_)
-                            | TimerKey::EstimatedVBlank(_)
-                            | TimerKey::TransactionDeadline(_)
-                            | TimerKey::Debounce(_)
-                    )
-                })
-                .cloned(),
-        );
-    }
-
-    pub fn deliver_timer(&mut self, key: TimerKey) {
-        self.app.world_mut().write_message(TimerFired(key));
-    }
-
-    pub fn drain_backend_timers(&mut self, _now: Duration) -> Vec<TimerKey> {
-        std::mem::take(&mut self.pending_backend)
-    }
-
-    pub fn next_timer_deadline(&self) -> Option<Duration> {
-        self.timers.next_deadline()
-    }
-
-    pub fn arm_timer(&mut self, key: TimerKey, delay: Duration) {
-        let now = self.clock();
-        self.timers.arm(key, now + delay);
-    }
-
-    pub fn arm_timer_at(&mut self, key: TimerKey, at: Duration) {
-        self.timers.arm(key, at);
     }
 
     pub fn spawn_output(&mut self, info: OutputInfo, mode: OutputMode, position: Point) -> Entity {
@@ -439,28 +340,6 @@ impl Shell {
         {
             world.entity_mut(entity).insert(OutputPosition(position));
         }
-    }
-
-    pub fn load_osk_state(&mut self) {
-        let Some(path) = crate::osk::state_path() else {
-            return;
-        };
-        let Ok(state) = crate::osk::load_state(&path) else {
-            return;
-        };
-        if let Some(mut osk) = self.app.world_mut().get_resource_mut::<crate::osk::Osk>() {
-            osk.apply_state(state);
-        }
-    }
-
-    pub fn save_osk_state(&self) -> Result<(), String> {
-        let Some(osk) = self.resource::<crate::osk::Osk>() else {
-            return Ok(());
-        };
-        let Some(path) = crate::osk::state_path() else {
-            return Ok(());
-        };
-        crate::osk::save_state(&path, osk.state())
     }
 
     pub fn mark_configured(&mut self, entity: Entity, rect: Rect, states: TargetStates) {
@@ -761,21 +640,7 @@ mod tests {
         "update",
     ];
 
-    const LOOP_API: &[&str] = &[
-        "advance_clock",
-        "arm_timer",
-        "arm_timer_at",
-        "begin_loop_iteration",
-        "clear",
-        "deliver_timer",
-        "drain_backend_timers",
-        "fire_due_timers",
-        "load_osk_state",
-        "set_clock_now",
-        "set_next_present",
-        "take_due_timers",
-        "timer_mut",
-    ];
+    const LOOP_API: &[&str] = &["begin_loop_iteration", "clear"];
 
     #[test]
     fn shell_write_api_matches_the_whitelist() {
@@ -818,10 +683,13 @@ mod tests {
     }
 
     use super::*;
-    use crate::{ops::TimerKey, time::ClockMode};
+    use crate::ops::TimerKey;
 
     fn shell() -> Shell {
-        Shell::new(nekoland_config::Config::default(), ClockMode::Manual)
+        Shell::new(
+            nekoland_config::Config::default(),
+            crate::osk::OskState::default(),
+        )
     }
 
     #[test]
@@ -866,38 +734,6 @@ mod tests {
         }
         let stats = *shell.world().resource::<crate::ops::LayoutStats>();
         assert_eq!(stats.last_updates, 0);
-    }
-
-    #[test]
-    fn timer_messages_are_due_once() {
-        let mut shell = shell();
-        shell
-            .timer_mut()
-            .arm(TimerKey::Clock, Duration::from_millis(10));
-        let fired = shell.fire_due_timers(Duration::from_millis(10));
-        assert_eq!(fired, vec![TimerKey::Clock]);
-        assert_eq!(shell.timer().armed_count(), 0);
-    }
-
-    #[test]
-    fn due_timers_are_delivered_before_the_next_update() {
-        let mut shell = shell();
-        shell
-            .timer_mut()
-            .arm(TimerKey::Clock, Duration::from_millis(10));
-        let due = shell.take_due_timers(Duration::from_millis(10));
-        assert_eq!(due, vec![TimerKey::Clock]);
-        assert_eq!(shell.timer().armed_count(), 0);
-
-        let mut out = UpdateOutput::default();
-        shell.update(
-            &FrameInput {
-                now: Duration::from_millis(10),
-                next_present: Vec::new(),
-            },
-            &mut out,
-        );
-        assert!(shell.world().resource::<FrameClock>().now >= Duration::from_millis(10));
     }
 
     #[test]
@@ -969,9 +805,16 @@ mod tests {
             .0
             .power
             .menu_hold_ms as u64;
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, crate::ops::Op::ArmTimer(TimerKey::PowerButtonHold, _)))
+        );
+        let _ = delay;
+        shell.send(crate::time::TimerFired(TimerKey::PowerButtonHold));
         shell.update(
             &FrameInput {
-                now: Duration::from_millis(delay),
+                now: Duration::from_millis(10),
                 next_present: Vec::new(),
             },
             &mut out,
@@ -991,9 +834,11 @@ mod tests {
             .0
             .power
             .menu_hold_ms as u64;
+        let _ = delay;
+        shell.send(crate::time::TimerFired(TimerKey::PowerButtonHold));
         shell.update(
             &FrameInput {
-                now: Duration::from_millis(delay),
+                now: Duration::from_millis(10),
                 next_present: Vec::new(),
             },
             &mut out,

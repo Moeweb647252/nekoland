@@ -88,11 +88,11 @@ fn install_config_watcher(state: &mut Nekoland) -> anyhow::Result<()> {
                     }
                 }
                 if dirty {
-                    state.shell.arm_timer(
+                    state.timers.arm(
                         nekoland_shell::ops::TimerKey::Debounce(
                             nekoland_shell::ops::Debounce::Config,
                         ),
-                        Duration::from_millis(100),
+                        state.clock_now() + Duration::from_millis(100),
                     );
                 }
             }
@@ -150,11 +150,11 @@ fn install_app_watcher(state: &mut Nekoland) -> anyhow::Result<()> {
                     }
                 }
                 if dirty {
-                    state.shell.arm_timer(
+                    state.timers.arm(
                         nekoland_shell::ops::TimerKey::Debounce(
                             nekoland_shell::ops::Debounce::Apps,
                         ),
-                        Duration::from_millis(100),
+                        state.clock_now() + Duration::from_millis(100),
                     );
                 }
             }
@@ -307,6 +307,7 @@ fn start_services(state: &mut Nekoland, config: &nekoland_config::Config) -> any
 
 pub struct Nekoland {
     pub shell: nekoland_shell::Shell,
+    pub timers: nekoland_shell::time::TimerService,
     pub handles: crate::handles::Handles,
     pub proto: Protocols,
     pub seat: Seat<Self>,
@@ -348,12 +349,10 @@ impl Nekoland {
 
         let backend = create_backend(&config, options, &dh)?;
         let proto = configure_graphics_protocols(&dh, &backend, Protocols::new(&dh))?;
-        let clock = match options.clock {
-            ClockKind::Real => nekoland_shell::time::ClockMode::Real,
-            ClockKind::Manual => nekoland_shell::time::ClockMode::Manual,
-        };
-        let mut shell = nekoland_shell::Shell::new(config.clone(), clock);
-        shell.load_osk_state();
+        let saved_osk = nekoland_shell::osk::state_path()
+            .and_then(|path| nekoland_shell::osk::load_state(&path).ok())
+            .unwrap_or_default();
+        let mut shell = nekoland_shell::Shell::new(config.clone(), saved_osk);
 
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
@@ -415,6 +414,7 @@ impl Nekoland {
     fn from_init(init: NekolandInit) -> Self {
         Self {
             shell: init.shell,
+            timers: nekoland_shell::time::TimerService::default(),
             handles: crate::handles::Handles::default(),
             proto: init.proto,
             seat: init.seat,
@@ -462,12 +462,12 @@ impl Nekoland {
         crate::bridge::process_activity(self);
         crate::bridge::process_pending_ui_actions(self);
         let now = self.clock_now();
+        for key in self.timers.remove_due(now) {
+            self.dispatch_backend_timer(key);
+        }
         let next_present = self.frame_next_present();
         let frame = nekoland_shell::FrameInput { now, next_present };
         self.shell.update(&frame, &mut self.shell_out);
-        for key in self.shell.drain_backend_timers(now) {
-            self.dispatch_backend_timer(key);
-        }
         crate::runtime::focus(self);
         crate::bridge::log_keyboard_focus(self);
         crate::bridge::apply_update(self);
@@ -513,7 +513,7 @@ impl Nekoland {
                     self.queue_redraw(output);
                 }
             }
-            other => crate::bridge::dispatch_timer(self, other),
+            other => self.shell.send(nekoland_shell::time::TimerFired(other)),
         }
     }
 
@@ -523,7 +523,7 @@ impl Nekoland {
 
     pub fn clock_now(&self) -> Duration {
         match self.clock.kind {
-            ClockKind::Manual => self.shell.clock(),
+            ClockKind::Manual => self.clock.manual,
             ClockKind::Real => nekoland_shell::time::monotonic_now(),
         }
     }
@@ -531,6 +531,11 @@ impl Nekoland {
     pub fn note_activity(&mut self) {
         self.power.last_activity = self.clock_now();
         self.power.activity_pending = true;
+    }
+
+    pub(crate) fn arm_timer_after(&mut self, key: nekoland_shell::ops::TimerKey, delay: Duration) {
+        let at = self.clock_now() + delay;
+        self.timers.arm(key, at);
     }
 
     fn frame_next_present(&self) -> Vec<(Entity, Duration)> {
@@ -548,7 +553,7 @@ impl Nekoland {
         if self.clock.kind == ClockKind::Manual {
             return;
         }
-        let next = self.shell.timer_mut().next_deadline();
+        let next = self.timers.next_deadline();
         if next.is_none() {
             self.cancel_timer_registration();
             return;
@@ -570,9 +575,7 @@ impl Nekoland {
             Timer::from_duration(next.saturating_sub(now))
         };
         let token = self.lh.insert_source(timer, |_, _, state: &mut Nekoland| {
-            let now = state.clock_now();
             state.on_loop_timer();
-            state.shell.take_due_timers(now);
             TimeoutAction::Drop
         });
         if let Ok(token) = token {

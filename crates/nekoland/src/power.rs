@@ -50,7 +50,7 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
         }
     }
     if next == PowerState::Off || next == PowerState::Suspending {
-        state.shell.timer_mut().clear();
+        state.timers.clear();
         if let Some(handle) = state.seat.get_touch() {
             handle.cancel(state);
         }
@@ -121,17 +121,12 @@ pub fn arm_idle(state: &mut Nekoland) {
         }
         _ => None,
     };
-    state
-        .shell
-        .timer_mut()
-        .disarm(&nekoland_shell::ops::TimerKey::Idle);
+    state.timers.disarm(&nekoland_shell::ops::TimerKey::Idle);
     if inhibited {
         return;
     }
     if let Some(timeout) = timeout {
-        state
-            .shell
-            .arm_timer(nekoland_shell::ops::TimerKey::Idle, timeout);
+        state.arm_timer_after(nekoland_shell::ops::TimerKey::Idle, timeout);
     }
 }
 

@@ -127,7 +127,7 @@ pub(crate) use render::{
     complete_estimated_vblank, present_drm_vblank, present_headless_vblank, screenshot,
 };
 pub(crate) use runtime_bridge::{
-    arm_clock_timer, dispatch_timer, log_keyboard_focus, process_activity, update_idle_inhibition,
+    arm_clock_timer, log_keyboard_focus, process_activity, update_idle_inhibition,
 };
 pub(crate) use session_state::SessionRuntime;
 use switcher::build_switcher;

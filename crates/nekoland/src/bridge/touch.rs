@@ -59,8 +59,7 @@ pub(super) fn finish_ui_touch(
 ) {
     if drag.entity == Entity::PLACEHOLDER {
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         if drag.valid {
             touch_event(state, output, slot.0, end.x, end.y, egui::TouchPhase::End);
@@ -81,12 +80,10 @@ pub(super) fn finish_ui_touch(
     }
     if matches!(drag.action, ui::UiAction::OskKey(_)) {
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
         if drag.valid {
             perform_ui_action(state, output, drag.action);
@@ -410,8 +407,7 @@ fn touch_cancel(
         .collect();
     for (slot, x, y) in top_bar_slots {
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         touch_event(state, output, slot.0, x, y, egui::TouchPhase::Cancel);
     }
@@ -437,8 +433,7 @@ fn touch_cancel(
     state.touch_gestures.ui.clear();
     state.touch_gestures.scroll = None;
     state
-        .shell
-        .timer_mut()
+        .timers
         .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
     state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
         nekoland_shell::policy::OskMsg::ClearPressed,
@@ -483,13 +478,21 @@ fn touch_up(
         && drag.slot == slot
     {
         state.touch_gestures.osk = None;
-        if let Err(error) = state.shell.save_osk_state() {
-            tracing::warn!(%error, "failed to save OSK state");
+        if let Some(osk) = state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::osk::Osk>()
+        {
+            let saved = osk.state();
+            if let Some(path) = nekoland_shell::osk::state_path()
+                && let Err(error) = nekoland_shell::osk::save_state(&path, saved)
+            {
+                tracing::warn!(%error, "failed to save OSK state");
+            }
         }
         state.touch_gestures.ui.remove(&slot);
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state.touch_gestures.ignored.remove(&slot);
         state.touch_gestures.active.remove(&slot);
@@ -736,7 +739,7 @@ fn touch_down_ui(
                 .get_resource::<nekoland_shell::ShellConfig>()
                 .map(|config| config.0.gestures.long_press_ms.max(1) as u64)
                 .unwrap_or(450);
-            state.shell.timer_mut().arm(
+            state.timers.arm(
                 nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
                 now + Duration::from_millis(long_press_ms),
             );
@@ -854,7 +857,7 @@ fn touch_down_ui(
             .get_resource::<nekoland_shell::ShellConfig>()
             .map(|config| config.0.gestures.long_press_ms.max(1) as u64)
             .unwrap_or(450);
-        state.shell.timer_mut().arm(
+        state.timers.arm(
             nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
             now + Duration::from_millis(long_press_ms),
         );
@@ -1143,12 +1146,10 @@ fn update_ui_drag_motion(state: &mut Nekoland, output: Entity, slot: TouchSlot, 
         && y - start.y > nekoland_shell::osk::keyboard_rect(screen, osk).height * 0.3
     {
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
         state.shell.send(nekoland_shell::policy::OskCmd::Hide);
         if let Some(drag) = state.touch_gestures.ui.get_mut(&slot) {
@@ -1177,12 +1178,10 @@ fn update_ui_drag_motion(state: &mut Nekoland, output: Entity, slot: TouchSlot, 
     };
     if new_key != old_key {
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state
-            .shell
-            .timer_mut()
+            .timers
             .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
         if let Some(drag) = state.touch_gestures.ui.get_mut(&slot) {
             drag.valid = new_key.is_some();

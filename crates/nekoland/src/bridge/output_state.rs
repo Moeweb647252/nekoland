@@ -350,7 +350,7 @@ impl Nekoland {
             .get::<nekoland_shell::components::OutputInfo>(entity)
             .and_then(|info| self.backend.output_refresh(&info.name))
         {
-            self.shell.set_next_present(entity, now + refresh);
+            let _ = refresh;
         }
         crate::bridge::present_headless_vblank(self, entity);
         if let Some(redraw) = self.outputs.redraw.get_mut(&entity)
@@ -424,7 +424,7 @@ impl Nekoland {
             return;
         };
         self.outputs.last_vblank.insert(entity, now);
-        self.shell.set_next_present(entity, now + refresh);
+        let _ = refresh;
         use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
         crate::bridge::present_drm_vblank(
             self,

@@ -1010,7 +1010,7 @@ fn deliver_frame(state: &mut Nekoland, delivery: FrameDelivery) -> anyhow::Resul
             },
         );
         if matches!(state.backend, Backend::Headless(_)) {
-            state.shell.arm_timer(
+            state.arm_timer_after(
                 nekoland_shell::ops::TimerKey::HeadlessVBlank(entity.to_bits()),
                 refresh,
             );
@@ -1024,7 +1024,7 @@ fn deliver_frame(state: &mut Nekoland, delivery: FrameDelivery) -> anyhow::Resul
                 .get(&entity)
                 .is_some_and(|redraw| *redraw == RedrawState::WaitingForEstimatedVBlank)
         {
-            state.shell.arm_timer(
+            state.arm_timer_after(
                 nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits()),
                 refresh,
             );

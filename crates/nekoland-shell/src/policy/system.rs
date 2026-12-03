@@ -206,7 +206,7 @@ pub fn apply_osk_commands(
             OskCmd::Toggle => osk.manual_toggle(),
             OskCmd::SetForm(form) => {
                 if osk.set_form(*form) {
-                    ops.push(Op::SaveOskState);
+                    ops.push(Op::Osk(crate::ops::OskOp::SaveState(osk.state())));
                 }
             }
             OskCmd::ToggleFormPicker => {

@@ -17,10 +17,6 @@ pub(crate) fn process_activity(state: &mut Nekoland) {
         .send(nekoland_shell::policy::UserActivity(last_activity));
 }
 
-pub(crate) fn dispatch_timer(state: &mut Nekoland, key: nekoland_shell::ops::TimerKey) {
-    state.shell.deliver_timer(key);
-}
-
 pub(crate) fn arm_clock_timer(state: &mut Nekoland) {
     let power = state
         .shell
@@ -52,11 +48,7 @@ pub(crate) fn arm_clock_timer(state: &mut Nekoland) {
         nekoland_shell::system::PowerState::Off | nekoland_shell::system::PowerState::Suspending
     ) && visible
     {
-        if !state
-            .shell
-            .timer_mut()
-            .has(&nekoland_shell::ops::TimerKey::Clock)
-        {
+        if !state.timers.has(&nekoland_shell::ops::TimerKey::Clock) {
             let now = state.clock_now();
             let delay = match state.clock.kind {
                 ClockKind::Manual => {
@@ -74,15 +66,11 @@ pub(crate) fn arm_clock_timer(state: &mut Nekoland) {
                 }
             };
             state
-                .shell
-                .timer_mut()
+                .timers
                 .arm(nekoland_shell::ops::TimerKey::Clock, now + delay);
         }
     } else {
-        state
-            .shell
-            .timer_mut()
-            .disarm(&nekoland_shell::ops::TimerKey::Clock);
+        state.timers.disarm(&nekoland_shell::ops::TimerKey::Clock);
     }
 }
 
