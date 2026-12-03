@@ -193,6 +193,9 @@ impl Shell {
 
     pub fn despawn(&mut self, entity: Entity) {
         let world = self.app.world_mut();
+        if world.get_entity(entity).is_err() {
+            return;
+        }
         let mut moved_windows = Vec::new();
         if world.get::<OutputInfo>(entity).is_some() {
             let surfaces: Vec<Entity> = world
@@ -256,6 +259,9 @@ impl Shell {
         commit: bool,
     ) {
         let world = self.app.world_mut();
+        if world.get_entity(entity).is_err() {
+            return;
+        }
         if let Some(output) = output
             && world
                 .get::<OnOutput>(entity)
@@ -299,6 +305,9 @@ impl Shell {
     }
 
     pub fn sync_layer(&mut self, entity: Entity, rect: Rect) {
+        if self.app.world().get_entity(entity).is_err() {
+            return;
+        }
         if self
             .app
             .world()
@@ -320,6 +329,9 @@ impl Shell {
         position: Point,
     ) {
         let world = self.app.world_mut();
+        if world.get_entity(entity).is_err() {
+            return;
+        }
         if world
             .get::<OutputMode>(entity)
             .is_none_or(|current| *current != mode)
@@ -819,6 +831,31 @@ mod tests {
                 .resource::<crate::components::InputDevices>()
                 .tablet_mode
         );
+    }
+
+    #[test]
+    fn sync_window_after_despawn_is_a_no_op() {
+        let mut shell = shell();
+        let output = shell.spawn_output(
+            OutputInfo {
+                name: "test".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: true,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        let window = shell.spawn_window();
+        shell.despawn(window);
+        assert!(shell.world().get_entity(window).is_err());
+        shell.sync_window(window, Some(output), "app", "title", None, None, None, true);
     }
 
     #[test]

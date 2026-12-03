@@ -423,6 +423,10 @@ impl XdgShellHandler for Nekoland {
         if let Some(handle) = self.session.foreign_toplevels.remove(&entity) {
             self.proto.foreign_toplevels.remove_toplevel(&handle);
         }
+        self.handles.windows.remove(&entity);
+        self.handles.toplevels.remove(&entity);
+        self.handles.last_configured.remove(&entity);
+        self.handles.runtime.remove(&entity);
         crate::transaction::remove_window(self, entity);
         self.shell.despawn(entity);
         self.queue_redraw(output);
