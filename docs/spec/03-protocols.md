@@ -16,7 +16,7 @@
 | wp_fractional_scale | `FractionalScaleManagerState` | M0 | 首选缩放取窗口所在输出的缩放 |
 | wp_presentation | `PresentationState` | M0 | 时钟 `CLOCK_MONOTONIC` |
 | wp_single_pixel_buffer | `SinglePixelBufferState` | M0 | |
-| xdg-decoration、KDE server decoration | `XdgDecorationState`、`KdeDecorationState` | M0 | 一律回复“服务端装饰”。标题栏由合成器画（07 §3.2） |
+| xdg-decoration、KDE server decoration | `XdgDecorationState`、`KdeDecorationState` | M0 | 和客户端协商，照客户端的请求回复，没有偏好时用服务端装饰（§2.4）。服务端装饰的窗口由合成器画标题栏（07 §3.2） |
 | linux-dmabuf v4 | `DmabufState` | M1 | feedback 的主设备和 scanout tranche 见 04 §7.3 |
 | drm-syncobj | `DrmSyncobjState` | M1 | 设备支持 syncobj eventfd 时才创建 |
 | wlr-layer-shell | `WlrLayerShellState` | M2 | 给第三方程序用。内置界面不走 layer-shell |
@@ -82,9 +82,10 @@
 | `grab` | 用 `PopupManager::grab_popup` 建 popup grab，同时覆盖键盘、指针和触摸 |
 | `reposition_request` | 重新约束位置，发 `send_repositioned` |
 | `fullscreen_request` / `unfullscreen_request` | 写 `ClientMsg::FullscreenRequest`。是否生效由舞台决定（06 §3） |
-| `maximize_request` / `unmaximize_request` | 不处理。应用窗口始终铺满分配给它的区域 |
+| `maximize_request` / `unmaximize_request` | 写 `ClientMsg::MaximizeRequest`，和点合成器标题栏的最大化按钮一样处理，是否生效由舞台决定（06 §3）。客户端自己画装饰时，它的最大化按钮走这条 |
 | `minimize_request` | 写 `ClientMsg::MinimizeRequest` |
-| `move_request` / `resize_request` / `show_window_menu` | 不处理 |
+| `move_request` / `resize_request` | 先校验 serial：必须对应一个还按着的触点或指针按键，否则忽略。通过以后，用 smithay 的 grab 截住这个触点或指针的后续事件，转成 `OwnedTouch` / `OwnedPointer`，并写 `ClientMsg::MoveRequest` / `ResizeRequest`。之后的处理和拖合成器标题栏、拖缩放判定区相同（07 §3.3、§3.4），贴边、分屏、最大化的规则也一样。客户端自己画装饰时，拖它的标题栏走这条 |
+| `show_window_menu` | 写 `ClientMsg::WindowMenuRequest`，打开窗口菜单（07 §5.3） |
 | `parent_changed` | 更新 `ParentWindow` |
 | `app_id_changed` / `title_changed` | 更新 `AppInfo` |
 | `ack_configure` | 记下 serial，供事务判断“这次提交对应的是不是事务里的那个 configure” |
@@ -101,9 +102,30 @@
 |---|---|
 | layer-shell `new_layer_surface` | 输出取客户端指定的，没指定就用活动输出；放进 `LayerMap`；spawn layer 实体 |
 | layer-shell `layer_destroyed` | 从 `LayerMap` 移除；写 `ClientMsg::LayerDestroyed`；despawn |
-| xdg-decoration `request_mode` | 回复 ServerSide |
+| xdg-decoration | 和客户端协商，规则见表下 |
 | xdg-activation `request_activation` | 按 06 §7 校验 token，通过的写 `ClientMsg::ActivateRequest` |
 | dmabuf `dmabuf_imported` | 用渲染器试导入，失败就拒绝这个 buffer |
 | idle-inhibit | 抑制者的 surface 可见时，在 `Power` 里记一笔（09 §4） |
 | fractional-scale | 窗口换输出、输出缩放变化时，更新首选缩放 |
 | session-lock、text-input、input-method、virtual-keyboard | 分别见 09 §5、08 |
+
+**装饰协商**（xdg-decoration）。bin 把客户端的请求记成 `WantsDecoration`（02 §2.2），shell 定下 `Decoration`：
+
+| 客户端做了什么 | `WantsDecoration` | `Decoration` |
+|---|---|---|
+| 没创建装饰对象 | `NoObject` | `Client`：协议规定这时由客户端自己画 |
+| `new_decoration`，还没指定模式 | `NoPreference` | `Server` |
+| `request_mode(ClientSide)` | `Client` | `Client` |
+| `request_mode(ServerSide)` | `Server` | `Server` |
+| `unset_mode` | `NoPreference` | `Server` |
+| 销毁装饰对象 | `NoObject` | `Client`：协议规定下一次 commit 起回到客户端自己画 |
+
+- 回调里只记请求、调 `sync_window`，不当场发 configure（U0-18）。
+  - 首次 configure 之前收到的请求，在首次 configure 里一起回复：`initial_configure` 按 `Decoration` 算尺寸。
+  - 之后收到的请求，由 shell 在下一次 `update()` 里放进 `UpdateOutput.configures`，带上新的模式和新的尺寸。
+- 模式变了，尺寸也跟着变：`Server` 时 configure 的尺寸扣掉标题栏高度，`Client` 时等于外框（07 §3.2）。外框在画布上的位置和大小不变。
+- 全屏窗口不画标题栏，但 `Decoration` 不变，退出全屏后照原样。
+- KDE server decoration 同样处理：
+  - 默认模式回复 Server；
+  - 客户端请求什么就回复什么，记到同一个 `WantsDecoration` 上；
+  - 两个协议都用了时，以 xdg-decoration 为准。

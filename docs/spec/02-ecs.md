@@ -98,6 +98,12 @@ pub struct WindowHandle(pub smithay::desktop::Window);
     pub offset: Vec2, pub scale: f32, pub alpha: f32, pub corner_radius: f32,
 }
 #[derive(Component)] pub struct WantsFullscreen(pub bool);     // 客户端请求的全屏状态
+#[derive(Component, Default)] pub enum WantsDecoration {      // 客户端在 xdg-decoration / KDE server decoration 上的请求（03 §2.4）
+    #[default] NoObject,                                       // 没创建装饰对象，或者已经销毁
+    NoPreference,                                              // 有装饰对象，没指定模式，或者 unset_mode
+    Client, Server,                                            // request_mode 指定的
+}
+#[derive(Component)] pub enum Decoration { Client, Server }   // shell 按 03 §2.4 定下的结果。Server 时画标题栏（07 §3.2），configure 扣掉标题栏高度
 #[derive(Component)] pub struct ActivationToken(pub u64);      // 激活请求对应的窗口
 ```
 
@@ -168,6 +174,10 @@ pub enum ClientMsg {
     Unmapped(Entity),             // 客户端提交了空 buffer，窗口不再显示
     Modal(Entity, bool),          // xdg-dialog 的 set_modal / unset_modal
     TransactionFinished,          // 事务里的窗口都提交了，或者到了截止时间（06 §5）。事务由 shell 发起，bin 只报告结束
+    MaximizeRequest(Entity, bool),                         // xdg_toplevel set_maximized / unset_maximized。是否生效由舞台决定（06 §3）
+    MoveRequest { window: Entity, source: GestureSource },  // xdg_toplevel.move，serial 已校验；source 是交出来的那个触点或指针（03 §2.2）
+    ResizeRequest { window: Entity, source: GestureSource, edges: ResizeEdges },
+    WindowMenuRequest { window: Entity, pos: Point },      // show_window_menu，pos 是窗口本地坐标
 }
 
 pub struct OwnedTouch {           // 只有归合成器的触点才会写这条
@@ -315,7 +325,7 @@ pub struct FrameInput {                 // shell 写进 FrameClock（04 §4）
 }
 
 pub struct UpdateOutput {               // bin 持有，每轮复用；update() 先清空再填
-    pub configures: Vec<Configure>,     // 要发 configure 的窗口：实体、尺寸、状态、所属事务（06 §5）
+    pub configures: Vec<Configure>,     // 要发 configure 的窗口：实体、尺寸、状态、装饰模式（Decoration）、所属事务（06 §5）
     pub outputs: Vec<OutputChange>,     // 模式、变换、缩放变了的输出
     pub redraw: Vec<Entity>,            // 要重画的输出
     pub ops: Vec<Op>,                   // 出站操作（§5），按写入顺序
@@ -331,7 +341,7 @@ pub struct UpdateOutput {               // bin 持有，每轮复用；update() 
 |---|---|
 | `spawn_output`、`spawn_window`、`spawn_layer` → `Entity` | 协议对象创建时生成实体，bin 用返回的 Entity 建立双向映射（01 §4） |
 | `despawn(Entity)` | 协议对象销毁。shell 同时写对应的 `Destroyed` / `LayerDestroyed` |
-| `sync_window`、`sync_layer`、`sync_output` | commit 或输出变化时写投影组件：`AppInfo`、`SizeHints`、`ClientSize`、`CommitCount`、`ExclusiveZones`、layer 的 `LayoutRect`、`OutputMode` 等。值没变就不写（R-STATE-1） |
+| `sync_window`、`sync_layer`、`sync_output` | commit 或输出变化时写投影组件：`AppInfo`、`SizeHints`、`ClientSize`、`CommitCount`、`WantsDecoration`、`ExclusiveZones`、layer 的 `LayoutRect`、`OutputMode` 等。值没变就不写（R-STATE-1）。装饰请求变化时也当场调 `sync_window`，不等 commit：客户端改了模式以后要等 configure，不会先 commit（03 §2.4） |
 | `set_ui_rect(Entity, Rect)` | 弹出层排完版的实际矩形（07 §2.9）。当场生效，下一个触点的归属判断就能用上 |
 | `mark_configured(Entity, Rect, TargetStates)` | configure 已成功交给协议层后标记，避免发送失败时 shell 认为已经配置过 |
 | `osk_highlight_alternate(usize)` | 长按候选随触点移动高亮；只改选择，不提交 |
