@@ -530,3 +530,18 @@ accept/read/flush 轮次不算空闲唤醒。
   会在旧输出上仍看到窗口。
 - 全量测试通过；`cargo fmt --check` 和
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## U0-21 最终真机复测 — 2026-12-04
+
+- 部署二进制：stripped `15,094,552` bytes，`sha256
+  fb56aa6eea7789f8d1fa17b0761a24c101768718572d4d0d8993386213b2586a`；
+  旧版本备份为 `/opt/nekoland/bin/nekoland.bak-u0-final`。
+- DSI-1 `1200x2000` 正常出图；截图 `/tmp/neko-u0-final.png` 显示顶栏、
+  画布和完整桌面背景。静态 5 秒前后 `loop_iterations` 只增加两次 `stats`
+  请求，`frames.rendered` 保持 `3`，`armed_timers` 为空；RSS `116,572 KiB`。
+- 触摸 `(600, 1000)` 和 `osk toggle` 后截图 `/tmp/neko-u0-osk.png` 显示
+  浮动键盘完整；`layout_updates` 保持 `1`，RSS `128,504 KiB`。
+- 电源键 `tap` 后 `power.state=Off`，再次 `tap` 恢复 `Active`；
+  截图 `/tmp/neko-u0-after-power.png` 仍是完整顶栏和画布，不是纯黑。
+- `dmesg` 无 `Wait DSI` / `failed to switch cmd mode` / DSI 超时；
+  只有面板正常的 poweroff/poweron 和触摸固件恢复日志。
