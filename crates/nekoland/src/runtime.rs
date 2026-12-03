@@ -143,52 +143,11 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         })
         .flatten();
     let mapped = state.shell.world().get::<Unmapped>(entity).is_none();
-    if has_buffer && !mapped {
-        let output = output_of(state, entity);
-        state
-            .shell
-            .send(nekoland_shell::policy::ClientMsg::Mapped(entity));
-        crate::bridge::raise_window(state, entity);
-        if state
-            .shell
-            .world()
-            .get::<OutputPower>(output)
-            .is_some_and(|power| power.0 == PowerLevel::Off)
-        {
-            return;
-        }
-        state.queue_redraw(output);
-        sync_keyboard_focus(state);
-        if let Some((_, smithay_output)) = state.outputs.iter().find(|(id, _)| *id == output) {
-            use smithay::{desktop::space::SpaceElement, wayland::seat::WaylandFocus};
-            if let Some(handle) = state.handles.windows.get(&entity) {
-                if let Some(surface) = handle.wl_surface() {
-                    smithay_output.enter(&surface);
-                }
-                let area = state
-                    .shell
-                    .world()
-                    .get::<LayoutRect>(entity)
-                    .map(|rect| rect.0)
-                    .unwrap_or_default();
-                handle.output_enter(
-                    smithay_output,
-                    smithay::utils::Rectangle::new(
-                        smithay::utils::Point::from((area.x as i32, area.y as i32)),
-                        smithay::utils::Size::from((area.width as i32, area.height as i32)),
-                    ),
-                );
-            }
-        }
+    if has_buffer && !mapped && !enter_mapped_window(state, entity) {
+        return;
     }
-
     if !has_buffer && mapped {
-        let output = output_of(state, entity);
-        state
-            .shell
-            .send(nekoland_shell::policy::ClientMsg::Unmapped(entity));
-        state.queue_redraw(output);
-        sync_keyboard_focus(state);
+        leave_mapped_window(state, entity);
     }
 
     let size =
@@ -211,6 +170,55 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         true,
     );
     let _ = size_changed;
+}
+
+fn enter_mapped_window(state: &mut Nekoland, entity: Entity) -> bool {
+    let output = output_of(state, entity);
+    state
+        .shell
+        .send(nekoland_shell::policy::ClientMsg::Mapped(entity));
+    crate::bridge::raise_window(state, entity);
+    if state
+        .shell
+        .world()
+        .get::<OutputPower>(output)
+        .is_some_and(|power| power.0 == PowerLevel::Off)
+    {
+        return false;
+    }
+    state.queue_redraw(output);
+    sync_keyboard_focus(state);
+    if let Some((_, smithay_output)) = state.outputs.iter().find(|(id, _)| *id == output) {
+        use smithay::{desktop::space::SpaceElement, wayland::seat::WaylandFocus};
+        if let Some(handle) = state.handles.windows.get(&entity) {
+            if let Some(surface) = handle.wl_surface() {
+                smithay_output.enter(&surface);
+            }
+            let area = state
+                .shell
+                .world()
+                .get::<LayoutRect>(entity)
+                .map(|rect| rect.0)
+                .unwrap_or_default();
+            handle.output_enter(
+                smithay_output,
+                smithay::utils::Rectangle::new(
+                    smithay::utils::Point::from((area.x as i32, area.y as i32)),
+                    smithay::utils::Size::from((area.width as i32, area.height as i32)),
+                ),
+            );
+        }
+    }
+    true
+}
+
+fn leave_mapped_window(state: &mut Nekoland, entity: Entity) {
+    let output = output_of(state, entity);
+    state
+        .shell
+        .send(nekoland_shell::policy::ClientMsg::Unmapped(entity));
+    state.queue_redraw(output);
+    sync_keyboard_focus(state);
 }
 
 fn output_of(state: &Nekoland, entity: Entity) -> Entity {

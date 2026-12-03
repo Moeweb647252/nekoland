@@ -349,8 +349,6 @@ pub struct Stats {
     pub loop_iterations: u64,
     #[serde(default)]
     pub layout_updates: u64,
-    #[serde(default)]
-    pub schedule_runs: u64,
     pub armed_timers: Vec<String>,
     pub registered_timers: usize,
     pub timer_registration_total: u64,

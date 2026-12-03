@@ -1,5 +1,7 @@
 //! nekoland compositor runtime.
 
+#![warn(clippy::too_many_lines)]
+
 pub mod apps;
 pub mod backend;
 pub mod bridge;

@@ -83,6 +83,23 @@ pub(super) fn build_launchpad(
         scale,
         theme,
     };
+    let entity = ensure_launchpad_surface(state, output, display_size)?;
+    refresh_launchpad(state, output, entity, &input);
+    advance_launchpad(state, entity, launchpad.open);
+    let mut elements = launchpad_icons(state, entity, &input.view, scale);
+    elements.extend(
+        launchpad_elements(state, entity, scale)
+            .map(|frame| frame.elements)
+            .unwrap_or_default(),
+    );
+    Some(LaunchpadFrame { elements })
+}
+
+fn ensure_launchpad_surface(
+    state: &mut Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+) -> Option<Entity> {
     let entity = {
         let Nekoland {
             shell,
@@ -108,9 +125,12 @@ pub(super) fn build_launchpad(
     if let Some(surface) = state.ui.surface_mut(entity) {
         surface.rect = rect;
     }
-    refresh_launchpad(state, output, entity, &input);
+    Some(entity)
+}
+
+fn advance_launchpad(state: &mut Nekoland, entity: Entity, open: bool) {
     let now = state.clock_now();
-    let target = if launchpad.open { 1.0 } else { 0.0 };
+    let target = if open { 1.0 } else { 0.0 };
     let animating = state
         .ui
         .surface_mut(entity)
@@ -118,13 +138,6 @@ pub(super) fn build_launchpad(
     if animating {
         state.ui.request_redraw(entity);
     }
-    let mut elements = launchpad_icons(state, entity, &input.view, scale);
-    elements.extend(
-        launchpad_elements(state, entity, scale)
-            .map(|frame| frame.elements)
-            .unwrap_or_default(),
-    );
-    Some(LaunchpadFrame { elements })
 }
 
 fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input: &LaunchpadInput) {
@@ -262,87 +275,100 @@ fn launchpad_icons(
         .collect();
     let mut elements = Vec::new();
     for (path, rect) in visible {
-        let width = (rect.width() as f64 * scale).ceil().max(1.0) as u32;
-        let height = (rect.height() as f64 * scale).ceil().max(1.0) as u32;
-        if state.ui.cache.request_image(&path, width, height) {
-            crate::loader::request_image(state, &path, width, height);
+        if let Some(element) = launchpad_icon_element(state, &path, rect, origin, scale) {
+            elements.push(element);
         }
-        let use_count = state.ui.cache.next_use();
-        let Some(mut image) = state.ui.cache.images.remove(&(path.clone(), width, height)) else {
-            continue;
-        };
-        image.last_used = use_count;
-        if image.texture.is_none()
-            && let Some(rgba) = image.rgba.take()
-        {
-            let (image_width, image_height) = (image.width, image.height);
-            image.texture = state
-                .backend
-                .renderer()
-                .import_memory(
-                    &rgba,
-                    Fourcc::Abgr8888,
-                    Size::<i32, smithay::utils::Buffer>::from((
-                        image_width as i32,
-                        image_height as i32,
-                    )),
-                    false,
-                )
-                .ok();
-        }
-        state
-            .ui
-            .cache
-            .images
-            .insert((path.clone(), width, height), image);
-        let Some(image) = state.ui.cache.images.get(&(path, width, height)) else {
-            continue;
-        };
-        let Some(texture) = image.texture.as_ref().cloned() else {
-            continue;
-        };
-        let icon = egui::Rect::from_min_size(
-            egui::pos2(
-                (origin.x + rect.min.x as f64) as f32,
-                (origin.y + rect.min.y as f64) as f32,
-            ),
-            egui::vec2(rect.width(), rect.height()),
-        );
-        let source_aspect = image.width as f32 / image.height.max(1) as f32;
-        let box_aspect = icon.width() / icon.height().max(1.0);
-        let (dest_width, dest_height) = if source_aspect > box_aspect {
-            (icon.width(), icon.width() / source_aspect)
-        } else {
-            (icon.height() * source_aspect, icon.height())
-        };
-        // The icon rect includes the label area; anchor at the app icon box.
-        let anchor = egui::pos2(
-            icon.center().x - dest_width * 0.5,
-            icon.min.y + (icon.height() * 0.42) - dest_height * 0.5,
-        );
-        let location = Point::<f64, Physical>::from((
-            (anchor.x as f64 * scale).round(),
-            (anchor.y as f64 * scale).round(),
-        ));
-        let logical_size = Size::<i32, Logical>::from((
-            (dest_width as f64 / scale).round().max(1.0) as i32,
-            (dest_height as f64 / scale).round().max(1.0) as i32,
-        ));
-        elements.push(NekoElement::Texture(
-            TextureRenderElement::from_static_texture(
-                image.element_id.clone(),
-                state.backend.renderer_ref().context_id(),
-                location,
-                texture,
-                1,
-                Transform::Normal,
-                Some(1.0),
-                None,
-                Some(logical_size),
-                None,
-                smithay::backend::renderer::element::Kind::Unspecified,
-            ),
-        ));
     }
     elements
+}
+
+fn launchpad_icon_element(
+    state: &mut Nekoland,
+    path: &Path,
+    rect: egui::Rect,
+    origin: ShellRect,
+    scale: f64,
+) -> Option<NekoElement> {
+    let width = (rect.width() as f64 * scale).ceil().max(1.0) as u32;
+    let height = (rect.height() as f64 * scale).ceil().max(1.0) as u32;
+    if state.ui.cache.request_image(path, width, height) {
+        crate::loader::request_image(state, path, width, height);
+    }
+    let use_count = state.ui.cache.next_use();
+    let mut image = state
+        .ui
+        .cache
+        .images
+        .remove(&(path.to_owned(), width, height))?;
+    image.last_used = use_count;
+    if image.texture.is_none()
+        && let Some(rgba) = image.rgba.take()
+    {
+        let (image_width, image_height) = (image.width, image.height);
+        image.texture = state
+            .backend
+            .renderer()
+            .import_memory(
+                &rgba,
+                Fourcc::Abgr8888,
+                Size::<i32, smithay::utils::Buffer>::from((
+                    image_width as i32,
+                    image_height as i32,
+                )),
+                false,
+            )
+            .ok();
+    }
+    state
+        .ui
+        .cache
+        .images
+        .insert((path.to_owned(), width, height), image);
+    let image = state
+        .ui
+        .cache
+        .images
+        .get(&(path.to_owned(), width, height))?;
+    let texture = image.texture.as_ref().cloned()?;
+    let icon = egui::Rect::from_min_size(
+        egui::pos2(
+            (origin.x + rect.min.x as f64) as f32,
+            (origin.y + rect.min.y as f64) as f32,
+        ),
+        egui::vec2(rect.width(), rect.height()),
+    );
+    let source_aspect = image.width as f32 / image.height.max(1) as f32;
+    let box_aspect = icon.width() / icon.height().max(1.0);
+    let (dest_width, dest_height) = if source_aspect > box_aspect {
+        (icon.width(), icon.width() / source_aspect)
+    } else {
+        (icon.height() * source_aspect, icon.height())
+    };
+    let anchor = egui::pos2(
+        icon.center().x - dest_width * 0.5,
+        icon.min.y + (icon.height() * 0.42) - dest_height * 0.5,
+    );
+    let location = Point::<f64, Physical>::from((
+        (anchor.x as f64 * scale).round(),
+        (anchor.y as f64 * scale).round(),
+    ));
+    let logical_size = Size::<i32, Logical>::from((
+        (dest_width as f64 / scale).round().max(1.0) as i32,
+        (dest_height as f64 / scale).round().max(1.0) as i32,
+    ));
+    Some(NekoElement::Texture(
+        TextureRenderElement::from_static_texture(
+            image.element_id.clone(),
+            state.backend.renderer_ref().context_id(),
+            location,
+            texture,
+            1,
+            Transform::Normal,
+            Some(1.0),
+            None,
+            Some(logical_size),
+            None,
+            smithay::backend::renderer::element::Kind::Unspecified,
+        ),
+    ))
 }

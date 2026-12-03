@@ -160,37 +160,7 @@ fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
         password_ssid: system.password_ssid.clone(),
         password,
     };
-    let focused_window = state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::OutputStage>(output)
-        .and_then(|stage| stage.0.mode.focused());
-    let windows = state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::OutputStage>(output)
-        .map(|stage| {
-            stage
-                .0
-                .mode
-                .windows()
-                .into_iter()
-                .filter_map(|window| {
-                    state.shell.world().get::<AppInfo>(window).map(|info| {
-                        nekoland_shell::ui::WindowMenuRow {
-                            window,
-                            title: if info.title.is_empty() {
-                                info.app_id.clone()
-                            } else {
-                                info.title.clone()
-                            },
-                            focused: focused_window == Some(window),
-                        }
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let (focused_window, windows) = menu_window_rows(state, output);
     MenuContext {
         app_name,
         locker_available: locker_configured(state),
@@ -228,6 +198,44 @@ fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
         focused_window,
         windows,
     }
+}
+
+fn menu_window_rows(
+    state: &Nekoland,
+    output: Entity,
+) -> (Option<Entity>, Vec<nekoland_shell::ui::WindowMenuRow>) {
+    let focused_window = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputStage>(output)
+        .and_then(|stage| stage.0.mode.focused());
+    let windows = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputStage>(output)
+        .map(|stage| {
+            stage
+                .0
+                .mode
+                .windows()
+                .into_iter()
+                .filter_map(|window| {
+                    state.shell.world().get::<AppInfo>(window).map(|info| {
+                        nekoland_shell::ui::WindowMenuRow {
+                            window,
+                            title: if info.title.is_empty() {
+                                info.app_id.clone()
+                            } else {
+                                info.title.clone()
+                            },
+                            focused: focused_window == Some(window),
+                        }
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (focused_window, windows)
 }
 
 #[derive(Hash)]

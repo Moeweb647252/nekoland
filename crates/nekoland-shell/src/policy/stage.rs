@@ -13,7 +13,6 @@ use crate::{
 
 use super::StageCmd;
 
-#[allow(clippy::too_many_lines)]
 pub fn apply_stage_commands(
     mut messages: MessageReader<StageCmd>,
     mut stages: Query<&mut OutputStage>,
@@ -27,207 +26,298 @@ pub fn apply_stage_commands(
     mut animate: MessageWriter<super::AnimateForeground>,
 ) {
     for command in messages.read() {
-        match command {
-            StageCmd::FocusFloating { output, window } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.focus_floating(*window);
+        apply_stage_command(
+            command,
+            &mut stages,
+            &mut viewports,
+            &mut stacking,
+            &areas,
+            &hints,
+            &targets,
+            &mut window_list,
+            &mut transaction,
+            &mut animate,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_stage_command(
+    command: &StageCmd,
+    stages: &mut Query<&mut OutputStage>,
+    viewports: &mut Query<&mut CanvasViewport>,
+    stacking: &mut Query<(Entity, &mut Stacking)>,
+    areas: &Query<&WorkArea>,
+    hints: &Query<&SizeHints>,
+    targets: &Query<&TargetRect>,
+    window_list: &mut crate::components::WindowListState,
+    transaction: &mut crate::ops::PendingTransaction,
+    animate: &mut MessageWriter<super::AnimateForeground>,
+) {
+    match command {
+        StageCmd::Split { .. }
+        | StageCmd::RestoreSplitFromOverview { .. }
+        | StageCmd::Snap { .. }
+        | StageCmd::FocusFloating { .. }
+        | StageCmd::FocusSide { .. } => {
+            apply_stage_split_command(command, stages, areas, hints, transaction);
+        }
+        StageCmd::SetSplitRatio { .. }
+        | StageCmd::LeaveSplit { .. }
+        | StageCmd::ShowOverview { .. }
+        | StageCmd::ExitOverview { .. }
+        | StageCmd::Maximize { .. }
+        | StageCmd::Restore { .. }
+        | StageCmd::ToggleMaximize { .. }
+        | StageCmd::OpenFromOverview { .. } => {
+            apply_stage_layout_command(command, stages, window_list, transaction, animate);
+        }
+        StageCmd::SwitcherSelect { output, window } => {
+            update_stage(stages, *output, |stage| {
+                stage.focus_floating(*window);
+                if let Some(index) = stage.recents.iter().position(|item| item.contains(*window)) {
+                    stage.select_recent(index);
                 }
+            });
+            animate.write(super::AnimateForeground(*output));
+        }
+        StageCmd::SwitchRelative { output, next } => {
+            update_stage(stages, *output, |stage| stage.switch_relative(*next));
+            animate.write(super::AnimateForeground(*output));
+        }
+        StageCmd::SelectRecent { output, index } => {
+            update_stage(stages, *output, |stage| {
+                stage.select_recent(*index);
+            });
+            animate.write(super::AnimateForeground(*output));
+        }
+        StageCmd::PanCanvas { output, delta } => {
+            if let Ok(mut viewport) = viewports.get_mut(*output) {
+                viewport.set_if_neq(CanvasViewport {
+                    x: viewport.x - delta.x,
+                    y: viewport.y - delta.y,
+                });
             }
-            StageCmd::FocusSide { output, side } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.focus_side(*side);
-                }
+        }
+        StageCmd::CenterWindow { output, window } => {
+            if let (Ok(area), Ok(canvas), Ok(mut viewport)) = (
+                areas.get(*output),
+                targets.get(*window),
+                viewports.get_mut(*output),
+            ) {
+                let center = Point::new(
+                    canvas.0.x + canvas.0.width * 0.5 - area.0.width * 0.5,
+                    canvas.0.y + canvas.0.height * 0.5 - area.0.height * 0.5,
+                );
+                viewport.set_if_neq(CanvasViewport {
+                    x: center.x,
+                    y: center.y,
+                });
             }
-            StageCmd::Snap {
-                output,
-                window,
-                side,
-            } => {
-                if let (Ok(mut stage), Ok(area)) = (stages.get_mut(*output), areas.get(*output)) {
-                    let minimum = |candidate| {
-                        hints.get(candidate).map_or(0.0, |hints| {
-                            if area.0.height > area.0.width {
-                                hints.min.height
-                            } else {
-                                hints.min.width
-                            }
-                        })
-                    };
-                    stage.0.snap(*window, *side == Side::First, area.0, minimum);
-                }
+        }
+        StageCmd::Raise { output: _, window } => {
+            let max = stacking.iter().map(|(_, stack)| stack.0).max().unwrap_or(0);
+            if let Ok((_, mut stack)) = stacking.get_mut(*window) {
+                stack.set_if_neq(Stacking(max.saturating_add(1)));
             }
-            StageCmd::Split {
-                output,
-                first,
-                second,
-                ratio,
-                focus,
-            } => {
-                if let (Ok(mut stage), Ok(area)) = (stages.get_mut(*output), areas.get(*output)) {
-                    let minimum = |candidate| {
-                        hints.get(candidate).map_or(0.0, |hints| {
-                            if area.0.height > area.0.width {
-                                hints.min.height
-                            } else {
-                                hints.min.width
-                            }
-                        })
-                    };
-                    if stage
-                        .0
-                        .enter_split(*first, *second, *ratio, true, area.0, minimum)
-                        .is_ok()
-                    {
-                        transaction.reason = Some("split".to_owned());
-                        transaction.output = Some(*output);
-                        if let Some(side) = focus {
-                            stage.0.focus_side(*side);
-                        }
-                    }
-                }
+        }
+        StageCmd::MoveToOutput { window, output } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.focus_floating(*window);
             }
-            StageCmd::SetSplitRatio { output, ratio } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.set_split_ratio(*ratio);
-                    transaction.reason = Some("split ratio".to_owned());
-                    transaction.output = Some(*output);
-                }
+        }
+    }
+}
+
+fn apply_stage_layout_command(
+    command: &StageCmd,
+    stages: &mut Query<&mut OutputStage>,
+    window_list: &mut crate::components::WindowListState,
+    transaction: &mut crate::ops::PendingTransaction,
+    animate: &mut MessageWriter<super::AnimateForeground>,
+) {
+    match command {
+        StageCmd::SetSplitRatio { output, ratio } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.set_split_ratio(*ratio);
+                transaction.reason = Some("split ratio".to_owned());
+                transaction.output = Some(*output);
             }
-            StageCmd::LeaveSplit { output, keep } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.leave_split(*keep);
-                    transaction.reason = Some("leave split".to_owned());
-                    transaction.output = Some(*output);
-                }
+        }
+        StageCmd::LeaveSplit { output, keep } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.leave_split(*keep);
+                transaction.reason = Some("leave split".to_owned());
+                transaction.output = Some(*output);
             }
-            StageCmd::ShowOverview { output } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.show_overview();
-                    window_list.progress = 1.0;
-                }
+        }
+        StageCmd::ShowOverview { output } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.show_overview();
+                window_list.progress = 1.0;
             }
-            StageCmd::ExitOverview { output } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.return_from_overview();
-                    window_list.progress = 0.0;
-                }
+        }
+        StageCmd::ExitOverview { output } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.return_from_overview();
+                window_list.progress = 0.0;
             }
-            StageCmd::Maximize { output, window } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
+        }
+        StageCmd::Maximize { output, window } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.maximize(*window);
+            }
+        }
+        StageCmd::Restore { output, window } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.restore_floating(*window);
+            }
+        }
+        StageCmd::ToggleMaximize { output, window } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                if matches!(stage.0.mode, StageMode::Single(current) if current == *window) {
+                    stage.0.restore_floating(*window);
+                } else {
                     stage.0.maximize(*window);
                 }
             }
-            StageCmd::Restore { output, window } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.restore_floating(*window);
-                }
+        }
+        StageCmd::OpenFromOverview { output, window } => {
+            if let Ok(mut stage) = stages.get_mut(*output) {
+                stage.0.return_from_overview();
+                stage.0.focus_floating(*window);
+                animate.write(super::AnimateForeground(*output));
             }
-            StageCmd::ToggleMaximize { output, window } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    if matches!(stage.0.mode, StageMode::Single(current) if current == *window) {
-                        stage.0.restore_floating(*window);
-                    } else {
-                        stage.0.maximize(*window);
-                    }
-                }
+        }
+        _ => {}
+    }
+}
+
+fn apply_stage_split_command(
+    command: &StageCmd,
+    stages: &mut Query<&mut OutputStage>,
+    areas: &Query<&WorkArea>,
+    hints: &Query<&SizeHints>,
+    transaction: &mut crate::ops::PendingTransaction,
+) {
+    match command {
+        StageCmd::FocusFloating { output, window } => {
+            update_stage(stages, *output, |stage| stage.focus_floating(*window));
+        }
+        StageCmd::FocusSide { output, side } => {
+            update_stage(stages, *output, |stage| stage.focus_side(*side));
+        }
+        StageCmd::Snap {
+            output,
+            window,
+            side,
+        } => {
+            if let (Ok(mut stage), Ok(area)) = (stages.get_mut(*output), areas.get(*output)) {
+                stage.0.snap(
+                    *window,
+                    *side == Side::First,
+                    area.0,
+                    minimum_hint(area.0, hints),
+                );
             }
-            StageCmd::OpenFromOverview { output, window } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.return_from_overview();
-                    stage.0.focus_floating(*window);
-                    animate.write(super::AnimateForeground(*output));
-                }
-            }
-            StageCmd::RestoreSplitFromOverview {
-                output,
+        }
+        StageCmd::Split {
+            output,
+            first,
+            second,
+            ratio,
+            focus,
+        } => {
+            enter_split(
+                *output,
+                *first,
+                *second,
+                *ratio,
+                focus.as_ref(),
+                "split",
+                stages,
+                areas,
+                hints,
+                transaction,
+            );
+        }
+        StageCmd::RestoreSplitFromOverview {
+            output,
+            first,
+            second,
+            ratio,
+            focused,
+        } => {
+            enter_split(
+                *output,
+                *first,
+                *second,
+                *ratio,
+                Some(focused),
+                "overview split",
+                stages,
+                areas,
+                hints,
+                transaction,
+            );
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enter_split(
+    output: Entity,
+    first: Entity,
+    second: Entity,
+    ratio: crate::stage::Ratio,
+    focus: Option<&Side>,
+    reason: &str,
+    stages: &mut Query<&mut OutputStage>,
+    areas: &Query<&WorkArea>,
+    hints: &Query<&SizeHints>,
+    transaction: &mut crate::ops::PendingTransaction,
+) {
+    if let (Ok(mut stage), Ok(area)) = (stages.get_mut(output), areas.get(output))
+        && stage
+            .0
+            .enter_split(
                 first,
                 second,
                 ratio,
-                focused,
-            } => {
-                if let (Ok(mut stage), Ok(area)) = (stages.get_mut(*output), areas.get(*output)) {
-                    let minimum = |candidate| {
-                        hints.get(candidate).map_or(0.0, |hints| {
-                            if area.0.height > area.0.width {
-                                hints.min.height
-                            } else {
-                                hints.min.width
-                            }
-                        })
-                    };
-                    if stage
-                        .0
-                        .enter_split(*first, *second, *ratio, true, area.0, minimum)
-                        .is_ok()
-                    {
-                        transaction.reason = Some("overview split".to_owned());
-                        transaction.output = Some(*output);
-                        stage.0.focus_side(*focused);
-                    }
-                }
-            }
-            StageCmd::SwitcherSelect { output, window } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.focus_floating(*window);
-                    if let Some(index) = stage
-                        .0
-                        .recents
-                        .iter()
-                        .position(|item| item.contains(*window))
-                    {
-                        stage.0.select_recent(index);
-                    }
-                    animate.write(super::AnimateForeground(*output));
-                }
-            }
-            StageCmd::SwitchRelative { output, next } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.switch_relative(*next);
-                    animate.write(super::AnimateForeground(*output));
-                }
-            }
-            StageCmd::SelectRecent { output, index } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.select_recent(*index);
-                    animate.write(super::AnimateForeground(*output));
-                }
-            }
-            StageCmd::PanCanvas { output, delta } => {
-                if let Ok(mut viewport) = viewports.get_mut(*output) {
-                    viewport.set_if_neq(CanvasViewport {
-                        x: viewport.x - delta.x,
-                        y: viewport.y - delta.y,
-                    });
-                }
-            }
-            StageCmd::CenterWindow { output, window } => {
-                if let (Ok(area), Ok(canvas), Ok(mut viewport)) = (
-                    areas.get(*output),
-                    targets.get(*window),
-                    viewports.get_mut(*output),
-                ) {
-                    let center = Point::new(
-                        canvas.0.x + canvas.0.width * 0.5 - area.0.width * 0.5,
-                        canvas.0.y + canvas.0.height * 0.5 - area.0.height * 0.5,
-                    );
-                    viewport.set_if_neq(CanvasViewport {
-                        x: center.x,
-                        y: center.y,
-                    });
-                }
-            }
-            StageCmd::Raise { output: _, window } => {
-                let max = stacking.iter().map(|(_, stack)| stack.0).max().unwrap_or(0);
-                if let Ok((_, mut stack)) = stacking.get_mut(*window) {
-                    stack.set_if_neq(Stacking(max.saturating_add(1)));
-                }
-            }
-            StageCmd::MoveToOutput { window, output } => {
-                if let Ok(mut stage) = stages.get_mut(*output) {
-                    stage.0.focus_floating(*window);
-                }
-            }
+                true,
+                area.0,
+                minimum_hint(area.0, hints),
+            )
+            .is_ok()
+    {
+        transaction.reason = Some(reason.to_owned());
+        transaction.output = Some(output);
+        if let Some(side) = focus {
+            stage.0.focus_side(*side);
         }
+    }
+}
+
+fn minimum_hint(area: crate::geometry::Rect, hints: &Query<&SizeHints>) -> impl Fn(Entity) -> f64 {
+    move |candidate| {
+        hints.get(candidate).map_or(0.0, |hints| {
+            if area.height > area.width {
+                hints.min.height
+            } else {
+                hints.min.width
+            }
+        })
+    }
+}
+
+fn update_stage(
+    stages: &mut Query<&mut OutputStage>,
+    output: Entity,
+    update: impl FnOnce(&mut crate::stage::Stage),
+) {
+    if let Ok(mut stage) = stages.get_mut(output) {
+        update(&mut stage.0);
     }
 }
 

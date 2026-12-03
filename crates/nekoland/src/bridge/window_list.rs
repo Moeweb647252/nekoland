@@ -69,42 +69,7 @@ pub(super) fn build_window_list(
         .as_ref()
         .map(|surface| surface.rect.y)
         .unwrap_or(0.0);
-    let mut entries = Vec::new();
-    for item in &stage.recents {
-        for window in item.windows() {
-            let Some(thumb) = state
-                .shell
-                .world()
-                .get::<ThumbnailRect>(window)
-                .map(|rect| rect.0)
-            else {
-                continue;
-            };
-            let info = state
-                .shell
-                .world()
-                .get::<AppInfo>(window)
-                .cloned()
-                .unwrap_or_default();
-            let title = if info.title.is_empty() {
-                info.app_id
-            } else {
-                info.title
-            };
-            entries.push(WindowListEntry {
-                window,
-                rect: egui::Rect::from_min_size(
-                    egui::pos2(
-                        (thumb.x - surface_rect.as_ref().map_or(0.0, |surface| surface.rect.x))
-                            as f32,
-                        (thumb.y - origin_y) as f32,
-                    ),
-                    egui::vec2(thumb.width as f32, thumb.height as f32),
-                ),
-                title,
-            });
-        }
-    }
+    let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
     let view = WindowListView {
         width: display_size.width as f32,
         height: (display_size.height - origin_y) as f32,
@@ -144,12 +109,58 @@ pub(super) fn build_window_list(
         }
     };
     refresh_window_list(state, output, entity, &input, scale);
+    advance_window_list(state, entity, stage.mode.kind() == StageKind::Overview);
+    let previews = window_previews(state, entity, &input.view, scale);
+    let mut elements = previews;
+    elements.extend(window_list_elements(state, entity, scale));
+    Some(WindowListFrame { elements })
+}
+
+fn window_list_entries(
+    state: &Nekoland,
+    stage: &nekoland_shell::stage::Stage,
+    surface: Option<&nekoland_shell::ui::UiSurface>,
+    origin_y: f64,
+) -> Vec<WindowListEntry> {
+    let origin_x = surface.map_or(0.0, |surface| surface.rect.x);
+    let mut entries = Vec::new();
+    for item in &stage.recents {
+        for window in item.windows() {
+            let Some(thumb) = state
+                .shell
+                .world()
+                .get::<ThumbnailRect>(window)
+                .map(|rect| rect.0)
+            else {
+                continue;
+            };
+            let info = state
+                .shell
+                .world()
+                .get::<AppInfo>(window)
+                .cloned()
+                .unwrap_or_default();
+            let title = if info.title.is_empty() {
+                info.app_id
+            } else {
+                info.title
+            };
+            entries.push(WindowListEntry {
+                window,
+                rect: egui::Rect::from_min_size(
+                    egui::pos2((thumb.x - origin_x) as f32, (thumb.y - origin_y) as f32),
+                    egui::vec2(thumb.width as f32, thumb.height as f32),
+                ),
+                title,
+            });
+        }
+    }
+    entries
+}
+
+fn advance_window_list(state: &mut Nekoland, entity: Entity, overview: bool) {
     let now = state.clock_now();
-    let target = if stage.mode.kind() == StageKind::Overview {
-        1.0
-    } else {
-        0.0
-    };
+    let target = if overview { 1.0 } else { 0.0 };
     let settled = state
         .shell
         .world()
@@ -167,10 +178,6 @@ pub(super) fn build_window_list(
     if animating {
         state.ui.request_redraw(entity);
     }
-    let previews = window_previews(state, entity, &input.view, scale);
-    let mut elements = previews;
-    elements.extend(window_list_elements(state, entity, scale));
-    Some(WindowListFrame { elements })
 }
 
 fn refresh_window_list(

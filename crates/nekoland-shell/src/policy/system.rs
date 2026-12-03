@@ -72,7 +72,6 @@ pub fn apply_input_commands(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn apply_system_commands(
     mut commands: MessageReader<SystemCmd>,
     mut status: ResMut<SystemStatus>,

@@ -1,6 +1,7 @@
 //! Input policies: recognisers feed internal commands; they do not mutate stage
 //! or layout directly (02 R-ECS-7 – R-ECS-10).
 
+use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::prelude::*;
 use bevy_ecs::system::SystemParam;
 
@@ -124,7 +125,6 @@ pub fn record_touch_contacts(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn begin_touch_gestures(params: TouchParams) {
     let TouchParams {
         mut touches,
@@ -150,192 +150,305 @@ pub fn begin_touch_gestures(params: TouchParams) {
     } = params;
     let fallback = outputs.iter().next();
     for touch in touches.read() {
-        if touch.phase != TouchPhase::Down {
-            continue;
-        }
-        if osk.touch_active(touch.slot.0) {
-            continue;
-        }
-        let display = modes
-            .get(touch.output)
-            .or_else(|_| modes.get(fallback.unwrap_or(Entity::PLACEHOLDER)))
-            .map(|mode| mode.logical_size())
-            .unwrap_or(crate::geometry::Size::new(800.0, 600.0));
-        let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
-            continue;
-        };
-        let active_len = output_gesture.active.len();
-        if active_len >= 4 {
-            let centroid_now = centroid(&output_gesture.active).unwrap_or(touch.pos);
-            let can_upgrade = match &output_gesture.kind {
-                OutputGestureKind::Idle => true,
-                OutputGestureKind::CanvasPan(canvas) => {
-                    let delta = centroid_now - canvas.start;
-                    (delta.x * delta.x + delta.y * delta.y).sqrt() <= 10.0
-                }
-                _ => false,
-            };
-            if can_upgrade {
-                let slots = output_gesture
-                    .active
-                    .iter()
-                    .map(|entry| entry.slot)
-                    .collect();
-                output_gesture.kind = OutputGestureKind::MultiFinger(MultiFingerDrag {
-                    slots,
-                    gesture: crate::gesture::FourFingerGesture::begin(
-                        TouchSample {
-                            slot: touch.slot,
-                            phase: touch.phase,
-                            pos: centroid_now,
-                            time: touch.time,
-                        },
-                        active_len as u32,
-                        display,
-                        &config.0.gestures,
-                    ),
-                });
-                pointer.touchpad = None;
-            }
-            continue;
-        }
-        if output_gesture.is_busy() {
-            continue;
-        }
-        if active_len >= 3 {
-            let centroid_now = centroid(&output_gesture.active).unwrap_or(touch.pos);
-            if matches!(output_gesture.kind, OutputGestureKind::Idle) {
-                output_gesture.kind = OutputGestureKind::CanvasPan(CanvasPan {
-                    slots: output_gesture
-                        .active
-                        .iter()
-                        .map(|entry| entry.slot)
-                        .collect(),
-                    start: centroid_now,
-                    last: centroid_now,
-                });
-                pointer.touchpad = None;
-            }
-            continue;
-        }
-        if active_len >= 2 {
-            continue;
-        }
-        let input = TouchSample {
-            slot: touch.slot,
-            phase: touch.phase,
-            pos: touch.pos,
-            time: touch.time,
-        };
-        if let Some(edge_kind) = recognizer::edge_at(display, &config.0.gestures, touch.pos) {
-            match edge_kind {
-                recognizer::EdgeKind::Bottom => {
-                    let mut gesture =
-                        crate::gesture::BottomEdgeGesture::new(display, &config.0.gestures);
-                    gesture.begin(input);
-                    output_gesture.kind = OutputGestureKind::Edge(EdgeGesture::Bottom {
-                        slot: touch.slot,
-                        gesture,
-                    });
-                    pointer.touchpad = None;
-                    continue;
-                }
-                recognizer::EdgeKind::Right => {
-                    let mut gesture = crate::gesture::RightEdgeGesture::new(360.0);
-                    gesture.begin(input, notification_panel.open, notification_panel.progress);
-                    output_gesture.kind = OutputGestureKind::Edge(EdgeGesture::Right {
-                        slot: touch.slot,
-                        gesture,
-                    });
-                    pointer.touchpad = None;
-                    continue;
-                }
-                recognizer::EdgeKind::Top => {
-                    let mut gesture = crate::gesture::TopEdgeGesture::new(display.height * 0.7);
-                    let start = (panel.open, panel.progress);
-                    if !start.0 {
-                        let fullscreen = windows.iter().any(|(window, _, on, states, _)| {
-                            on.is_some_and(|on| on.0 == touch.output)
-                                && states.is_some_and(|states| states.fullscreen)
-                                && window != Entity::PLACEHOLDER
-                        });
-                        if fullscreen {
-                            reveal.visible = true;
-                            input_cmds.write(InputCmd::ArmTimer(
-                                TimerKey::StatusBarReveal,
-                                std::time::Duration::from_secs(3),
-                            ));
-                        }
-                    }
-                    gesture.begin_at(input, start.0, start.1);
-                    output_gesture.kind = OutputGestureKind::Edge(EdgeGesture::Top {
-                        slot: touch.slot,
-                        gesture,
-                    });
-                    pointer.touchpad = None;
-                    continue;
-                }
-            }
-        }
-        let metrics = UiMetrics::of(Density::resolve(
-            &config.0,
-            devices
-                .touchscreens
-                .values()
-                .any(|mapped| *mapped == touch.output),
-            false,
-        ));
-        let stage = stages.get(touch.output).ok().map(|stage| &stage.0.mode);
-        let area = areas.get(touch.output).map(|area| area.0).ok();
-        if let (Some(stage), Some(area)) = (stage, area)
-            && let Some(divider) = recognizer::divider_begin(stage, area, touch.pos)
-        {
-            output_gesture.kind = OutputGestureKind::Divider(DividerDrag {
-                source: GestureSource::Touch(touch.slot),
-                output: touch.output,
-                vertical: divider.vertical,
-                position: touch.pos,
-            });
-            pointer.touchpad = None;
-            continue;
-        }
-        let drag = window_drag_at(
-            &windows,
+        begin_touch(
+            touch,
+            &mut gestures,
+            &mut pointer,
+            &config,
+            &devices,
+            &osk,
+            &panel,
+            &notification_panel,
+            &mut reveal,
+            &modes,
+            fallback,
             &stages,
+            &areas,
+            &windows,
             &stacking,
-            metrics,
-            touch.output,
-            GestureSource::Touch(touch.slot),
-            touch.pos,
+            &mut stage_cmds,
+            &mut layout_cmds,
+            &mut input_cmds,
         );
-        if let Some(drag) = drag {
-            output_gesture.kind = OutputGestureKind::WindowDrag(drag);
-            pointer.touchpad = None;
-            stage_cmds.write(StageCmd::FocusFloating {
-                output: touch.output,
-                window: drag.window,
-            });
-            stage_cmds.write(StageCmd::Raise {
-                output: touch.output,
-                window: drag.window,
-            });
-            layout_cmds.write(LayoutCmd::Preview {
-                window: drag.window,
-                preview: None,
-                output: touch.output,
-            });
-            continue;
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn begin_touch(
+    touch: &OwnedTouch,
+    gestures: &mut Query<&mut OutputGesture>,
+    pointer: &mut PointerGestures,
+    config: &crate::ShellConfig,
+    devices: &InputDevices,
+    osk: &crate::osk::Osk,
+    panel: &crate::ControlCenter,
+    notification_panel: &crate::system::NotificationPanel,
+    reveal: &mut crate::system::StatusBarReveal,
+    modes: &Query<&OutputMode>,
+    fallback: Option<Entity>,
+    stages: &Query<&OutputStage>,
+    areas: &Query<&WorkArea>,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    stacking: &Query<(Entity, &Stacking)>,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+    input_cmds: &mut MessageWriter<InputCmd>,
+) {
+    if touch.phase != TouchPhase::Down || osk.touch_active(touch.slot.0) {
+        return;
+    }
+    let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
+        return;
+    };
+    let display = touch_display(modes, touch.output, fallback);
+    let active_len = output_gesture.active.len();
+    if active_len >= 4 {
+        begin_multi_finger(&mut output_gesture, touch, display, config, pointer);
+        return;
+    }
+    if output_gesture.is_busy() {
+        return;
+    }
+    if active_len >= 3 {
+        begin_canvas_pan(&mut output_gesture, touch, pointer);
+        return;
+    }
+    if active_len >= 2 {
+        return;
+    }
+    let input = TouchSample {
+        slot: touch.slot,
+        phase: touch.phase,
+        pos: touch.pos,
+        time: touch.time,
+    };
+    if begin_edge(
+        &mut output_gesture,
+        touch,
+        input,
+        display,
+        config,
+        panel,
+        notification_panel,
+        reveal,
+        windows,
+        input_cmds,
+    ) {
+        pointer.touchpad = None;
+        return;
+    }
+    let metrics = UiMetrics::of(Density::resolve(
+        &config.0,
+        devices
+            .touchscreens
+            .values()
+            .any(|mapped| *mapped == touch.output),
+        false,
+    ));
+    let stage = stages.get(touch.output).ok().map(|stage| &stage.0.mode);
+    let area = areas.get(touch.output).map(|area| area.0).ok();
+    if let (Some(stage), Some(area)) = (stage, area)
+        && let Some(divider) = recognizer::divider_begin(stage, area, touch.pos)
+    {
+        output_gesture.kind = OutputGestureKind::Divider(DividerDrag {
+            source: GestureSource::Touch(touch.slot),
+            output: touch.output,
+            vertical: divider.vertical,
+            position: touch.pos,
+        });
+        pointer.touchpad = None;
+        return;
+    }
+    let drag = window_drag_at(
+        windows,
+        stages,
+        stacking,
+        metrics,
+        touch.output,
+        GestureSource::Touch(touch.slot),
+        touch.pos,
+    );
+    if let Some(drag) = drag {
+        output_gesture.kind = OutputGestureKind::WindowDrag(drag);
+        pointer.touchpad = None;
+        begin_window_drag(drag, stage_cmds, layout_cmds);
+        return;
+    }
+    if pointer.touchpad.is_none() {
+        pointer.touchpad = Some(TouchpadState {
+            slot: touch.slot,
+            start: touch.pos,
+            last: touch.pos,
+            started: touch.time,
+            moved: false,
+        });
+    }
+}
+
+fn touch_display(
+    modes: &Query<&OutputMode>,
+    output: Entity,
+    fallback: Option<Entity>,
+) -> crate::geometry::Size {
+    modes
+        .get(output)
+        .or_else(|_| modes.get(fallback.unwrap_or(Entity::PLACEHOLDER)))
+        .map(|mode| mode.logical_size())
+        .unwrap_or(crate::geometry::Size::new(800.0, 600.0))
+}
+
+fn begin_multi_finger(
+    output_gesture: &mut OutputGesture,
+    touch: &OwnedTouch,
+    display: crate::geometry::Size,
+    config: &crate::ShellConfig,
+    pointer: &mut PointerGestures,
+) {
+    let centroid_now = centroid(&output_gesture.active).unwrap_or(touch.pos);
+    let can_upgrade = match &output_gesture.kind {
+        OutputGestureKind::Idle => true,
+        OutputGestureKind::CanvasPan(canvas) => {
+            let delta = centroid_now - canvas.start;
+            (delta.x * delta.x + delta.y * delta.y).sqrt() <= 10.0
         }
-        if pointer.touchpad.is_none() {
-            pointer.touchpad = Some(TouchpadState {
+        _ => false,
+    };
+    if !can_upgrade {
+        return;
+    }
+    let slots = output_gesture
+        .active
+        .iter()
+        .map(|entry| entry.slot)
+        .collect();
+    output_gesture.kind = OutputGestureKind::MultiFinger(MultiFingerDrag {
+        slots,
+        gesture: crate::gesture::FourFingerGesture::begin(
+            TouchSample {
                 slot: touch.slot,
-                start: touch.pos,
-                last: touch.pos,
-                started: touch.time,
-                moved: false,
+                phase: touch.phase,
+                pos: centroid_now,
+                time: touch.time,
+            },
+            output_gesture.active.len() as u32,
+            display,
+            &config.0.gestures,
+        ),
+    });
+    pointer.touchpad = None;
+}
+
+fn begin_canvas_pan(
+    output_gesture: &mut OutputGesture,
+    touch: &OwnedTouch,
+    pointer: &mut PointerGestures,
+) {
+    if !matches!(output_gesture.kind, OutputGestureKind::Idle) {
+        return;
+    }
+    let centroid_now = centroid(&output_gesture.active).unwrap_or(touch.pos);
+    output_gesture.kind = OutputGestureKind::CanvasPan(CanvasPan {
+        slots: output_gesture
+            .active
+            .iter()
+            .map(|entry| entry.slot)
+            .collect(),
+        start: centroid_now,
+        last: centroid_now,
+    });
+    pointer.touchpad = None;
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn begin_edge(
+    output_gesture: &mut OutputGesture,
+    touch: &OwnedTouch,
+    input: TouchSample,
+    display: crate::geometry::Size,
+    config: &crate::ShellConfig,
+    panel: &crate::ControlCenter,
+    notification_panel: &crate::system::NotificationPanel,
+    reveal: &mut crate::system::StatusBarReveal,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    input_cmds: &mut MessageWriter<InputCmd>,
+) -> bool {
+    let Some(edge_kind) = recognizer::edge_at(display, &config.0.gestures, touch.pos) else {
+        return false;
+    };
+    match edge_kind {
+        recognizer::EdgeKind::Bottom => {
+            let mut gesture = crate::gesture::BottomEdgeGesture::new(display, &config.0.gestures);
+            gesture.begin(input);
+            output_gesture.kind = OutputGestureKind::Edge(EdgeGesture::Bottom {
+                slot: touch.slot,
+                gesture,
+            });
+        }
+        recognizer::EdgeKind::Right => {
+            let mut gesture = crate::gesture::RightEdgeGesture::new(360.0);
+            gesture.begin(input, notification_panel.open, notification_panel.progress);
+            output_gesture.kind = OutputGestureKind::Edge(EdgeGesture::Right {
+                slot: touch.slot,
+                gesture,
+            });
+        }
+        recognizer::EdgeKind::Top => {
+            let mut gesture = crate::gesture::TopEdgeGesture::new(display.height * 0.7);
+            let start = (panel.open, panel.progress);
+            if !start.0 {
+                let fullscreen = windows.iter().any(|(window, _, on, states, _)| {
+                    on.is_some_and(|on| on.0 == touch.output)
+                        && states.is_some_and(|states| states.fullscreen)
+                        && window != Entity::PLACEHOLDER
+                });
+                if fullscreen {
+                    reveal.visible = true;
+                    input_cmds.write(InputCmd::ArmTimer(
+                        TimerKey::StatusBarReveal,
+                        std::time::Duration::from_secs(3),
+                    ));
+                }
+            }
+            gesture.begin_at(input, start.0, start.1);
+            output_gesture.kind = OutputGestureKind::Edge(EdgeGesture::Top {
+                slot: touch.slot,
+                gesture,
             });
         }
     }
+    true
+}
+
+fn begin_window_drag(
+    drag: WindowDrag,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+) {
+    stage_cmds.write(StageCmd::FocusFloating {
+        output: drag.output,
+        window: drag.window,
+    });
+    stage_cmds.write(StageCmd::Raise {
+        output: drag.output,
+        window: drag.window,
+    });
+    layout_cmds.write(LayoutCmd::Preview {
+        window: drag.window,
+        preview: None,
+        output: drag.output,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -657,7 +770,6 @@ pub fn update_touchpad_contacts(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn end_touch_gestures(params: TouchParams) {
     let TouchParams {
         mut touches,
@@ -682,147 +794,229 @@ pub fn end_touch_gestures(params: TouchParams) {
         mut input_cmds,
     } = params;
     for touch in touches.read() {
-        if !matches!(touch.phase, TouchPhase::Up | TouchPhase::Cancel) {
-            continue;
-        }
-        if osk.touch_active(touch.slot.0) {
-            continue;
-        }
-        let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
-            continue;
-        };
-        if touch.phase == TouchPhase::Cancel {
-            match &output_gesture.kind {
-                OutputGestureKind::WindowDrag(drag)
-                    if drag.source == GestureSource::Touch(touch.slot) =>
-                {
-                    output_gesture.kind = OutputGestureKind::Idle;
-                    layout_cmds.write(LayoutCmd::Preview {
-                        window: Entity::PLACEHOLDER,
-                        preview: None,
-                        output: touch.output,
-                    });
-                }
-                OutputGestureKind::Divider(drag)
-                    if drag.source == GestureSource::Touch(touch.slot) =>
-                {
-                    output_gesture.kind = OutputGestureKind::Idle;
-                }
-                OutputGestureKind::Edge(edge) if edge.slot() == touch.slot => {
-                    output_gesture.kind = OutputGestureKind::Idle;
-                }
-                OutputGestureKind::CanvasPan(_) | OutputGestureKind::MultiFinger(_) => {
-                    output_gesture.kind = OutputGestureKind::Idle;
-                }
-                _ => {}
-            }
-            if pointer
-                .touchpad
-                .as_ref()
-                .is_some_and(|pad| pad.slot == touch.slot)
-            {
-                pointer.touchpad = None;
-            }
-            input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
-                touch.slot.0 as u64,
-            )));
-            continue;
-        }
-        match std::mem::take(&mut output_gesture.kind) {
-            OutputGestureKind::WindowDrag(drag)
-                if drag.source == GestureSource::Touch(touch.slot) =>
-            {
-                finish_window_drag(
-                    drag,
-                    touch.pos,
-                    touch.time,
-                    &mut pointer.last_title_click,
-                    &windows,
-                    &stages,
-                    &areas,
-                    &mut stage_cmds,
-                    &mut layout_cmds,
-                );
-            }
-            OutputGestureKind::Divider(drag) if drag.source == GestureSource::Touch(touch.slot) => {
-                finish_divider_drag(drag, &stages, &areas, &mut stage_cmds);
-            }
-            OutputGestureKind::Edge(EdgeGesture::Bottom { slot, mut gesture })
-                if slot == touch.slot =>
-            {
-                let kind = gesture.finish(
-                    &config.0.gestures,
-                    stages
-                        .get(touch.output)
-                        .map(|stage| stage.0.mode.kind())
-                        .unwrap_or(crate::stage::StageKind::Canvas),
-                );
-                apply_gesture_kind(kind, touch.output, &mut stage_cmds, &mut launchpad);
-            }
-            OutputGestureKind::Edge(EdgeGesture::Top { slot, mut gesture })
-                if slot == touch.slot =>
-            {
-                let display = modes
-                    .get(touch.output)
-                    .map(|mode| mode.logical_size())
-                    .unwrap_or(crate::geometry::Size::new(800.0, 600.0));
-                let open = gesture.finish(&config.0.gestures, display.height * 0.7);
-                panel.set_if_neq(crate::ControlCenter {
-                    open,
-                    progress: if open { 1.0 } else { 0.0 },
-                    opened_by: InputKind::Touch,
-                    ..*panel
-                });
-            }
-            OutputGestureKind::Edge(EdgeGesture::Right { slot, mut gesture })
-                if slot == touch.slot =>
-            {
-                let open = gesture.finish(&config.0.gestures, 360.0);
-                notification_panel.set_if_neq(crate::system::NotificationPanel {
-                    open,
-                    progress: if open { 1.0 } else { 0.0 },
-                    opened_by: InputKind::Touch,
-                    ..notification_panel.clone()
-                });
-            }
-            OutputGestureKind::MultiFinger(drag) if drag.slots.contains(&touch.slot) => {
-                let overview = stages
-                    .get(touch.output)
-                    .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
-                let kind = drag
-                    .gesture
-                    .finish(&config.0.gestures, launchpad.open, overview);
-                apply_gesture_kind(kind, touch.output, &mut stage_cmds, &mut launchpad);
-                output_gesture.kind = OutputGestureKind::Idle;
-            }
-            OutputGestureKind::CanvasPan(mut canvas) => {
-                canvas.slots.retain(|slot| *slot != touch.slot);
-                if canvas.slots.is_empty() {
-                    output_gesture.kind = OutputGestureKind::Idle;
-                } else {
-                    output_gesture.kind = OutputGestureKind::CanvasPan(canvas);
-                }
-            }
-            other => {
-                output_gesture.kind = other;
-            }
-        }
-        if let Some(pad) = pointer.touchpad.take()
-            && pad.slot == touch.slot
-            && !pad.moved
-            && clock.now.saturating_sub(pad.started) <= std::time::Duration::from_millis(450)
-        {
-            input_cmds.write(InputCmd::Op(Op::PointerClick {
-                output: touch.output,
-            }));
-        }
-        input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
-            touch.slot.0 as u64,
-        )));
+        end_touch(
+            touch,
+            &mut gestures,
+            &mut pointer,
+            &config,
+            &osk,
+            &clock,
+            &mut panel,
+            &mut notification_panel,
+            &modes,
+            &stages,
+            &areas,
+            &windows,
+            &mut launchpad,
+            &mut stage_cmds,
+            &mut layout_cmds,
+            &mut input_cmds,
+        );
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn end_touch(
+    touch: &OwnedTouch,
+    gestures: &mut Query<&mut OutputGesture>,
+    pointer: &mut PointerGestures,
+    config: &crate::ShellConfig,
+    osk: &crate::osk::Osk,
+    clock: &crate::time::FrameClock,
+    panel: &mut ResMut<crate::ControlCenter>,
+    notification_panel: &mut ResMut<crate::system::NotificationPanel>,
+    modes: &Query<&OutputMode>,
+    stages: &Query<&OutputStage>,
+    areas: &Query<&WorkArea>,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    launchpad: &mut crate::apps::Launchpad,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+    input_cmds: &mut MessageWriter<InputCmd>,
+) {
+    if !matches!(touch.phase, TouchPhase::Up | TouchPhase::Cancel) || osk.touch_active(touch.slot.0)
+    {
+        return;
+    }
+    let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
+        return;
+    };
+    if touch.phase == TouchPhase::Cancel {
+        cancel_touch(touch, &mut output_gesture, pointer, layout_cmds, input_cmds);
+        return;
+    }
+    finish_gesture(
+        touch,
+        &mut output_gesture,
+        pointer,
+        config,
+        panel,
+        notification_panel,
+        modes,
+        stages,
+        areas,
+        windows,
+        launchpad,
+        stage_cmds,
+        layout_cmds,
+    );
+    if let Some(pad) = pointer.touchpad.take()
+        && pad.slot == touch.slot
+        && !pad.moved
+        && clock.now.saturating_sub(pad.started) <= std::time::Duration::from_millis(450)
+    {
+        input_cmds.write(InputCmd::Op(Op::PointerClick {
+            output: touch.output,
+        }));
+    }
+    input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
+        touch.slot.0 as u64,
+    )));
+}
+
+fn cancel_touch(
+    touch: &OwnedTouch,
+    output_gesture: &mut OutputGesture,
+    pointer: &mut PointerGestures,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+    input_cmds: &mut MessageWriter<InputCmd>,
+) {
+    match &output_gesture.kind {
+        OutputGestureKind::WindowDrag(drag) if drag.source == GestureSource::Touch(touch.slot) => {
+            output_gesture.kind = OutputGestureKind::Idle;
+            layout_cmds.write(LayoutCmd::Preview {
+                window: Entity::PLACEHOLDER,
+                preview: None,
+                output: touch.output,
+            });
+        }
+        OutputGestureKind::Divider(drag) if drag.source == GestureSource::Touch(touch.slot) => {
+            output_gesture.kind = OutputGestureKind::Idle;
+        }
+        OutputGestureKind::Edge(edge) if edge.slot() == touch.slot => {
+            output_gesture.kind = OutputGestureKind::Idle;
+        }
+        OutputGestureKind::CanvasPan(_) | OutputGestureKind::MultiFinger(_) => {
+            output_gesture.kind = OutputGestureKind::Idle;
+        }
+        _ => {}
+    }
+    if pointer
+        .touchpad
+        .as_ref()
+        .is_some_and(|pad| pad.slot == touch.slot)
+    {
+        pointer.touchpad = None;
+    }
+    input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
+        touch.slot.0 as u64,
+    )));
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn finish_gesture(
+    touch: &OwnedTouch,
+    output_gesture: &mut OutputGesture,
+    pointer: &mut PointerGestures,
+    config: &crate::ShellConfig,
+    panel: &mut ResMut<crate::ControlCenter>,
+    notification_panel: &mut ResMut<crate::system::NotificationPanel>,
+    modes: &Query<&OutputMode>,
+    stages: &Query<&OutputStage>,
+    areas: &Query<&WorkArea>,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    launchpad: &mut crate::apps::Launchpad,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+) {
+    match std::mem::take(&mut output_gesture.kind) {
+        OutputGestureKind::WindowDrag(drag) if drag.source == GestureSource::Touch(touch.slot) => {
+            finish_window_drag(
+                drag,
+                touch.pos,
+                touch.time,
+                &mut pointer.last_title_click,
+                windows,
+                stages,
+                areas,
+                stage_cmds,
+                layout_cmds,
+            );
+        }
+        OutputGestureKind::Divider(drag) if drag.source == GestureSource::Touch(touch.slot) => {
+            finish_divider_drag(drag, stages, areas, stage_cmds);
+        }
+        OutputGestureKind::Edge(EdgeGesture::Bottom { slot, mut gesture })
+            if slot == touch.slot =>
+        {
+            let kind = gesture.finish(
+                &config.0.gestures,
+                stages
+                    .get(touch.output)
+                    .map(|stage| stage.0.mode.kind())
+                    .unwrap_or(crate::stage::StageKind::Canvas),
+            );
+            apply_gesture_kind(kind, touch.output, stage_cmds, launchpad);
+        }
+        OutputGestureKind::Edge(EdgeGesture::Top { slot, mut gesture }) if slot == touch.slot => {
+            let display = modes
+                .get(touch.output)
+                .map(|mode| mode.logical_size())
+                .unwrap_or(crate::geometry::Size::new(800.0, 600.0));
+            let open = gesture.finish(&config.0.gestures, display.height * 0.7);
+            panel.set_if_neq(crate::ControlCenter {
+                open,
+                progress: if open { 1.0 } else { 0.0 },
+                opened_by: InputKind::Touch,
+                ..**panel
+            });
+        }
+        OutputGestureKind::Edge(EdgeGesture::Right { slot, mut gesture }) if slot == touch.slot => {
+            let open = gesture.finish(&config.0.gestures, 360.0);
+            notification_panel.set_if_neq(crate::system::NotificationPanel {
+                open,
+                progress: if open { 1.0 } else { 0.0 },
+                opened_by: InputKind::Touch,
+                ..notification_panel.clone()
+            });
+        }
+        OutputGestureKind::MultiFinger(drag) if drag.slots.contains(&touch.slot) => {
+            let overview = stages
+                .get(touch.output)
+                .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
+            let kind = drag
+                .gesture
+                .finish(&config.0.gestures, launchpad.open, overview);
+            apply_gesture_kind(kind, touch.output, stage_cmds, launchpad);
+            output_gesture.kind = OutputGestureKind::Idle;
+        }
+        OutputGestureKind::CanvasPan(mut canvas) => {
+            canvas.slots.retain(|slot| *slot != touch.slot);
+            output_gesture.kind = if canvas.slots.is_empty() {
+                OutputGestureKind::Idle
+            } else {
+                OutputGestureKind::CanvasPan(canvas)
+            };
+        }
+        other => {
+            output_gesture.kind = other;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn handle_pointer_gestures(
     mut pointers: MessageReader<OwnedPointer>,
     mut gestures: ResMut<PointerGestures>,
@@ -843,115 +1037,195 @@ pub fn handle_pointer_gestures(
     mut input_cmds: MessageWriter<InputCmd>,
 ) {
     for pointer in pointers.read() {
-        match pointer {
-            OwnedPointer::Move { output, pos } => {
-                gestures.pointer = Some((*output, *pos));
-                if let Some(drag) = gestures
-                    .window_drag
-                    .filter(|drag| drag.source == GestureSource::Pointer)
-                {
-                    update_window_drag(
-                        drag,
-                        *pos,
-                        &windows,
-                        &stages,
-                        &areas,
-                        &mut stage_cmds,
-                        &mut layout_cmds,
-                    );
-                } else if let Some(drag) = gestures
-                    .divider
-                    .filter(|drag| drag.source == GestureSource::Pointer)
-                {
-                    let mut drag = drag;
-                    drag.position = *pos;
-                    gestures.divider = Some(drag);
-                }
-            }
-            OwnedPointer::Button {
-                output,
-                pos,
-                button: _,
-                pressed,
-            } => {
-                if *pressed {
-                    if gestures.window_drag.is_some() || gestures.divider.is_some() {
-                        continue;
-                    }
-                    let metrics = UiMetrics::of(Density::resolve(
-                        &config.0,
-                        devices
-                            .touchscreens
-                            .values()
-                            .any(|mapped| *mapped == *output),
-                        false,
-                    ));
-                    if let Ok(area) = areas.get(*output).map(|area| area.0)
-                        && let Ok(stage) = stages.get(*output)
-                        && let Some(divider) = recognizer::divider_begin(&stage.0.mode, area, *pos)
-                    {
-                        gestures.divider = Some(DividerDrag {
-                            source: GestureSource::Pointer,
-                            output: *output,
-                            vertical: divider.vertical,
-                            position: *pos,
-                        });
-                        continue;
-                    }
-                    if let Some(drag) = window_drag_at(
-                        &windows,
-                        &stages,
-                        &stacking,
-                        metrics,
-                        *output,
-                        GestureSource::Pointer,
-                        *pos,
-                    ) {
-                        gestures.window_drag = Some(drag);
-                        stage_cmds.write(StageCmd::FocusFloating {
-                            output: *output,
-                            window: drag.window,
-                        });
-                        stage_cmds.write(StageCmd::Raise {
-                            output: *output,
-                            window: drag.window,
-                        });
-                    }
-                } else {
-                    if let Some(drag) = gestures
-                        .window_drag
-                        .filter(|drag| drag.source == GestureSource::Pointer)
-                    {
-                        gestures.window_drag = None;
-                        finish_window_drag(
-                            drag,
-                            *pos,
-                            std::time::Duration::ZERO,
-                            &mut gestures.last_title_click,
-                            &windows,
-                            &stages,
-                            &areas,
-                            &mut stage_cmds,
-                            &mut layout_cmds,
-                        );
-                    }
-                    if let Some(drag) = gestures
-                        .divider
-                        .filter(|drag| drag.source == GestureSource::Pointer)
-                    {
-                        gestures.divider = None;
-                        finish_divider_drag(drag, &stages, &areas, &mut stage_cmds);
-                    }
-                }
-            }
-            OwnedPointer::Axis { output, delta } => {
-                stage_cmds.write(StageCmd::PanCanvas {
-                    output: *output,
-                    delta: *delta,
+        handle_pointer(
+            pointer,
+            &mut gestures,
+            &config,
+            &devices,
+            &stages,
+            &areas,
+            &windows,
+            &stacking,
+            &mut stage_cmds,
+            &mut layout_cmds,
+            &mut input_cmds,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn handle_pointer(
+    pointer: &OwnedPointer,
+    gestures: &mut PointerGestures,
+    config: &crate::ShellConfig,
+    devices: &InputDevices,
+    stages: &Query<&OutputStage>,
+    areas: &Query<&WorkArea>,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    stacking: &Query<(Entity, &Stacking)>,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+    input_cmds: &mut MessageWriter<InputCmd>,
+) {
+    match pointer {
+        OwnedPointer::Move { output, pos } => {
+            gestures.pointer = Some((*output, *pos));
+            if let Some(drag) = gestures
+                .window_drag
+                .filter(|drag| drag.source == GestureSource::Pointer)
+            {
+                update_window_drag(drag, *pos, windows, stages, areas, stage_cmds, layout_cmds);
+            } else if let Some(drag) = gestures
+                .divider
+                .filter(|drag| drag.source == GestureSource::Pointer)
+            {
+                gestures.divider = Some(DividerDrag {
+                    position: *pos,
+                    ..drag
                 });
-                input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(0)));
             }
         }
+        OwnedPointer::Button {
+            output,
+            pos,
+            button: _,
+            pressed,
+        } => {
+            if *pressed {
+                begin_pointer_button(
+                    gestures, config, devices, stages, areas, windows, stacking, *output, *pos,
+                    stage_cmds,
+                );
+            } else {
+                end_pointer_button(
+                    gestures,
+                    stages,
+                    areas,
+                    windows,
+                    *pos,
+                    stage_cmds,
+                    layout_cmds,
+                );
+            }
+        }
+        OwnedPointer::Axis { output, delta } => {
+            stage_cmds.write(StageCmd::PanCanvas {
+                output: *output,
+                delta: *delta,
+            });
+            input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(0)));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn begin_pointer_button(
+    gestures: &mut PointerGestures,
+    config: &crate::ShellConfig,
+    devices: &InputDevices,
+    stages: &Query<&OutputStage>,
+    areas: &Query<&WorkArea>,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    stacking: &Query<(Entity, &Stacking)>,
+    output: Entity,
+    pos: Point,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+) {
+    if gestures.window_drag.is_some() || gestures.divider.is_some() {
+        return;
+    }
+    let metrics = UiMetrics::of(Density::resolve(
+        &config.0,
+        devices
+            .touchscreens
+            .values()
+            .any(|mapped| *mapped == output),
+        false,
+    ));
+    if let Ok(area) = areas.get(output).map(|area| area.0)
+        && let Ok(stage) = stages.get(output)
+        && let Some(divider) = recognizer::divider_begin(&stage.0.mode, area, pos)
+    {
+        gestures.divider = Some(DividerDrag {
+            source: GestureSource::Pointer,
+            output,
+            vertical: divider.vertical,
+            position: pos,
+        });
+        return;
+    }
+    if let Some(drag) = window_drag_at(
+        windows,
+        stages,
+        stacking,
+        metrics,
+        output,
+        GestureSource::Pointer,
+        pos,
+    ) {
+        gestures.window_drag = Some(drag);
+        stage_cmds.write(StageCmd::FocusFloating {
+            output,
+            window: drag.window,
+        });
+        stage_cmds.write(StageCmd::Raise {
+            output,
+            window: drag.window,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn end_pointer_button(
+    gestures: &mut PointerGestures,
+    stages: &Query<&OutputStage>,
+    areas: &Query<&WorkArea>,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    pos: Point,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+) {
+    if let Some(drag) = gestures
+        .window_drag
+        .filter(|drag| drag.source == GestureSource::Pointer)
+    {
+        gestures.window_drag = None;
+        finish_window_drag(
+            drag,
+            pos,
+            std::time::Duration::ZERO,
+            &mut gestures.last_title_click,
+            windows,
+            stages,
+            areas,
+            stage_cmds,
+            layout_cmds,
+        );
+    }
+    if let Some(drag) = gestures
+        .divider
+        .filter(|drag| drag.source == GestureSource::Pointer)
+    {
+        gestures.divider = None;
+        finish_divider_drag(drag, stages, areas, stage_cmds);
     }
 }
 

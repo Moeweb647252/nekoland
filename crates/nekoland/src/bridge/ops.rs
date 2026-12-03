@@ -96,23 +96,7 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::Spawn(nekoland_shell::ops::SpawnRequest::Command {
                 argv,
                 activation_token,
-            }) => {
-                if let Some((program, args)) = argv.split_first() {
-                    let mut environment = application_environment(state);
-                    if let Some(token) = &activation_token {
-                        environment.push(("XDG_ACTIVATION_TOKEN", token.clone()));
-                        environment.push(("DESKTOP_STARTUP_ID", token.clone()));
-                    }
-                    let refs: Vec<(&str, &str)> = environment
-                        .iter()
-                        .map(|(key, value)| (*key, value.as_str()))
-                        .collect();
-                    if let Err(error) = crate::spawn::spawn_detached(program, args, &refs) {
-                        tracing::warn!(%error, "failed to spawn child");
-                        show_osd(state, "应用启动失败", None, ui::OsdKind::Error);
-                    }
-                }
-            }
+            }) => spawn_command(state, argv, activation_token),
             nekoland_shell::ops::Op::ArmTimer(key, duration) => {
                 state.arm_timer_after(key, duration);
             }
@@ -194,6 +178,25 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             }
             _ => {}
         }
+    }
+}
+
+fn spawn_command(state: &mut Nekoland, argv: Vec<String>, activation_token: Option<String>) {
+    let Some((program, args)) = argv.split_first() else {
+        return;
+    };
+    let mut environment = application_environment(state);
+    if let Some(token) = &activation_token {
+        environment.push(("XDG_ACTIVATION_TOKEN", token.clone()));
+        environment.push(("DESKTOP_STARTUP_ID", token.clone()));
+    }
+    let refs: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    if let Err(error) = crate::spawn::spawn_detached(program, args, &refs) {
+        tracing::warn!(%error, "failed to spawn child");
+        show_osd(state, "应用启动失败", None, ui::OsdKind::Error);
     }
 }
 

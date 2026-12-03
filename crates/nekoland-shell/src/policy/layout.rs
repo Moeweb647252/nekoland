@@ -49,7 +49,6 @@ type LayoutWindow<'a> = (
     &'a mut TargetRect,
 );
 
-#[allow(clippy::too_many_lines)]
 pub fn layout_windows(
     mut commands: Commands,
     outputs: Query<(
@@ -85,55 +84,22 @@ pub fn layout_windows(
             else {
                 continue;
             };
-            let desired_size = client
-                .map(|size| size.0)
-                .unwrap_or_else(|| Size::new(parent_rect.width * 0.6, parent_rect.height * 0.6));
-            let hints = hints.copied().unwrap_or_default();
-            let max_width = (area.0.width - 64.0).max(hints.min.width.max(1.0));
-            let max_height = (area.0.height - 64.0).max(hints.min.height.max(1.0));
-            let size = Size::new(
-                desired_size
-                    .width
-                    .clamp(hints.min.width.max(1.0), max_width),
-                desired_size
-                    .height
-                    .clamp(hints.min.height.max(1.0), max_height),
-            );
-            let rect = Rect::new(
-                parent_rect.x + (parent_rect.width - size.width) * 0.5,
-                parent_rect.y + (parent_rect.height - size.height) * 0.5,
-                size.width,
-                size.height,
-            );
-            let canvas_rect = Rect::new(
-                rect.x + viewport.x,
-                rect.y + viewport.y,
-                rect.width,
-                rect.height,
-            );
-            commands.entity(entity).insert(CanvasRect(canvas_rect));
+            let rect = child_dialog_rect(*parent_rect, area.0, hints.copied(), client.copied());
+            commands
+                .entity(entity)
+                .insert(CanvasRect(canvas_from_target(rect, *viewport)));
             desired.push((entity, rect));
             continue;
         }
         match &stage.0.mode {
             StageMode::Canvas => {
-                let canvas_rect = canvas.map(|canvas| canvas.0).unwrap_or_else(|| {
-                    Rect::new(
-                        viewport.x + area.0.x + (area.0.width - target.0.width) * 0.5,
-                        viewport.y + area.0.y + (area.0.height - target.0.height) * 0.5,
-                        target.0.width.max(320.0),
-                        target.0.height.max(240.0),
-                    )
-                });
+                let canvas_rect = canvas
+                    .map(|canvas| canvas.0)
+                    .unwrap_or_else(|| default_canvas_rect(area.0, *viewport, target.0));
                 let target = if fullscreen {
                     full
                 } else {
-                    Rect::new(
-                        canvas_rect.x - viewport.x,
-                        canvas_rect.y - viewport.y,
-                        canvas_rect.width,
-                        canvas_rect.height,
-                    )
+                    target_from_canvas(canvas_rect, *viewport)
                 };
                 desired.push((entity, target));
             }
@@ -164,6 +130,61 @@ pub fn layout_windows(
             target.set_if_neq(TargetRect(rect));
         }
     }
+}
+
+fn child_dialog_rect(
+    parent_rect: Rect,
+    area: Rect,
+    hints: Option<SizeHints>,
+    client: Option<ClientSize>,
+) -> Rect {
+    let desired_size = client
+        .map(|size| size.0)
+        .unwrap_or_else(|| Size::new(parent_rect.width * 0.6, parent_rect.height * 0.6));
+    let hints = hints.unwrap_or_default();
+    let max_width = (area.width - 64.0).max(hints.min.width.max(1.0));
+    let max_height = (area.height - 64.0).max(hints.min.height.max(1.0));
+    let size = Size::new(
+        desired_size
+            .width
+            .clamp(hints.min.width.max(1.0), max_width),
+        desired_size
+            .height
+            .clamp(hints.min.height.max(1.0), max_height),
+    );
+    Rect::new(
+        parent_rect.x + (parent_rect.width - size.width) * 0.5,
+        parent_rect.y + (parent_rect.height - size.height) * 0.5,
+        size.width,
+        size.height,
+    )
+}
+
+fn default_canvas_rect(area: Rect, viewport: CanvasViewport, target: Rect) -> Rect {
+    Rect::new(
+        viewport.x + area.x + (area.width - target.width) * 0.5,
+        viewport.y + area.y + (area.height - target.height) * 0.5,
+        target.width.max(320.0),
+        target.height.max(240.0),
+    )
+}
+
+fn target_from_canvas(canvas: Rect, viewport: CanvasViewport) -> Rect {
+    Rect::new(
+        canvas.x - viewport.x,
+        canvas.y - viewport.y,
+        canvas.width,
+        canvas.height,
+    )
+}
+
+fn canvas_from_target(target: Rect, viewport: CanvasViewport) -> Rect {
+    Rect::new(
+        target.x + viewport.x,
+        target.y + viewport.y,
+        target.width,
+        target.height,
+    )
 }
 
 pub fn sync_layout_rects(

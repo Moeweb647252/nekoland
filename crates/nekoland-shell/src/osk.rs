@@ -876,33 +876,62 @@ pub fn keyboard_rect(screen: Rect, osk: &Osk) -> Rect {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn geometry(screen: Rect, osk: &Osk) -> OskGeometry {
     let keyboard = keyboard_rect(screen, osk);
+    let drag = drag_rect(keyboard);
+    let form_button = form_button_rect(keyboard);
+    let candidate = candidate_rect(keyboard, osk);
+    let panels = osk_panels(screen, keyboard, osk.form);
+    let body_top =
+        keyboard.y + DRAG_BAR_HEIGHT + candidate_rect(keyboard, osk).height + KEY_PADDING;
+    let body_height = (keyboard.y + keyboard.height - body_top - KEY_PADDING).max(1.0);
+    let form_options = form_options(keyboard, osk);
+    let keys = osk_keys(osk, &panels, body_top, body_height);
+    OskGeometry {
+        keyboard,
+        panels,
+        candidate,
+        drag,
+        form_button,
+        form_options,
+        keys,
+    }
+}
+
+fn drag_rect(keyboard: Rect) -> Rect {
+    Rect::new(
+        keyboard.x,
+        keyboard.y,
+        keyboard.width,
+        DRAG_BAR_HEIGHT.min(keyboard.height),
+    )
+}
+
+fn form_button_rect(keyboard: Rect) -> Rect {
+    Rect::new(
+        (keyboard.x + keyboard.width - DRAG_BAR_HEIGHT).max(keyboard.x),
+        keyboard.y,
+        DRAG_BAR_HEIGHT.min(keyboard.width),
+        DRAG_BAR_HEIGHT.min(keyboard.height),
+    )
+}
+
+fn candidate_rect(keyboard: Rect, osk: &Osk) -> Rect {
     let candidate_height = if osk.fcitx_available || osk.alternate.is_some() {
         CANDIDATE_HEIGHT
     } else {
         0.0
     };
-    let drag = Rect::new(
-        keyboard.x,
-        keyboard.y,
-        keyboard.width,
-        DRAG_BAR_HEIGHT.min(keyboard.height),
-    );
-    let form_button = Rect::new(
-        (keyboard.x + keyboard.width - DRAG_BAR_HEIGHT).max(keyboard.x),
-        keyboard.y,
-        DRAG_BAR_HEIGHT.min(keyboard.width),
-        DRAG_BAR_HEIGHT.min(keyboard.height),
-    );
-    let candidate = Rect::new(
+    Rect::new(
         keyboard.x + KEY_PADDING,
         keyboard.y + DRAG_BAR_HEIGHT + 4.0,
         (keyboard.width - KEY_PADDING * 2.0).max(1.0),
         candidate_height,
-    );
-    let panels = match osk.form {
+    )
+}
+
+fn osk_panels(screen: Rect, keyboard: Rect, form: OskForm) -> Vec<Rect> {
+    match form {
         OskForm::Floating | OskForm::Docked => vec![keyboard],
         OskForm::Split => {
             let panel_width = ((screen.width - SPLIT_GAP) * 0.5).max(1.0);
@@ -916,9 +945,10 @@ pub fn geometry(screen: Rect, osk: &Osk) -> OskGeometry {
                 ),
             ]
         }
-    };
-    let body_top = keyboard.y + DRAG_BAR_HEIGHT + candidate_height + KEY_PADDING;
-    let body_height = (keyboard.y + keyboard.height - body_top - KEY_PADDING).max(1.0);
+    }
+}
+
+fn form_options(keyboard: Rect, osk: &Osk) -> Vec<OskFormOption> {
     let mut form_options = Vec::new();
     if osk.form_picker_open {
         let width = FORM_PICKER_WIDTH.min((keyboard.width - KEY_PADDING * 2.0).max(1.0));
@@ -936,16 +966,12 @@ pub fn geometry(screen: Rect, osk: &Osk) -> OskGeometry {
             });
         }
     }
+    form_options
+}
+
+fn osk_keys(osk: &Osk, panels: &[Rect], body_top: f64, body_height: f64) -> Vec<OskKeyVisual> {
     let Some(layer) = osk.current_layer() else {
-        return OskGeometry {
-            keyboard,
-            panels,
-            candidate,
-            drag,
-            form_button,
-            form_options,
-            keys: Vec::new(),
-        };
+        return Vec::new();
     };
     let mut keys = Vec::new();
     match osk.form {
@@ -953,9 +979,9 @@ pub fn geometry(screen: Rect, osk: &Osk) -> OskGeometry {
             osk,
             layer,
             Rect::new(
-                keyboard.x + KEY_PADDING,
+                panels[0].x + KEY_PADDING,
                 body_top,
-                (keyboard.width - KEY_PADDING * 2.0).max(1.0),
+                (panels[0].width - KEY_PADDING * 2.0).max(1.0),
                 body_height,
             ),
             None,
@@ -988,15 +1014,7 @@ pub fn geometry(screen: Rect, osk: &Osk) -> OskGeometry {
             );
         }
     }
-    OskGeometry {
-        keyboard,
-        panels,
-        candidate,
-        drag,
-        form_button,
-        form_options,
-        keys,
-    }
+    keys
 }
 
 fn layout_rows(

@@ -276,6 +276,56 @@ pub fn finish(state: &mut Nekoland, why: &str) {
     );
 }
 
+fn output_projection(
+    state: &Nekoland,
+    output_entity: Entity,
+    transform: nekoland_config::Transform,
+) -> Option<(
+    nekoland_shell::components::OutputMode,
+    nekoland_shell::geometry::Rect,
+    nekoland_shell::geometry::Point,
+)> {
+    let world = state.shell.world();
+    world
+        .get::<nekoland_shell::components::OutputMode>(output_entity)
+        .cloned()
+        .map(|mut mode| {
+            let previous_full = mode.logical_size();
+            mode.transform = transform;
+            let next_full = mode.logical_size();
+            let exclusive = world
+                .get::<nekoland_shell::components::ExclusiveZones>(output_entity)
+                .map(|zones| zones.0)
+                .map(|zones| {
+                    if (zones.x - 0.0).abs() <= f64::EPSILON
+                        && (zones.y - 0.0).abs() <= f64::EPSILON
+                        && (zones.width - previous_full.width).abs() <= f64::EPSILON
+                        && (zones.height - previous_full.height).abs() <= f64::EPSILON
+                    {
+                        nekoland_shell::geometry::Rect::new(
+                            0.0,
+                            0.0,
+                            next_full.width,
+                            next_full.height,
+                        )
+                    } else {
+                        zones
+                    }
+                })
+                .unwrap_or_else(|| {
+                    nekoland_shell::geometry::Rect::new(0.0, 0.0, next_full.width, next_full.height)
+                });
+            (
+                mode,
+                exclusive,
+                world
+                    .get::<nekoland_shell::components::OutputPosition>(output_entity)
+                    .map(|position| position.0)
+                    .unwrap_or_default(),
+            )
+        })
+}
+
 pub(crate) fn apply_output_transform(
     state: &mut Nekoland,
     output_entity: Entity,
@@ -291,52 +341,7 @@ pub(crate) fn apply_output_transform(
         nekoland_config::Transform::Flipped180 => Transform::Flipped180,
         nekoland_config::Transform::Flipped270 => Transform::Flipped270,
     };
-    let projection = {
-        let world = state.shell.world();
-        world
-            .get::<nekoland_shell::components::OutputMode>(output_entity)
-            .cloned()
-            .map(|mut mode| {
-                let previous_full = mode.logical_size();
-                mode.transform = transform;
-                let next_full = mode.logical_size();
-                let exclusive = world
-                    .get::<nekoland_shell::components::ExclusiveZones>(output_entity)
-                    .map(|zones| zones.0)
-                    .map(|zones| {
-                        if (zones.x - 0.0).abs() <= f64::EPSILON
-                            && (zones.y - 0.0).abs() <= f64::EPSILON
-                            && (zones.width - previous_full.width).abs() <= f64::EPSILON
-                            && (zones.height - previous_full.height).abs() <= f64::EPSILON
-                        {
-                            nekoland_shell::geometry::Rect::new(
-                                0.0,
-                                0.0,
-                                next_full.width,
-                                next_full.height,
-                            )
-                        } else {
-                            zones
-                        }
-                    })
-                    .unwrap_or_else(|| {
-                        nekoland_shell::geometry::Rect::new(
-                            0.0,
-                            0.0,
-                            next_full.width,
-                            next_full.height,
-                        )
-                    });
-                (
-                    mode,
-                    exclusive,
-                    world
-                        .get::<nekoland_shell::components::OutputPosition>(output_entity)
-                        .map(|position| position.0)
-                        .unwrap_or_default(),
-                )
-            })
-    };
+    let projection = output_projection(state, output_entity, transform);
     if let Some((mode, exclusive, position)) = projection {
         state
             .shell

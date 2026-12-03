@@ -339,90 +339,114 @@ async fn run(
         None => None,
     };
     loop {
-        enum Incoming {
-            Request(DbusRequest),
-            Signal(zbus::Message),
-            SignalClosed,
-        }
-        let incoming = if let Some(stream) = status_stream.as_mut() {
-            use futures_util::{
-                future::{Either, select},
-                pin_mut,
-            };
-            let request = requests.recv();
-            let signal = stream.next();
-            pin_mut!(request);
-            pin_mut!(signal);
-            match select(request, signal).await {
-                Either::Left((request, _)) => {
-                    let Ok(request) = request else {
-                        break;
-                    };
-                    Incoming::Request(request)
-                }
-                Either::Right((message, _)) => match message {
-                    Some(Ok(message)) => Incoming::Signal(message),
-                    _ => Incoming::SignalClosed,
-                },
-            }
-        } else {
-            let Ok(request) = requests.recv().await else {
-                break;
-            };
-            Incoming::Request(request)
-        };
-        match incoming {
-            Incoming::Signal(message) => {
-                if let Some(connection) = &system {
-                    crate::dbus_system::handle_status_signal(connection, message, &events).await;
-                }
-            }
-            Incoming::SignalClosed => status_stream = None,
-            Incoming::Request(DbusRequest::Fcitx(request)) => {
-                if let Some(connection) = &session
-                    && let Err(error) = handle_fcitx_request(connection, request, &events).await
-                {
-                    tracing::debug!(%error, "fcitx D-Bus request failed");
-                }
-            }
-            Incoming::Request(DbusRequest::NotificationClose { id, reason }) => {
-                if let Some(connection) = &session {
-                    emit_notification_closed(connection, id, reason).await;
-                }
-            }
-            Incoming::Request(DbusRequest::NotificationAction { id, action }) => {
-                if let Some(connection) = &session {
-                    let _: zbus::Result<()> = connection
-                        .emit_signal(
-                            None::<&str>,
-                            NOTIFICATIONS_PATH,
-                            NOTIFICATIONS_INTERFACE,
-                            "ActionInvoked",
-                            &(id, action),
-                        )
-                        .await;
-                }
-            }
-            Incoming::Request(DbusRequest::System(request)) => {
-                if let SystemRequest::SetStatusSubscriptions(enabled) = request {
-                    if enabled && status_stream.is_none() {
-                        if let Some(connection) = &system {
-                            status_stream =
-                                crate::dbus_system::status_signal_stream(connection).await;
-                            crate::dbus_system::refresh_status_services(connection, &events).await;
-                        }
-                    } else if !enabled && let Some(stream) = status_stream.take() {
-                        stream.async_drop().await;
+        let incoming = next_incoming(&requests, &mut status_stream).await;
+        let Incoming::Request(request) = &incoming else {
+            match incoming {
+                Incoming::Signal(message) => {
+                    if let Some(connection) = &system {
+                        crate::dbus_system::handle_status_signal(connection, message, &events)
+                            .await;
                     }
-                    continue;
                 }
-                if let Some(connection) = &system
-                    && let Err(error) =
-                        crate::dbus_system::handle_system_request(connection, request, &events)
-                            .await
-                {
-                    tracing::debug!(%error, "system D-Bus request failed");
+                Incoming::SignalClosed => status_stream = None,
+                Incoming::RequestClosed => break,
+                Incoming::Request(_) => unreachable!(),
+            }
+            continue;
+        };
+        let request = request.clone();
+        handle_dbus_request(request, &session, &system, &events, &mut status_stream).await;
+    }
+}
+
+enum Incoming {
+    Request(DbusRequest),
+    Signal(zbus::Message),
+    SignalClosed,
+    RequestClosed,
+}
+
+async fn next_incoming(
+    requests: &async_channel::Receiver<DbusRequest>,
+    status_stream: &mut Option<zbus::MessageStream>,
+) -> Incoming {
+    if let Some(stream) = status_stream.as_mut() {
+        use futures_util::{
+            future::{Either, select},
+            pin_mut,
+        };
+        let request = requests.recv();
+        let signal = stream.next();
+        pin_mut!(request);
+        pin_mut!(signal);
+        match select(request, signal).await {
+            Either::Left((request, _)) => match request {
+                Ok(request) => Incoming::Request(request),
+                Err(_) => Incoming::RequestClosed,
+            },
+            Either::Right((message, _)) => match message {
+                Some(Ok(message)) => Incoming::Signal(message),
+                _ => Incoming::SignalClosed,
+            },
+        }
+    } else {
+        match requests.recv().await {
+            Ok(request) => Incoming::Request(request),
+            Err(_) => Incoming::SignalClosed,
+        }
+    }
+}
+
+async fn handle_dbus_request(
+    request: DbusRequest,
+    session: &Option<zbus::Connection>,
+    system: &Option<zbus::Connection>,
+    events: &calloop::channel::Sender<DbusEvent>,
+    status_stream: &mut Option<zbus::MessageStream>,
+) {
+    match request {
+        DbusRequest::Fcitx(request) => {
+            if let Some(connection) = session
+                && let Err(error) = handle_fcitx_request(connection, request, events).await
+            {
+                tracing::debug!(%error, "fcitx D-Bus request failed");
+            }
+        }
+        DbusRequest::NotificationClose { id, reason } => {
+            if let Some(connection) = session {
+                emit_notification_closed(connection, id, reason).await;
+            }
+        }
+        DbusRequest::NotificationAction { id, action } => {
+            if let Some(connection) = session {
+                let _: zbus::Result<()> = connection
+                    .emit_signal(
+                        None::<&str>,
+                        NOTIFICATIONS_PATH,
+                        NOTIFICATIONS_INTERFACE,
+                        "ActionInvoked",
+                        &(id, action),
+                    )
+                    .await;
+            }
+        }
+        DbusRequest::System(request) => {
+            if let SystemRequest::SetStatusSubscriptions(enabled) = request {
+                if enabled && status_stream.is_none() {
+                    if let Some(connection) = system {
+                        *status_stream = crate::dbus_system::status_signal_stream(connection).await;
+                        crate::dbus_system::refresh_status_services(connection, events).await;
+                    }
+                } else if !enabled && let Some(stream) = status_stream.take() {
+                    stream.async_drop().await;
                 }
+                return;
+            }
+            if let Some(connection) = system
+                && let Err(error) =
+                    crate::dbus_system::handle_system_request(connection, request, events).await
+            {
+                tracing::debug!(%error, "system D-Bus request failed");
             }
         }
     }

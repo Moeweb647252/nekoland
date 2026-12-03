@@ -497,23 +497,7 @@ fn device_has_display(session: &mut LibSeatSession, path: &Path) -> bool {
     result
 }
 
-fn create_output(
-    drm: &mut DrmDevice,
-    gbm: &GbmDevice<DrmDeviceFd>,
-    renderer: &mut GlesRenderer,
-    connector: connector::Info,
-    crtc: crtc::Handle,
-    config: &nekoland_config::Config,
-) -> anyhow::Result<Option<TtyOutput>> {
-    let Some(mode) = connector
-        .modes()
-        .iter()
-        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
-        .or_else(|| connector.modes().first())
-        .copied()
-    else {
-        return Ok(None);
-    };
+fn output_identity(drm: &DrmDevice, connector: &connector::Info) -> (String, bool, Output) {
     let display_info = display_info::for_connector(drm, connector.handle());
     let make = display_info
         .as_ref()
@@ -544,6 +528,27 @@ fn create_output(
             serial_number,
         },
     );
+    (name, internal, output)
+}
+
+fn create_output(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    renderer: &mut GlesRenderer,
+    connector: connector::Info,
+    crtc: crtc::Handle,
+    config: &nekoland_config::Config,
+) -> anyhow::Result<Option<TtyOutput>> {
+    let Some(mode) = connector
+        .modes()
+        .iter()
+        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or_else(|| connector.modes().first())
+        .copied()
+    else {
+        return Ok(None);
+    };
+    let (name, internal, output) = output_identity(drm, &connector);
     let wl_mode = Mode::from(mode);
     output.set_preferred(wl_mode);
     output.change_current_state(

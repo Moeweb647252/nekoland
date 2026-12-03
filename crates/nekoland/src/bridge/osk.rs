@@ -94,6 +94,17 @@ pub(super) fn build_osk(
         scale,
         theme,
     };
+    let entity = ensure_osk_surface(state, output, display_size, geometry.keyboard)?;
+    refresh_osk(state, output, entity, &input);
+    osk_elements(state, entity, scale)
+}
+
+fn ensure_osk_surface(
+    state: &mut Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    keyboard: ShellRect,
+) -> Option<Entity> {
     let entity = {
         let Nekoland {
             shell,
@@ -118,10 +129,9 @@ pub(super) fn build_osk(
     let rect = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
     if let Some(surface) = state.ui.surface_mut(entity) {
         surface.rect = rect;
-        surface.hit_rect = Some(geometry.keyboard);
+        surface.hit_rect = Some(keyboard);
     }
-    refresh_osk(state, output, entity, &input);
-    osk_elements(state, entity, scale)
+    Some(entity)
 }
 
 fn refresh_osk(state: &mut Nekoland, output: Entity, entity: Entity, input: &OskInput) {

@@ -196,11 +196,290 @@ pub fn msg(args: Vec<String>) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn parse_msg_args(args: &[String]) -> anyhow::Result<(nekoland_ipc::Command, bool)> {
-    use nekoland_ipc::{
-        Command, InjectCommand, LaunchpadCommand, OskCommand, PointerCommand, ScreenshotCommand,
-        StageCommand, TabletCommand,
+fn parse_inject(rest: &[String]) -> anyhow::Result<nekoland_ipc::Command> {
+    use nekoland_ipc::{Command, InjectCommand};
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
     };
+    match arg(1)? {
+        "touch" => parse_touch(rest, arg(2)?),
+        "key" => parse_key(rest, arg(2)?),
+        "pointer" => parse_pointer(rest, arg(2)?),
+        "tablet" => parse_tablet(rest, arg(2)?),
+        "switch" => parse_switch(rest, arg(2)?),
+        "sensor" => parse_sensor(rest, arg(2)?),
+        "power-button" => Ok(Command::Inject(InjectCommand::PowerButton(
+            parse_power_action(arg(2)?)?,
+        ))),
+        other => anyhow::bail!("unknown inject device {other}"),
+    }
+}
+
+fn parse_touch(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand};
+    Ok(match action {
+        "down" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Down {
+            slot: arg(3)?.parse()?,
+            x: arg(4)?.parse()?,
+            y: arg(5)?.parse()?,
+        })),
+        _ => return parse_touch_motion(rest, action),
+    })
+}
+
+fn parse_touch_motion(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand};
+    Ok(match action {
+        "motion" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
+            slot: arg(3)?.parse()?,
+            x: arg(4)?.parse()?,
+            y: arg(5)?.parse()?,
+        })),
+        "up" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Up {
+            slot: arg(3)?.parse()?,
+        })),
+        "frame" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Frame)),
+        "cancel" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Cancel)),
+        other => anyhow::bail!("unknown touch action {other}"),
+    })
+}
+
+fn parse_key(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand, KeyCommand};
+    let key = arg(3)?.to_owned();
+    Ok(match action {
+        "press" => Command::Inject(InjectCommand::Key(KeyCommand::Press { key })),
+        "release" => Command::Inject(InjectCommand::Key(KeyCommand::Release { key })),
+        "tap" => Command::Inject(InjectCommand::Key(KeyCommand::Tap { key })),
+        other => anyhow::bail!("unknown key action {other}"),
+    })
+}
+
+fn parse_pointer(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand, PointerCommand};
+    Ok(match action {
+        "motion" => Command::Inject(InjectCommand::Pointer(PointerCommand::Motion {
+            x: arg(3)?.parse()?,
+            y: arg(4)?.parse()?,
+        })),
+        "button" => Command::Inject(InjectCommand::Pointer(PointerCommand::Button {
+            button: arg(3)?.to_owned(),
+            action: match arg(4)? {
+                "press" => nekoland_ipc::ButtonAction::Press,
+                "release" => nekoland_ipc::ButtonAction::Release,
+                "tap" => nekoland_ipc::ButtonAction::Tap,
+                other => anyhow::bail!("unknown button action {other}"),
+            },
+        })),
+        _ => return parse_pointer_axis(rest, action),
+    })
+}
+
+fn parse_pointer_axis(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand, PointerCommand};
+    Ok(match action {
+        "axis" => Command::Inject(InjectCommand::Pointer(PointerCommand::Axis {
+            dx: arg(3)?.parse()?,
+            dy: arg(4)?.parse()?,
+        })),
+        "swipe-begin" => Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeBegin {
+            fingers: arg(3)?.parse()?,
+        })),
+        "swipe-update" => Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeUpdate {
+            dx: arg(3)?.parse()?,
+            dy: arg(4)?.parse()?,
+        })),
+        "swipe-end" => Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeEnd)),
+        "swipe-cancel" => Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeCancel)),
+        other => anyhow::bail!("unknown pointer action {other}"),
+    })
+}
+
+fn parse_tablet(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand, TabletCommand};
+    Ok(match action {
+        "proximity-in" => Command::Inject(InjectCommand::Tablet(TabletCommand::ProximityIn {
+            x: arg(3)?.parse()?,
+            y: arg(4)?.parse()?,
+        })),
+        "motion" => Command::Inject(InjectCommand::Tablet(TabletCommand::Motion {
+            x: arg(3)?.parse()?,
+            y: arg(4)?.parse()?,
+            pressure: arg(5)?.parse()?,
+            tilt_x: arg(6)?.parse()?,
+            tilt_y: arg(7)?.parse()?,
+        })),
+        "tip-down" => Command::Inject(InjectCommand::Tablet(TabletCommand::TipDown)),
+        "tip-up" => Command::Inject(InjectCommand::Tablet(TabletCommand::TipUp)),
+        "button" => Command::Inject(InjectCommand::Tablet(TabletCommand::Button {
+            button: arg(3)?.parse()?,
+            pressed: match arg(4)? {
+                "press" => true,
+                "release" => false,
+                other => anyhow::bail!("tablet button expects press/release, got {other}"),
+            },
+        })),
+        "proximity-out" => Command::Inject(InjectCommand::Tablet(TabletCommand::ProximityOut)),
+        other => anyhow::bail!("unknown tablet action {other}"),
+    })
+}
+
+fn parse_switch(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand};
+    Ok(match action {
+        "tablet-mode" => Command::Inject(InjectCommand::Switch(
+            nekoland_ipc::SwitchCommand::TabletMode {
+                on: match arg(3)? {
+                    "on" => true,
+                    "off" => false,
+                    other => anyhow::bail!("tablet-mode expects on/off, got {other}"),
+                },
+            },
+        )),
+        "lid" => Command::Inject(InjectCommand::Switch(nekoland_ipc::SwitchCommand::Lid {
+            closed: match arg(3)? {
+                "open" => false,
+                "closed" => true,
+                other => anyhow::bail!("lid expects open/closed, got {other}"),
+            },
+        })),
+        other => anyhow::bail!("unknown switch action {other}"),
+    })
+}
+
+fn parse_sensor(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Command> {
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
+    };
+    use nekoland_ipc::{Command, InjectCommand};
+    Ok(match action {
+        "orientation" => Command::Inject(InjectCommand::Sensor(
+            nekoland_ipc::SensorCommand::Orientation {
+                value: match arg(3)? {
+                    "normal" => nekoland_ipc::SensorOrientation::Normal,
+                    "bottom-up" => nekoland_ipc::SensorOrientation::BottomUp,
+                    "left-up" => nekoland_ipc::SensorOrientation::LeftUp,
+                    "right-up" => nekoland_ipc::SensorOrientation::RightUp,
+                    "undefined" => nekoland_ipc::SensorOrientation::Undefined,
+                    other => anyhow::bail!("unknown orientation {other}"),
+                },
+            },
+        )),
+        other => anyhow::bail!("unknown sensor action {other}"),
+    })
+}
+
+fn parse_power_action(action: &str) -> anyhow::Result<nekoland_ipc::PowerButtonCommand> {
+    Ok(match action {
+        "press" => nekoland_ipc::PowerButtonCommand::Press,
+        "release" => nekoland_ipc::PowerButtonCommand::Release,
+        "tap" => nekoland_ipc::PowerButtonCommand::Tap,
+        other => anyhow::bail!("unknown power button action {other}"),
+    })
+}
+
+fn parse_stage(rest: &[String]) -> anyhow::Result<nekoland_ipc::Command> {
+    use nekoland_ipc::{Command, StageCommand};
+    let arg = |index: usize| -> anyhow::Result<&str> {
+        rest.get(index)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow::anyhow!("stage needs an action"))
+    };
+    let value_u64 = |index: usize| -> anyhow::Result<u64> {
+        arg(index)?
+            .parse()
+            .map_err(|_| anyhow::anyhow!("expected an id"))
+    };
+    Ok(match arg(1)? {
+        "canvas" => Command::Stage(StageCommand::Canvas),
+        "overview" => Command::Stage(StageCommand::Overview),
+        "single" => Command::Stage(StageCommand::Single { id: value_u64(2)? }),
+        "split" => {
+            let ratio = rest.get(4).and_then(|value| match value.as_str() {
+                "1/3" => Some(nekoland_ipc::SplitRatio::Third),
+                "1/2" => Some(nekoland_ipc::SplitRatio::Half),
+                "2/3" => Some(nekoland_ipc::SplitRatio::TwoThirds),
+                _ => None,
+            });
+            Command::Stage(StageCommand::Split {
+                first: value_u64(2)?,
+                second: value_u64(3)?,
+                ratio,
+            })
+        }
+        other => anyhow::bail!("unknown stage action {other}"),
+    })
+}
+
+fn parse_launchpad(rest: &[String]) -> anyhow::Result<nekoland_ipc::Command> {
+    use nekoland_ipc::{Command, LaunchpadCommand};
+    let action = match rest.get(1).map(String::as_str) {
+        Some("show") => LaunchpadCommand::Show,
+        Some("hide") => LaunchpadCommand::Hide,
+        Some("toggle") => LaunchpadCommand::Toggle,
+        Some(other) => anyhow::bail!("unknown launchpad action {other}"),
+        None => anyhow::bail!("launchpad needs an action"),
+    };
+    Ok(Command::Launchpad { action })
+}
+
+fn parse_screenshot(rest: &[String]) -> anyhow::Result<nekoland_ipc::Command> {
+    use nekoland_ipc::{Command, ScreenshotCommand};
+    let output = rest
+        .get(1)
+        .filter(|value| !value.ends_with(".png"))
+        .cloned();
+    let path = rest
+        .iter()
+        .skip(1)
+        .find(|value| value.ends_with(".png"))
+        .cloned()
+        .or_else(|| rest.get(2).cloned())
+        .ok_or_else(|| anyhow::anyhow!("screenshot needs a PNG path"))?;
+    Ok(Command::Screenshot(ScreenshotCommand { output, path }))
+}
+
+pub fn parse_msg_args(args: &[String]) -> anyhow::Result<(nekoland_ipc::Command, bool)> {
+    use nekoland_ipc::{Command, OskCommand};
     let mut json = false;
     let mut rest = Vec::new();
     for arg in args {
@@ -240,216 +519,10 @@ pub fn parse_msg_args(args: &[String]) -> anyhow::Result<(nekoland_ipc::Command,
             }
             Command::Spawn { argv }
         }
-        "stage" => match arg(1)? {
-            "canvas" => Command::Stage(StageCommand::Canvas),
-            "overview" => Command::Stage(StageCommand::Overview),
-            "single" => Command::Stage(StageCommand::Single { id: value_u64(2)? }),
-            "split" => {
-                let ratio = rest.get(4).and_then(|value| match value.as_str() {
-                    "1/3" => Some(nekoland_ipc::SplitRatio::Third),
-                    "1/2" => Some(nekoland_ipc::SplitRatio::Half),
-                    "2/3" => Some(nekoland_ipc::SplitRatio::TwoThirds),
-                    _ => None,
-                });
-                Command::Stage(StageCommand::Split {
-                    first: value_u64(2)?,
-                    second: value_u64(3)?,
-                    ratio,
-                })
-            }
-            other => anyhow::bail!("unknown stage action {other}"),
-        },
-        "launchpad" => {
-            let action = match arg(1)? {
-                "show" => LaunchpadCommand::Show,
-                "hide" => LaunchpadCommand::Hide,
-                "toggle" => LaunchpadCommand::Toggle,
-                other => anyhow::bail!("unknown launchpad action {other}"),
-            };
-            Command::Launchpad { action }
-        }
-        "screenshot" => {
-            let output = rest
-                .get(1)
-                .filter(|value| !value.ends_with(".png"))
-                .cloned();
-            let path = rest
-                .iter()
-                .skip(1)
-                .find(|value| value.ends_with(".png"))
-                .cloned()
-                .or_else(|| rest.get(2).cloned())
-                .ok_or_else(|| anyhow::anyhow!("screenshot needs a PNG path"))?;
-            Command::Screenshot(ScreenshotCommand { output, path })
-        }
-        "inject" => {
-            let device = arg(1)?;
-            let action = arg(2)?;
-            match device {
-                "touch" => match action {
-                    "down" => {
-                        Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Down {
-                            slot: arg(3)?.parse()?,
-                            x: arg(4)?.parse()?,
-                            y: arg(5)?.parse()?,
-                        }))
-                    }
-                    "motion" => {
-                        Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
-                            slot: arg(3)?.parse()?,
-                            x: arg(4)?.parse()?,
-                            y: arg(5)?.parse()?,
-                        }))
-                    }
-                    "up" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Up {
-                        slot: arg(3)?.parse()?,
-                    })),
-                    "frame" => {
-                        Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Frame))
-                    }
-                    "cancel" => {
-                        Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Cancel))
-                    }
-                    other => anyhow::bail!("unknown touch action {other}"),
-                },
-                "key" => {
-                    let key = arg(3)?.to_owned();
-                    match action {
-                        "press" => {
-                            Command::Inject(InjectCommand::Key(nekoland_ipc::KeyCommand::Press {
-                                key,
-                            }))
-                        }
-                        "release" => {
-                            Command::Inject(InjectCommand::Key(nekoland_ipc::KeyCommand::Release {
-                                key,
-                            }))
-                        }
-                        "tap" => {
-                            Command::Inject(InjectCommand::Key(nekoland_ipc::KeyCommand::Tap {
-                                key,
-                            }))
-                        }
-                        other => anyhow::bail!("unknown key action {other}"),
-                    }
-                }
-                "pointer" => match action {
-                    "motion" => Command::Inject(InjectCommand::Pointer(PointerCommand::Motion {
-                        x: arg(3)?.parse()?,
-                        y: arg(4)?.parse()?,
-                    })),
-                    "button" => {
-                        let button = arg(3)?.to_owned();
-                        let action = match arg(4)? {
-                            "press" => nekoland_ipc::ButtonAction::Press,
-                            "release" => nekoland_ipc::ButtonAction::Release,
-                            "tap" => nekoland_ipc::ButtonAction::Tap,
-                            other => anyhow::bail!("unknown button action {other}"),
-                        };
-                        Command::Inject(InjectCommand::Pointer(PointerCommand::Button {
-                            button,
-                            action,
-                        }))
-                    }
-                    "axis" => Command::Inject(InjectCommand::Pointer(PointerCommand::Axis {
-                        dx: arg(3)?.parse()?,
-                        dy: arg(4)?.parse()?,
-                    })),
-                    "swipe-begin" => {
-                        Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeBegin {
-                            fingers: arg(3)?.parse()?,
-                        }))
-                    }
-                    "swipe-update" => {
-                        Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeUpdate {
-                            dx: arg(3)?.parse()?,
-                            dy: arg(4)?.parse()?,
-                        }))
-                    }
-                    "swipe-end" => {
-                        Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeEnd))
-                    }
-                    "swipe-cancel" => {
-                        Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeCancel))
-                    }
-                    other => anyhow::bail!("unknown pointer action {other}"),
-                },
-                "tablet" => match action {
-                    "proximity-in" => {
-                        Command::Inject(InjectCommand::Tablet(TabletCommand::ProximityIn {
-                            x: arg(3)?.parse()?,
-                            y: arg(4)?.parse()?,
-                        }))
-                    }
-                    "motion" => Command::Inject(InjectCommand::Tablet(TabletCommand::Motion {
-                        x: arg(3)?.parse()?,
-                        y: arg(4)?.parse()?,
-                        pressure: arg(5)?.parse()?,
-                        tilt_x: arg(6)?.parse()?,
-                        tilt_y: arg(7)?.parse()?,
-                    })),
-                    "tip-down" => Command::Inject(InjectCommand::Tablet(TabletCommand::TipDown)),
-                    "tip-up" => Command::Inject(InjectCommand::Tablet(TabletCommand::TipUp)),
-                    "button" => Command::Inject(InjectCommand::Tablet(TabletCommand::Button {
-                        button: arg(3)?.parse()?,
-                        pressed: match arg(4)? {
-                            "press" => true,
-                            "release" => false,
-                            other => {
-                                anyhow::bail!("tablet button expects press/release, got {other}")
-                            }
-                        },
-                    })),
-                    "proximity-out" => {
-                        Command::Inject(InjectCommand::Tablet(TabletCommand::ProximityOut))
-                    }
-                    other => anyhow::bail!("unknown tablet action {other}"),
-                },
-                "switch" => match action {
-                    "tablet-mode" => Command::Inject(InjectCommand::Switch(
-                        nekoland_ipc::SwitchCommand::TabletMode {
-                            on: match arg(3)? {
-                                "on" => true,
-                                "off" => false,
-                                other => anyhow::bail!("tablet-mode expects on/off, got {other}"),
-                            },
-                        },
-                    )),
-                    "lid" => {
-                        Command::Inject(InjectCommand::Switch(nekoland_ipc::SwitchCommand::Lid {
-                            closed: match arg(3)? {
-                                "open" => false,
-                                "closed" => true,
-                                other => anyhow::bail!("lid expects open/closed, got {other}"),
-                            },
-                        }))
-                    }
-                    other => anyhow::bail!("unknown switch action {other}"),
-                },
-                "sensor" => match action {
-                    "orientation" => Command::Inject(InjectCommand::Sensor(
-                        nekoland_ipc::SensorCommand::Orientation {
-                            value: match arg(3)? {
-                                "normal" => nekoland_ipc::SensorOrientation::Normal,
-                                "bottom-up" => nekoland_ipc::SensorOrientation::BottomUp,
-                                "left-up" => nekoland_ipc::SensorOrientation::LeftUp,
-                                "right-up" => nekoland_ipc::SensorOrientation::RightUp,
-                                "undefined" => nekoland_ipc::SensorOrientation::Undefined,
-                                other => anyhow::bail!("unknown orientation {other}"),
-                            },
-                        },
-                    )),
-                    other => anyhow::bail!("unknown sensor action {other}"),
-                },
-                "power-button" => Command::Inject(InjectCommand::PowerButton(match action {
-                    "press" => nekoland_ipc::PowerButtonCommand::Press,
-                    "release" => nekoland_ipc::PowerButtonCommand::Release,
-                    "tap" => nekoland_ipc::PowerButtonCommand::Tap,
-                    other => anyhow::bail!("unknown power button action {other}"),
-                })),
-                other => anyhow::bail!("unknown inject device {other}"),
-            }
-        }
+        "stage" => parse_stage(&rest)?,
+        "launchpad" => parse_launchpad(&rest)?,
+        "screenshot" => parse_screenshot(&rest)?,
+        "inject" => parse_inject(&rest)?,
         "clock" => Command::ClockAdvance {
             ms: arg(2)?
                 .parse()

@@ -446,7 +446,6 @@ pub struct UiSurfaceState<'w> {
 }
 
 #[allow(clippy::type_complexity)]
-#[allow(clippy::too_many_lines)]
 pub fn sync_ui_surfaces(
     mut commands: Commands,
     state: UiSurfaceState,
@@ -465,300 +464,586 @@ pub fn sync_ui_surfaces(
     >,
     surfaces: Query<(Entity, &UiSurface)>,
 ) {
-    let UiSurfaceState {
-        config,
-        devices,
-        panel,
-        notification_panel,
-        launchpad,
-        window_list,
-        switcher,
-        menu,
-        osd,
-        osk,
-        system,
-        password,
-        power_menu,
-        lock,
-        power,
-        reveal,
-        banner,
-    } = state;
-    let locked = lock.state != crate::system::LockState::Unlocked;
+    let locked = state.lock.state != crate::system::LockState::Unlocked;
     let power_off = matches!(
-        power.state,
+        state.power.state,
         crate::system::PowerState::Off | crate::system::PowerState::Suspending
     );
-    let reveal_visible = reveal.visible;
+    let reveal_visible = state.reveal.visible;
     let active_output = outputs.iter().map(|(entity, _)| entity).next();
-    let mut desired: Vec<(Entity, SurfaceKind, Rect, Density, InputKind)> = Vec::new();
-    for (output, mode) in &outputs {
+    let output_infos = collect_output_infos(&outputs, &state.devices, &stages, &windows);
+    let title_window_infos = collect_title_windows(&title_windows);
+    let mut desired: Vec<SurfaceSpec> = Vec::new();
+    for info in &output_infos {
+        push_output(
+            &mut desired,
+            info,
+            &output_shared_state(&state),
+            locked,
+            power_off,
+            reveal_visible,
+            active_output,
+            &title_window_infos,
+        );
+    }
+    apply_surface_diff(&mut commands, &surfaces, &desired);
+}
+
+fn collect_output_infos(
+    outputs: &Query<(Entity, &OutputMode)>,
+    devices: &InputDevices,
+    stages: &Query<&OutputStage>,
+    windows: &Query<&TargetStates>,
+) -> Vec<OutputInfo> {
+    let mut output_infos = Vec::new();
+    for (output, mode) in outputs {
         let logical = mode.logical_size();
         let touchscreen = devices
             .touchscreens
             .values()
             .any(|mapped| *mapped == output);
-        let bar_density = Density::resolve(&config.0, touchscreen, false);
-        let bar_height = UiMetrics::of(bar_density).bar_height as f64;
-        let fullscreen = stages.get(output).ok().is_some_and(|stage| {
-            stage
-                .0
-                .mode
-                .windows()
-                .iter()
-                .any(|window| windows.get(*window).is_ok_and(|states| states.fullscreen))
-        });
-        if top_bar_visible(locked, power_off, fullscreen, reveal_visible) {
-            desired.push((
-                output,
-                SurfaceKind::TopBar,
-                Rect::new(
-                    0.0,
-                    0.0,
-                    logical.width,
-                    bar_height.min(logical.height).max(1.0),
-                ),
-                bar_density,
-                InputKind::Touch,
-            ));
-        }
-        if !locked
-            && !power_off
-            && stages
+        let (kind, recents, fullscreen) =
+            stages
                 .get(output)
-                .is_ok_and(|stage| stage.0.mode.kind() != StageKind::Overview)
-        {
-            let metrics = UiMetrics::of(bar_density);
-            for (window, on, rect, parent, states) in &title_windows {
-                if on.0 != output || parent.is_some() || states.fullscreen {
-                    continue;
-                }
-                let rect = rect.0;
-                if rect.width <= 1.0 {
-                    continue;
-                }
-                desired.push((
-                    output,
-                    SurfaceKind::TitleBar(window),
-                    Rect::new(
-                        rect.x,
-                        rect.y,
-                        rect.width,
-                        (metrics.title_bar_height as f64).min(rect.height),
-                    ),
-                    bar_density,
-                    if touchscreen {
-                        InputKind::Touch
-                    } else {
-                        InputKind::Pointer
-                    },
-                ));
-            }
-        }
-        if control_center_visible(*panel, locked, power_off) {
-            let density = Density::resolve_popup(&config.0, panel.opened_by == InputKind::Touch);
-            let height = match panel.page {
-                crate::system::QuickPage::Main => 280.0,
-                crate::system::QuickPage::Network => 300.0,
-                crate::system::QuickPage::Bluetooth => 132.0,
-            };
-            desired.push((
-                output,
-                SurfaceKind::ControlCenter,
-                Rect::new(
-                    (logical.width - 320.0 - 8.0).max(0.0),
-                    (bar_height + 4.0).min(logical.height),
-                    320.0,
-                    height,
-                ),
-                density,
-                panel.opened_by,
-            ));
-        }
-        if notification_panel.open || notification_panel.progress > 0.0 {
-            let density =
-                Density::resolve_popup(&config.0, notification_panel.opened_by == InputKind::Touch);
-            let height = (logical.height - bar_height - 16.0).max(180.0);
-            let width = 360.0_f64.min((logical.width - 16.0).max(1.0));
-            desired.push((
-                output,
-                SurfaceKind::NotificationCenter,
-                Rect::new(
-                    (logical.width - width - 8.0).max(0.0),
-                    bar_height + 8.0,
-                    width,
-                    height,
-                ),
-                density,
-                notification_panel.opened_by,
-            ));
-        }
-        if launchpad.open || launchpad.progress > 0.0 {
-            desired.push((
-                output,
-                SurfaceKind::Launchpad,
-                Rect::new(0.0, 0.0, logical.width, logical.height),
-                Density::resolve_popup(&config.0, launchpad.opened_by == InputKind::Touch),
-                launchpad.opened_by,
-            ));
-        }
-        if !locked
-            && !power_off
-            && stages
-                .get(output)
-                .is_ok_and(|stage| stage.0.mode.kind() == StageKind::Overview)
-        {
-            desired.push((
-                output,
-                SurfaceKind::WindowList,
-                Rect::new(
-                    0.0,
-                    bar_height.min(logical.height),
-                    logical.width,
-                    (logical.height - bar_height).max(1.0),
-                ),
-                Density::resolve_popup(&config.0, window_list.opened_by == InputKind::Touch),
-                window_list.opened_by,
-            ));
-        }
-        if switcher.visible && !locked && !power_off {
-            let cards = stages
-                .get(output)
-                .map(|stage| stage.0.recents.len().max(1))
-                .unwrap_or(1);
-            let width = (cards as f64 * 184.0 + 16.0)
-                .min((logical.width - 32.0).max(240.0))
-                .max(240.0);
-            let height = 190.0_f64.min((logical.height - bar_height - 24.0).max(120.0));
-            desired.push((
-                output,
-                SurfaceKind::Switcher,
-                Rect::new(
-                    (logical.width - width) * 0.5,
-                    (bar_height + (logical.height - bar_height - height) * 0.38).max(bar_height),
-                    width,
-                    height,
-                ),
-                Density::resolve_popup(&config.0, switcher.opened_by == InputKind::Touch),
-                switcher.opened_by,
-            ));
-        }
-        if osd.visible && !locked && !power_off {
-            let touch = devices
-                .touchscreens
-                .values()
-                .any(|mapped| *mapped == output);
-            let height: f64 = if osd.value.is_some() { 78.0 } else { 52.0 };
-            desired.push((
-                output,
-                SurfaceKind::Osd,
-                Rect::new(
-                    (logical.width - 288.0).max(0.0),
-                    (bar_height + 8.0).min(logical.height),
-                    280.0,
-                    height.min(logical.height),
-                ),
-                Density::resolve_popup(&config.0, touch),
-                if touch {
-                    InputKind::Touch
-                } else {
-                    InputKind::Pointer
-                },
-            ));
-        }
-        if osk.visible && !locked && !power_off {
-            desired.push((
-                output,
-                SurfaceKind::Osk,
-                Rect::new(0.0, 0.0, logical.width, logical.height),
-                Density::resolve(&config.0, touchscreen, true),
-                InputKind::Touch,
-            ));
-        }
-        if power_menu.open && active_output == Some(output) && !locked && !power_off {
-            desired.push((
-                output,
-                SurfaceKind::PowerDialog,
-                Rect::new(0.0, 0.0, logical.width, logical.height),
-                Density::resolve_popup(&config.0, true),
-                InputKind::Touch,
-            ));
-        }
-        if banner.visible
-            && active_output == Some(output)
-            && !locked
-            && !power_off
-            && let Some(notification) = &banner.notification
-        {
-            let density = Density::resolve(&config.0, touchscreen, notification.urgency < 2);
-            let width = 360.0_f64.min((logical.width - 16.0).max(1.0));
-            let height = if notification.body.is_empty() {
-                58.0_f64
-            } else {
-                88.0
-            }
-            .min(logical.height);
-            desired.push((
-                output,
-                SurfaceKind::Banner,
-                Rect::new(
-                    (logical.width - width - 8.0).max(0.0),
-                    (bar_height + 8.0).min(logical.height),
-                    width,
-                    height,
-                ),
-                density,
-                if touchscreen {
-                    InputKind::Touch
-                } else {
-                    InputKind::Pointer
-                },
-            ));
-        }
-        if !locked && let Some(kind) = menu.open {
-            let density = Density::resolve_popup(&config.0, menu.opened_by == InputKind::Touch);
-            let row_height = UiMetrics::of(density).menu_row_height as f64;
-            let (width, height, x) = match kind {
-                TopBarMenuKind::Wifi => {
-                    let rows = system.network.networks.len().min(6) as f64;
-                    let password_active = system
-                        .password_ssid
-                        .as_ref()
-                        .is_some_and(|ssid| password.key == format!("network-password:{ssid}"));
-                    let password = if password_active { 96.0 } else { 0.0 };
+                .ok()
+                .map(|stage| {
                     (
-                        320.0,
-                        48.0 + rows * 42.0 + password + UiMetrics::of(density).popup_padding as f64,
-                        (logical.width - 328.0).max(0.0),
+                        stage.0.mode.kind(),
+                        stage.0.recents.len(),
+                        stage.0.mode.windows().iter().any(|window| {
+                            windows.get(*window).is_ok_and(|states| states.fullscreen)
+                        }),
                     )
-                }
-                TopBarMenuKind::System => (232.0, 8.0 * row_height + 16.0, 8.0),
-                TopBarMenuKind::App => (232.0, 2.0 * row_height + 16.0, 8.0),
-                TopBarMenuKind::Window => {
-                    let windows = title_windows
-                        .iter()
-                        .filter(|(_, on, ..)| on.0 == output)
-                        .count() as f64;
-                    (232.0, (5.0 + windows).max(2.0) * row_height + 16.0, 8.0)
-                }
-                TopBarMenuKind::Ime => (232.0, 2.0 * row_height + 16.0, 8.0),
-                TopBarMenuKind::Battery => (232.0, 2.0 * row_height + 28.0, 8.0),
-            };
-            desired.push((
-                output,
-                SurfaceKind::Menu(kind),
-                Rect::new(x, bar_height + 4.0, width, height),
-                density,
-                menu.opened_by,
-            ));
-        }
+                })
+                .unwrap_or((StageKind::Canvas, 0, false));
+        output_infos.push(OutputInfo {
+            output,
+            logical,
+            touchscreen,
+            overview: kind == StageKind::Overview,
+            recents,
+            fullscreen,
+        });
     }
+    output_infos
+}
 
+fn collect_title_windows(
+    title_windows: &Query<
+        (
+            Entity,
+            &OnOutput,
+            &LayoutRect,
+            Option<&ParentWindow>,
+            &TargetStates,
+        ),
+        (With<crate::components::Window>, Without<Unmapped>),
+    >,
+) -> Vec<TitleWindowInfo> {
+    title_windows
+        .iter()
+        .map(|(window, on, rect, parent, states)| TitleWindowInfo {
+            window,
+            output: on.0,
+            rect: rect.0,
+            has_parent: parent.is_some(),
+            fullscreen: states.fullscreen,
+        })
+        .collect()
+}
+
+struct SharedSurfaceState<'a> {
+    config: &'a nekoland_config::Config,
+    panel: &'a ControlCenter,
+    notification_panel: &'a crate::system::NotificationPanel,
+    launchpad: &'a crate::apps::Launchpad,
+    window_list: &'a crate::components::WindowListState,
+    switcher: &'a crate::switcher::Switcher,
+    menu: &'a TopBarMenu,
+    osd: &'a Osd,
+    osk: &'a crate::osk::Osk,
+    system: &'a crate::system::SystemStatus,
+    password: &'a UiPasswordDraft,
+    power_menu: &'a PowerMenu,
+    banner: &'a crate::system::NotificationBanner,
+}
+
+fn output_shared_state<'a>(state: &'a UiSurfaceState<'a>) -> SharedSurfaceState<'a> {
+    SharedSurfaceState {
+        config: &state.config.0,
+        panel: &state.panel,
+        notification_panel: &state.notification_panel,
+        launchpad: &state.launchpad,
+        window_list: &state.window_list,
+        switcher: &state.switcher,
+        menu: &state.menu,
+        osd: &state.osd,
+        osk: &state.osk,
+        system: &state.system,
+        password: &state.password,
+        power_menu: &state.power_menu,
+        banner: &state.banner,
+    }
+}
+
+fn push_output(
+    desired: &mut Vec<SurfaceSpec>,
+    info: &OutputInfo,
+    shared: &SharedSurfaceState<'_>,
+    locked: bool,
+    power_off: bool,
+    reveal_visible: bool,
+    active_output: Option<Entity>,
+    title_windows: &[TitleWindowInfo],
+) {
+    let bar_density = Density::resolve(shared.config, info.touchscreen, false);
+    let bar_height = UiMetrics::of(bar_density).bar_height as f64;
+    let ctx = OutputContext {
+        output: info.output,
+        logical: info.logical,
+        touchscreen: info.touchscreen,
+        bar_density,
+        bar_height,
+        locked,
+        power_off,
+        active_output,
+        config: shared.config,
+    };
+    push_output_surfaces(
+        desired,
+        &ctx,
+        &OutputSurfaces {
+            panel: shared.panel,
+            notification_panel: shared.notification_panel,
+            launchpad: shared.launchpad,
+            window_list: shared.window_list,
+            switcher: shared.switcher,
+            menu: shared.menu,
+            osd: shared.osd,
+            osk: shared.osk,
+            system: shared.system,
+            password: shared.password,
+            power_menu: shared.power_menu,
+            reveal_visible,
+            overview: info.overview,
+            recents: info.recents,
+            fullscreen: info.fullscreen,
+            title_windows,
+            banner: shared.banner,
+        },
+    );
+}
+
+struct OutputInfo {
+    output: Entity,
+    logical: Size,
+    touchscreen: bool,
+    overview: bool,
+    recents: usize,
+    fullscreen: bool,
+}
+
+struct TitleWindowInfo {
+    window: Entity,
+    output: Entity,
+    rect: Rect,
+    has_parent: bool,
+    fullscreen: bool,
+}
+
+type SurfaceSpec = (Entity, SurfaceKind, Rect, Density, InputKind);
+
+struct OutputContext<'a> {
+    output: Entity,
+    logical: Size,
+    touchscreen: bool,
+    bar_density: Density,
+    bar_height: f64,
+    locked: bool,
+    power_off: bool,
+    active_output: Option<Entity>,
+    config: &'a nekoland_config::Config,
+}
+
+struct OutputSurfaces<'a> {
+    panel: &'a ControlCenter,
+    notification_panel: &'a crate::system::NotificationPanel,
+    launchpad: &'a crate::apps::Launchpad,
+    window_list: &'a crate::components::WindowListState,
+    switcher: &'a crate::switcher::Switcher,
+    menu: &'a TopBarMenu,
+    osd: &'a Osd,
+    osk: &'a crate::osk::Osk,
+    system: &'a crate::system::SystemStatus,
+    password: &'a UiPasswordDraft,
+    power_menu: &'a PowerMenu,
+    reveal_visible: bool,
+    overview: bool,
+    recents: usize,
+    fullscreen: bool,
+    title_windows: &'a [TitleWindowInfo],
+    banner: &'a crate::system::NotificationBanner,
+}
+
+fn push_output_surfaces(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    push_top_bar(
+        desired,
+        ctx,
+        top_bar_visible(
+            ctx.locked,
+            ctx.power_off,
+            state.fullscreen,
+            state.reveal_visible,
+        ),
+    );
+    push_title_bars(desired, ctx, state);
+    push_control_center(desired, ctx, state);
+    push_notification_center(desired, ctx, state);
+    push_launchpad(desired, ctx, state);
+    push_window_list(desired, ctx, state);
+    push_switcher(desired, ctx, state);
+    push_osd(desired, ctx, state);
+    push_osk(desired, ctx, state);
+    push_power_dialog(desired, ctx, state);
+    push_banner(desired, ctx, state);
+    push_menu(desired, ctx, state);
+}
+
+fn push_top_bar(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, visible: bool) {
+    if !visible {
+        return;
+    }
+    desired.push((
+        ctx.output,
+        SurfaceKind::TopBar,
+        Rect::new(
+            0.0,
+            0.0,
+            ctx.logical.width,
+            ctx.bar_height.min(ctx.logical.height).max(1.0),
+        ),
+        ctx.bar_density,
+        InputKind::Touch,
+    ));
+}
+
+fn push_title_bars(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    if ctx.locked || ctx.power_off || state.overview {
+        return;
+    }
+    let metrics = UiMetrics::of(ctx.bar_density);
+    for window in state.title_windows {
+        if window.output != ctx.output || window.has_parent || window.fullscreen {
+            continue;
+        }
+        if window.rect.width <= 1.0 {
+            continue;
+        }
+        desired.push((
+            ctx.output,
+            SurfaceKind::TitleBar(window.window),
+            Rect::new(
+                window.rect.x,
+                window.rect.y,
+                window.rect.width,
+                (metrics.title_bar_height as f64).min(window.rect.height),
+            ),
+            ctx.bar_density,
+            if ctx.touchscreen {
+                InputKind::Touch
+            } else {
+                InputKind::Pointer
+            },
+        ));
+    }
+}
+
+fn push_control_center(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    let panel = state.panel;
+    if !control_center_visible(*panel, ctx.locked, ctx.power_off) {
+        return;
+    }
+    let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
+    let height = match panel.page {
+        crate::system::QuickPage::Main => 280.0,
+        crate::system::QuickPage::Network => 300.0,
+        crate::system::QuickPage::Bluetooth => 132.0,
+    };
+    desired.push((
+        ctx.output,
+        SurfaceKind::ControlCenter,
+        Rect::new(
+            (ctx.logical.width - 320.0 - 8.0).max(0.0),
+            (ctx.bar_height + 4.0).min(ctx.logical.height),
+            320.0,
+            height,
+        ),
+        density,
+        panel.opened_by,
+    ));
+}
+
+fn push_notification_center(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    let panel = state.notification_panel;
+    if !panel.open && panel.progress <= 0.0 {
+        return;
+    }
+    let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
+    let height = (ctx.logical.height - ctx.bar_height - 16.0).max(180.0);
+    let width = 360.0_f64.min((ctx.logical.width - 16.0).max(1.0));
+    desired.push((
+        ctx.output,
+        SurfaceKind::NotificationCenter,
+        Rect::new(
+            (ctx.logical.width - width - 8.0).max(0.0),
+            ctx.bar_height + 8.0,
+            width,
+            height,
+        ),
+        density,
+        panel.opened_by,
+    ));
+}
+
+fn push_launchpad(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    let launchpad = state.launchpad;
+    if !launchpad.open && launchpad.progress <= 0.0 {
+        return;
+    }
+    desired.push((
+        ctx.output,
+        SurfaceKind::Launchpad,
+        Rect::new(0.0, 0.0, ctx.logical.width, ctx.logical.height),
+        Density::resolve_popup(ctx.config, launchpad.opened_by == InputKind::Touch),
+        launchpad.opened_by,
+    ));
+}
+
+fn push_window_list(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    if ctx.locked || ctx.power_off || !state.overview {
+        return;
+    }
+    let window_list = state.window_list;
+    desired.push((
+        ctx.output,
+        SurfaceKind::WindowList,
+        Rect::new(
+            0.0,
+            ctx.bar_height.min(ctx.logical.height),
+            ctx.logical.width,
+            (ctx.logical.height - ctx.bar_height).max(1.0),
+        ),
+        Density::resolve_popup(ctx.config, window_list.opened_by == InputKind::Touch),
+        window_list.opened_by,
+    ));
+}
+
+fn push_switcher(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    let switcher = state.switcher;
+    if !switcher.visible || ctx.locked || ctx.power_off {
+        return;
+    }
+    let cards = state.recents.max(1);
+    let width = (cards as f64 * 184.0 + 16.0)
+        .min((ctx.logical.width - 32.0).max(240.0))
+        .max(240.0);
+    let height = 190.0_f64.min((ctx.logical.height - ctx.bar_height - 24.0).max(120.0));
+    desired.push((
+        ctx.output,
+        SurfaceKind::Switcher,
+        Rect::new(
+            (ctx.logical.width - width) * 0.5,
+            (ctx.bar_height + (ctx.logical.height - ctx.bar_height - height) * 0.38)
+                .max(ctx.bar_height),
+            width,
+            height,
+        ),
+        Density::resolve_popup(ctx.config, switcher.opened_by == InputKind::Touch),
+        switcher.opened_by,
+    ));
+}
+
+fn push_osd(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
+    let osd = state.osd;
+    if !osd.visible || ctx.locked || ctx.power_off {
+        return;
+    }
+    let height: f64 = if osd.value.is_some() { 78.0 } else { 52.0 };
+    desired.push((
+        ctx.output,
+        SurfaceKind::Osd,
+        Rect::new(
+            (ctx.logical.width - 288.0).max(0.0),
+            (ctx.bar_height + 8.0).min(ctx.logical.height),
+            280.0,
+            height.min(ctx.logical.height),
+        ),
+        Density::resolve_popup(ctx.config, ctx.touchscreen),
+        if ctx.touchscreen {
+            InputKind::Touch
+        } else {
+            InputKind::Pointer
+        },
+    ));
+}
+
+fn push_osk(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
+    if !state.osk.visible || ctx.locked || ctx.power_off {
+        return;
+    }
+    desired.push((
+        ctx.output,
+        SurfaceKind::Osk,
+        Rect::new(0.0, 0.0, ctx.logical.width, ctx.logical.height),
+        Density::resolve(ctx.config, ctx.touchscreen, true),
+        InputKind::Touch,
+    ));
+}
+
+fn push_power_dialog(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    if !state.power_menu.open
+        || ctx.active_output != Some(ctx.output)
+        || ctx.locked
+        || ctx.power_off
+    {
+        return;
+    }
+    desired.push((
+        ctx.output,
+        SurfaceKind::PowerDialog,
+        Rect::new(0.0, 0.0, ctx.logical.width, ctx.logical.height),
+        Density::resolve_popup(ctx.config, true),
+        InputKind::Touch,
+    ));
+}
+
+fn push_banner(
+    desired: &mut Vec<SurfaceSpec>,
+    ctx: &OutputContext<'_>,
+    state: &OutputSurfaces<'_>,
+) {
+    let banner = state.banner;
+    if !banner.visible || ctx.active_output != Some(ctx.output) || ctx.locked || ctx.power_off {
+        return;
+    }
+    let Some(notification) = banner.notification.as_ref() else {
+        return;
+    };
+    let density = Density::resolve(ctx.config, ctx.touchscreen, notification.urgency < 2);
+    let width = 360.0_f64.min((ctx.logical.width - 16.0).max(1.0));
+    let height = if notification.body.is_empty() {
+        58.0_f64
+    } else {
+        88.0
+    }
+    .min(ctx.logical.height);
+    desired.push((
+        ctx.output,
+        SurfaceKind::Banner,
+        Rect::new(
+            (ctx.logical.width - width - 8.0).max(0.0),
+            (ctx.bar_height + 8.0).min(ctx.logical.height),
+            width,
+            height,
+        ),
+        density,
+        if ctx.touchscreen {
+            InputKind::Touch
+        } else {
+            InputKind::Pointer
+        },
+    ));
+}
+
+fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
+    let menu = state.menu;
+    if ctx.locked {
+        return;
+    }
+    let Some(kind) = menu.open else {
+        return;
+    };
+    let density = Density::resolve_popup(ctx.config, menu.opened_by == InputKind::Touch);
+    let row_height = UiMetrics::of(density).menu_row_height as f64;
+    let (width, height, x) = match kind {
+        TopBarMenuKind::Wifi => {
+            let rows = state.system.network.networks.len().min(6) as f64;
+            let password_active = state
+                .system
+                .password_ssid
+                .as_ref()
+                .is_some_and(|ssid| state.password.key == format!("network-password:{ssid}"));
+            let password = if password_active { 96.0 } else { 0.0 };
+            (
+                320.0,
+                48.0 + rows * 42.0 + password + UiMetrics::of(density).popup_padding as f64,
+                (ctx.logical.width - 328.0).max(0.0),
+            )
+        }
+        TopBarMenuKind::System => (232.0, 8.0 * row_height + 16.0, 8.0),
+        TopBarMenuKind::App => (232.0, 2.0 * row_height + 16.0, 8.0),
+        TopBarMenuKind::Window => {
+            let windows = state
+                .title_windows
+                .iter()
+                .filter(|window| window.output == ctx.output)
+                .count() as f64;
+            (232.0, (5.0 + windows).max(2.0) * row_height + 16.0, 8.0)
+        }
+        TopBarMenuKind::Ime => (232.0, 2.0 * row_height + 16.0, 8.0),
+        TopBarMenuKind::Battery => (232.0, 2.0 * row_height + 28.0, 8.0),
+    };
+    desired.push((
+        ctx.output,
+        SurfaceKind::Menu(kind),
+        Rect::new(x, ctx.bar_height + 4.0, width, height),
+        density,
+        menu.opened_by,
+    ));
+}
+
+fn apply_surface_diff(
+    commands: &mut Commands,
+    surfaces: &Query<(Entity, &UiSurface)>,
+    desired: &[SurfaceSpec],
+) {
     let mut existing: Vec<(Entity, Entity, SurfaceKind)> = surfaces
         .iter()
         .map(|(entity, surface)| (surface.output, entity, surface.kind))
         .collect();
-    for (output, kind, rect, density, opened_by) in &desired {
+    for (output, kind, rect, density, opened_by) in desired {
         if let Some((_, entity, _)) = existing
             .iter()
             .find(|(surface_output, _, surface_kind)| {

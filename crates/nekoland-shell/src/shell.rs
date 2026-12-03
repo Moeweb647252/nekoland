@@ -409,7 +409,6 @@ impl Shell {
         ))
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn touch_owner(&self, output: Entity, point: Point) -> TouchOwner {
         let world = self.app.world();
         let Some(mode) = world.get::<OutputMode>(output) else {
@@ -419,162 +418,29 @@ impl Shell {
         if point.x < 0.0 || point.y < 0.0 || point.x >= display.width || point.y >= display.height {
             return TouchOwner::Client;
         }
-        let locked = world
-            .get_resource::<crate::system::SessionLock>()
-            .is_some_and(|lock| lock.state != crate::system::LockState::Unlocked);
-        if locked {
+        if touch_is_locked_or_off(world) {
             return TouchOwner::Compositor;
         }
-        let power_off = world
-            .get_resource::<crate::system::Power>()
-            .is_some_and(|power| {
-                matches!(
-                    power.state,
-                    crate::system::PowerState::Off | crate::system::PowerState::Suspending
-                )
-            });
-        if power_off {
+        if touch_is_shell_busy(world, output) {
             return TouchOwner::Compositor;
         }
-        let gesture_busy = world
-            .get::<crate::policy::OutputGesture>(output)
-            .is_some_and(crate::policy::OutputGesture::is_busy)
-            || world
-                .get_resource::<crate::policy::PointerGestures>()
-                .is_some_and(|gestures| {
-                    gestures
-                        .window_drag
-                        .is_some_and(|drag| drag.output == output)
-                        || gestures.divider.is_some_and(|drag| drag.output == output)
-                });
-        if gesture_busy {
+        if touch_in_shell_zone(world, display, point) {
             return TouchOwner::Compositor;
         }
-        let power_menu = world
-            .get_resource::<crate::ui::PowerMenu>()
-            .is_some_and(|menu| menu.open);
-        if power_menu {
+        if touch_on_osk(world, display, point) {
             return TouchOwner::Compositor;
         }
-        let config = world
-            .get_resource::<crate::ShellConfig>()
-            .map(|config| config.0.gestures.clone())
-            .unwrap_or_default();
-        if point.y < config.top_edge as f64
-            || point.y >= display.height - config.bottom_edge as f64
-            || point.x >= display.width - config.right_edge as f64
-        {
+        if touch_on_ui_surface(world, output, point) {
             return TouchOwner::Compositor;
         }
-        if let Some(osk) = world
-            .get_resource::<crate::osk::Osk>()
-            .filter(|osk| osk.visible)
-        {
-            let screen = Rect::new(0.0, 0.0, display.width, display.height);
-            if crate::osk::keyboard_rect(screen, osk).contains(point) {
-                return TouchOwner::Compositor;
-            }
+        if let Some(owner) = touch_on_window(world, output, point) {
+            return owner;
         }
-        if world
-            .try_query::<(Entity, &crate::ui::UiSurface)>()
-            .is_some_and(|mut query| {
-                query
-                    .iter(world)
-                    .any(|(_, surface)| surface.output == output && surface.rect.contains(point))
-            })
-        {
-            return TouchOwner::Compositor;
-        }
-        let touchscreen = world
-            .get_resource::<crate::components::InputDevices>()
-            .is_some_and(|devices| {
-                devices
-                    .touchscreens
-                    .values()
-                    .any(|mapped| *mapped == output)
-            });
-        let metrics = world
-            .get_resource::<crate::ShellConfig>()
-            .map(|config| {
-                crate::ui::UiMetrics::of(crate::ui::Density::resolve(&config.0, touchscreen, false))
-            })
-            .unwrap_or_else(|| crate::ui::UiMetrics::of(crate::ui::Density::Compact));
-        if let Some(stage) = world.get::<OutputStage>(output) {
-            let mut windows: Vec<(Entity, u32)> = world
-                .try_query::<(Entity, &crate::components::OnOutput, &LayoutRect)>()
-                .map(|mut query| {
-                    query
-                        .iter(world)
-                        .filter(|(entity, on, _)| {
-                            on.0 == output
-                                && world.get::<crate::components::Window>(*entity).is_some()
-                                && world.get::<crate::components::Unmapped>(*entity).is_none()
-                        })
-                        .filter(|(entity, _, _)| {
-                            stage.0.mode.windows().contains(entity)
-                                || matches!(&stage.0.mode, crate::stage::StageMode::Canvas)
-                        })
-                        .filter(|(_, _, rect)| {
-                            let edge = metrics.resize_edge as f64;
-                            rect.0.contains(point)
-                                || Rect::new(
-                                    rect.0.x - edge,
-                                    rect.0.y - edge,
-                                    rect.0.width + edge * 2.0,
-                                    rect.0.height + edge * 2.0,
-                                )
-                                .contains(point)
-                        })
-                        .map(|(entity, _, _)| {
-                            (
-                                entity,
-                                world
-                                    .get::<Stacking>(entity)
-                                    .map_or(0, |stacking| stacking.0),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            windows.sort_by_key(|(entity, stacking)| (*stacking, *entity));
-            for (entity, _) in windows.into_iter().rev() {
-                let Some(rect) = world.get::<LayoutRect>(entity).map(|rect| rect.0) else {
-                    continue;
-                };
-                let edge = metrics.resize_edge as f64;
-                let local = Point::new(point.x - rect.x, point.y - rect.y);
-                let resize = local.x <= edge
-                    || local.y <= edge
-                    || local.x >= rect.width - edge
-                    || local.y >= rect.height - edge;
-                if resize {
-                    return TouchOwner::Compositor;
-                }
-                if rect.contains(point) {
-                    return TouchOwner::Client;
-                }
-            }
-        }
-        if world
-            .try_query::<(Entity, &crate::components::OnOutput, &LayoutRect)>()
-            .is_some_and(|mut query| {
-                query.iter(world).any(|(entity, on, rect)| {
-                    on.0 == output
-                        && rect.0.contains(point)
-                        && world.get::<crate::components::Window>(entity).is_none()
-                })
-            })
-        {
+        if touch_on_non_window_rect(world, output, point) {
             return TouchOwner::Client;
         }
-        if let Some(stage) = world.get::<OutputStage>(output)
-            && let crate::stage::StageMode::Split { ratio, .. } = &stage.0.mode
-            && let Some(area) = world.get::<WorkArea>(output)
-        {
-            let vertical = area.0.height > area.0.width;
-            if crate::stage::divider_hit(area.0, *ratio, vertical, point) {
-                return TouchOwner::Compositor;
-            }
+        if touch_on_divider(world, output, point) {
+            return TouchOwner::Compositor;
         }
         TouchOwner::Compositor
     }
@@ -582,6 +448,168 @@ impl Shell {
     pub fn popup_constraint(&self, _entity: Entity) -> Rect {
         Rect::new(0.0, 0.0, 800.0, 600.0)
     }
+}
+
+fn touch_is_locked_or_off(world: &World) -> bool {
+    let locked = world
+        .get_resource::<crate::system::SessionLock>()
+        .is_some_and(|lock| lock.state != crate::system::LockState::Unlocked);
+    let power_off = world
+        .get_resource::<crate::system::Power>()
+        .is_some_and(|power| {
+            matches!(
+                power.state,
+                crate::system::PowerState::Off | crate::system::PowerState::Suspending
+            )
+        });
+    locked || power_off
+}
+
+fn touch_is_shell_busy(world: &World, output: Entity) -> bool {
+    let gesture_busy = world
+        .get::<crate::policy::OutputGesture>(output)
+        .is_some_and(crate::policy::OutputGesture::is_busy)
+        || world
+            .get_resource::<crate::policy::PointerGestures>()
+            .is_some_and(|gestures| {
+                gestures
+                    .window_drag
+                    .is_some_and(|drag| drag.output == output)
+                    || gestures.divider.is_some_and(|drag| drag.output == output)
+            });
+    gesture_busy
+        || world
+            .get_resource::<crate::ui::PowerMenu>()
+            .is_some_and(|menu| menu.open)
+}
+
+fn touch_in_shell_zone(world: &World, display: Size, point: Point) -> bool {
+    let config = world
+        .get_resource::<crate::ShellConfig>()
+        .map(|config| config.0.gestures.clone())
+        .unwrap_or_default();
+    point.y < config.top_edge as f64
+        || point.y >= display.height - config.bottom_edge as f64
+        || point.x >= display.width - config.right_edge as f64
+}
+
+fn touch_on_osk(world: &World, display: Size, point: Point) -> bool {
+    world
+        .get_resource::<crate::osk::Osk>()
+        .filter(|osk| osk.visible)
+        .is_some_and(|osk| {
+            let screen = Rect::new(0.0, 0.0, display.width, display.height);
+            crate::osk::keyboard_rect(screen, osk).contains(point)
+        })
+}
+
+fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> bool {
+    world
+        .try_query::<(Entity, &crate::ui::UiSurface)>()
+        .is_some_and(|mut query| {
+            query
+                .iter(world)
+                .any(|(_, surface)| surface.output == output && surface.rect.contains(point))
+        })
+}
+
+fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+    let touchscreen = world
+        .get_resource::<crate::components::InputDevices>()
+        .is_some_and(|devices| {
+            devices
+                .touchscreens
+                .values()
+                .any(|mapped| *mapped == output)
+        });
+    let metrics = world
+        .get_resource::<crate::ShellConfig>()
+        .map(|config| {
+            crate::ui::UiMetrics::of(crate::ui::Density::resolve(&config.0, touchscreen, false))
+        })
+        .unwrap_or_else(|| crate::ui::UiMetrics::of(crate::ui::Density::Compact));
+    let stage = world.get::<OutputStage>(output)?;
+    let mut windows: Vec<(Entity, u32)> = world
+        .try_query::<(Entity, &crate::components::OnOutput, &LayoutRect)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .filter(|(entity, on, _)| {
+                    on.0 == output
+                        && world.get::<crate::components::Window>(*entity).is_some()
+                        && world.get::<crate::components::Unmapped>(*entity).is_none()
+                })
+                .filter(|(entity, _, _)| {
+                    stage.0.mode.windows().contains(entity)
+                        || matches!(&stage.0.mode, crate::stage::StageMode::Canvas)
+                })
+                .filter(|(_, _, rect)| {
+                    let edge = metrics.resize_edge as f64;
+                    rect.0.contains(point)
+                        || Rect::new(
+                            rect.0.x - edge,
+                            rect.0.y - edge,
+                            rect.0.width + edge * 2.0,
+                            rect.0.height + edge * 2.0,
+                        )
+                        .contains(point)
+                })
+                .map(|(entity, _, _)| {
+                    (
+                        entity,
+                        world
+                            .get::<Stacking>(entity)
+                            .map_or(0, |stacking| stacking.0),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    windows.sort_by_key(|(entity, stacking)| (*stacking, *entity));
+    for (entity, _) in windows.into_iter().rev() {
+        let Some(rect) = world.get::<LayoutRect>(entity).map(|rect| rect.0) else {
+            continue;
+        };
+        let edge = metrics.resize_edge as f64;
+        let local = Point::new(point.x - rect.x, point.y - rect.y);
+        let resize = local.x <= edge
+            || local.y <= edge
+            || local.x >= rect.width - edge
+            || local.y >= rect.height - edge;
+        if resize {
+            return Some(TouchOwner::Compositor);
+        }
+        if rect.contains(point) {
+            return Some(TouchOwner::Client);
+        }
+    }
+    None
+}
+
+fn touch_on_non_window_rect(world: &World, output: Entity, point: Point) -> bool {
+    world
+        .try_query::<(Entity, &crate::components::OnOutput, &LayoutRect)>()
+        .is_some_and(|mut query| {
+            query.iter(world).any(|(entity, on, rect)| {
+                on.0 == output
+                    && rect.0.contains(point)
+                    && world.get::<crate::components::Window>(entity).is_none()
+            })
+        })
+}
+
+fn touch_on_divider(world: &World, output: Entity, point: Point) -> bool {
+    let Some(stage) = world.get::<OutputStage>(output) else {
+        return false;
+    };
+    let crate::stage::StageMode::Split { ratio, .. } = &stage.0.mode else {
+        return false;
+    };
+    let Some(area) = world.get::<WorkArea>(output) else {
+        return false;
+    };
+    let vertical = area.0.height > area.0.width;
+    crate::stage::divider_hit(area.0, *ratio, vertical, point)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

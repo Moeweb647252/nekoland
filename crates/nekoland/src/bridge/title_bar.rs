@@ -25,6 +25,29 @@ pub(super) fn build_title_bars(
     if !state.ui.fonts_loaded {
         return Vec::new();
     }
+    let (config, density) = title_bar_style(state, output);
+    let theme = nekoland_ui::Theme::resolve(&config, true);
+    let surfaces = title_bar_surfaces(state, output);
+    let mut frames = Vec::new();
+    for (surface_entity, window, rect) in surfaces {
+        push_title_bar_frame(
+            state,
+            output,
+            scale,
+            density,
+            &config,
+            theme,
+            (surface_entity, window, rect),
+            &mut frames,
+        );
+    }
+    frames
+}
+
+fn title_bar_style(
+    state: &Nekoland,
+    output: Entity,
+) -> (nekoland_shell::config::Config, nekoland_shell::ui::Density) {
     let config = state
         .shell
         .world()
@@ -42,8 +65,11 @@ pub(super) fn build_title_bars(
                 .any(|mapped| *mapped == output)
         });
     let density = nekoland_shell::ui::Density::resolve(&config, touchscreen, false);
-    let theme = nekoland_ui::Theme::resolve(&config, true);
-    let surfaces: Vec<(Entity, Entity, ShellRect)> = state
+    (config, density)
+}
+
+fn title_bar_surfaces(state: &Nekoland, output: Entity) -> Vec<(Entity, Entity, ShellRect)> {
+    state
         .shell
         .world()
         .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
@@ -62,77 +88,82 @@ pub(super) fn build_title_bars(
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    let mut frames = Vec::new();
-    for (surface_entity, window, rect) in surfaces {
-        let entity = {
-            let Nekoland {
-                shell,
-                backend,
-                runtime,
-                ..
-            } = state;
-            match runtime.ui.ensure_surface(
-                shell.world(),
-                backend.renderer(),
-                output,
-                nekoland_shell::ui::SurfaceKind::TitleBar(window),
-            ) {
-                Ok(Some(entity)) => entity,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(%error, "failed to initialize title bar");
-                    continue;
-                }
-            }
-        };
-        if entity != surface_entity {
-            tracing::debug!("title bar surface entity changed while initializing");
-        }
-        let (title, focused, maximized) = {
-            let world = state.shell.world();
-            let info = world.get::<AppInfo>(window);
-            let states = world.get::<TargetStates>(window);
-            (
-                info.map(|info| {
-                    if info.title.is_empty() {
-                        info.app_id.clone()
-                    } else {
-                        info.title.clone()
-                    }
-                })
-                .unwrap_or_default(),
-                states.is_some_and(|states| states.activated),
-                states.is_some_and(|states| states.maximized),
-            )
-        };
-        let view = TitleBarView {
-            window,
-            width: rect.width as f32,
-            height: rect.height as f32,
-            title,
-            focused,
-            maximized,
-        };
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        view.hash(&mut hasher);
-        scale.to_bits().hash(&mut hasher);
-        config.ui.theme.hash(&mut hasher);
-        config.ui.size.hash(&mut hasher);
-        config.ui.accent.hash(&mut hasher);
-        let input = TitleBarInput {
-            view,
-            hash: hasher.finish(),
-            density,
-            scale,
-            theme,
-        };
-        refresh_title_bar(state, output, entity, &input);
-        if let Some(element) = title_bar_element(state, entity, window) {
-            frames.push(TitleBarFrame { window, element });
-        }
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_title_bar_frame(
+    state: &mut Nekoland,
+    output: Entity,
+    scale: f64,
+    density: nekoland_shell::ui::Density,
+    config: &nekoland_shell::config::Config,
+    theme: nekoland_ui::Theme,
+    surface: (Entity, Entity, ShellRect),
+    frames: &mut Vec<TitleBarFrame>,
+) {
+    let (surface_entity, window, rect) = surface;
+    let Ok(Some(entity)) = ({
+        let Nekoland {
+            shell,
+            backend,
+            runtime,
+            ..
+        } = state;
+        runtime.ui.ensure_surface(
+            shell.world(),
+            backend.renderer(),
+            output,
+            nekoland_shell::ui::SurfaceKind::TitleBar(window),
+        )
+    }) else {
+        return;
+    };
+    if entity != surface_entity {
+        tracing::debug!("title bar surface entity changed while initializing");
     }
-    frames
+    let (title, focused, maximized) = {
+        let world = state.shell.world();
+        let info = world.get::<AppInfo>(window);
+        let states = world.get::<TargetStates>(window);
+        (
+            info.map(|info| {
+                if info.title.is_empty() {
+                    info.app_id.clone()
+                } else {
+                    info.title.clone()
+                }
+            })
+            .unwrap_or_default(),
+            states.is_some_and(|states| states.activated),
+            states.is_some_and(|states| states.maximized),
+        )
+    };
+    let view = TitleBarView {
+        window,
+        width: rect.width as f32,
+        height: rect.height as f32,
+        title,
+        focused,
+        maximized,
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    view.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    config.ui.theme.hash(&mut hasher);
+    config.ui.size.hash(&mut hasher);
+    config.ui.accent.hash(&mut hasher);
+    let input = TitleBarInput {
+        view,
+        hash: hasher.finish(),
+        density,
+        scale,
+        theme,
+    };
+    refresh_title_bar(state, output, entity, &input);
+    if let Some(element) = title_bar_element(state, entity, window) {
+        frames.push(TitleBarFrame { window, element });
+    }
 }
 
 fn refresh_title_bar(state: &mut Nekoland, output: Entity, entity: Entity, input: &TitleBarInput) {

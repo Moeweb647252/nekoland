@@ -548,3 +548,19 @@ accept/read/flush 轮次不算空闲唤醒。
   截图 `/tmp/neko-u0-after-power.png` 仍是完整顶栏和画布，不是纯黑。
 - `dmesg` 无 `Wait DSI` / `failed to switch cmd mode` / DSI 超时；
   只有面板正常的 poweroff/poweron 和触摸固件恢复日志。
+
+## U0 验收返工：函数拆分与 100 行限制 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`28`，保持上一轮收口后的
+  后端事实原因集合。
+- 一次触摸 Down 后注入 20 个 Motion：`layout_updates` 每轮最大 `1`，
+  `loop_iterations` 最大 `2`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 打开 `clippy::too_many_lines`（阈值 100）：`nekoland-shell`、`nekoland` 全量
+  clippy 通过；`state/`、`bridge/`、`cli.rs` 中再无超过 100 行的函数。
+  拆出的 helper 也都在限制内，没有用 `#[allow(clippy::too_many_lines)]` 压真实超限。
+- `stats` 的 `schedule_runs` API 已删除；真实时钟唤醒测试仍通过，静止时无唤醒。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace -- --test-threads=1` 全部通过。

@@ -467,32 +467,7 @@ fn push_snap_preview(
     else {
         return;
     };
-    let previews: Vec<(Entity, nekoland_shell::components::SnapPreview)> = state
-        .shell
-        .world()
-        .try_query::<(Entity, &nekoland_shell::components::SnapPreview)>()
-        .map(|mut query| {
-            query
-                .iter(state.shell.world())
-                .filter(|(entity, _)| {
-                    state
-                        .shell
-                        .world()
-                        .get::<nekoland_shell::components::OnOutput>(*entity)
-                        .is_some_and(|on| {
-                            visuals.windows.iter().any(|(window, _, _, _, _)| {
-                                state
-                                    .shell
-                                    .world()
-                                    .get::<nekoland_shell::components::OnOutput>(*window)
-                                    .is_some_and(|window_on| window_on.0 == on.0)
-                            })
-                        })
-                })
-                .map(|(entity, preview)| (entity, *preview))
-                .collect()
-        })
-        .unwrap_or_default();
+    let previews = snap_previews_for(state, visuals);
     let accent = state
         .shell
         .world()
@@ -526,17 +501,7 @@ fn push_snap_preview(
         let Some((_, area)) = workflows.iter().find(|(entity, _)| *entity == output) else {
             continue;
         };
-        let rect = if preview.maximized {
-            *area
-        } else {
-            let vertical = area.height > area.width;
-            let (first, second) = nekoland_shell::stage::split_rects(
-                *area,
-                nekoland_shell::stage::Ratio::ONE_HALF,
-                vertical,
-            );
-            if preview.left { first } else { second }
-        };
+        let rect = snap_preview_rect(*area, preview);
         let inset = ShellRect::new(
             rect.x + 8.0,
             rect.y + 8.0,
@@ -573,6 +538,51 @@ fn push_snap_preview(
             );
         elements.push(NekoElement::Shader(element));
     }
+}
+
+fn snap_preview_rect(
+    area: ShellRect,
+    preview: nekoland_shell::components::SnapPreview,
+) -> ShellRect {
+    if preview.maximized {
+        return area;
+    }
+    let vertical = area.height > area.width;
+    let (first, second) =
+        nekoland_shell::stage::split_rects(area, nekoland_shell::stage::Ratio::ONE_HALF, vertical);
+    if preview.left { first } else { second }
+}
+
+fn snap_previews_for(
+    state: &Nekoland,
+    visuals: &FrameVisuals,
+) -> Vec<(Entity, nekoland_shell::components::SnapPreview)> {
+    state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::components::SnapPreview)>()
+        .map(|mut query| {
+            query
+                .iter(state.shell.world())
+                .filter(|(entity, _)| {
+                    state
+                        .shell
+                        .world()
+                        .get::<nekoland_shell::components::OnOutput>(*entity)
+                        .is_some_and(|on| {
+                            visuals.windows.iter().any(|(window, _, _, _, _)| {
+                                state
+                                    .shell
+                                    .world()
+                                    .get::<nekoland_shell::components::OnOutput>(*window)
+                                    .is_some_and(|window_on| window_on.0 == on.0)
+                            })
+                        })
+                })
+                .map(|(entity, preview)| (entity, *preview))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn push_lock_surface(
@@ -659,6 +669,92 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let display_size = output_display_size(state, entity);
     let ui_scale = output_scale(state, entity);
     let locked = session_locked(state);
+    let ui = build_ui_layers(state, entity, display_size, ui_scale, locked);
+    let top_bar = ui.top_bar;
+    let control_center = ui.control_center;
+    let notification_center = ui.notification_center;
+    let banner = ui.banner;
+    let power_dialog = ui.power_dialog;
+    let launchpad = ui.launchpad;
+    let window_list = ui.window_list;
+    let switcher = ui.switcher;
+    let osk = ui.osk;
+    let menu = ui.menu;
+    let osd = ui.osd;
+    let lock_surface = state.lock.surfaces.get(&entity).cloned();
+    resize_lock_buffer(state, display_size, locked, lock_surface.is_some());
+    let title_bars = build_title_bars(state, entity, display_size, ui_scale);
+    let has_modal = resize_frame_buffers(state, &windows, display_size);
+    let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
+    let time = frame_clock_now(state, entity);
+    let start = std::time::Instant::now();
+    let waiting_for_frame = output_waiting_for_frame(&windows, locked);
+    let visuals = FrameVisuals {
+        windows,
+        layers,
+        lock_surface,
+        display_size,
+        scale: ui_scale,
+        locked,
+        has_modal,
+        snapshot,
+    };
+    let mut elements = state
+        .outputs
+        .element_buffers
+        .remove(&entity)
+        .unwrap_or_default();
+    elements.clear();
+    build_frame_elements(
+        state,
+        &visuals,
+        title_bars,
+        top_bar,
+        control_center,
+        notification_center,
+        banner,
+        power_dialog,
+        launchpad,
+        window_list,
+        switcher,
+        menu,
+        osd,
+        osk,
+        &mut elements,
+    );
+    Ok(Some(PreparedFrame {
+        output_name,
+        capture_needed,
+        visuals,
+        elements,
+        time,
+        start,
+        waiting_for_frame,
+        snapshot_animating,
+    }))
+}
+
+struct UiLayers {
+    top_bar: Vec<NekoElement>,
+    control_center: Vec<NekoElement>,
+    notification_center: Vec<NekoElement>,
+    banner: Vec<NekoElement>,
+    power_dialog: Vec<NekoElement>,
+    launchpad: Vec<NekoElement>,
+    window_list: Vec<NekoElement>,
+    switcher: Vec<NekoElement>,
+    osk: Vec<NekoElement>,
+    menu: Vec<NekoElement>,
+    osd: Vec<NekoElement>,
+}
+
+fn build_ui_layers(
+    state: &mut Nekoland,
+    entity: Entity,
+    display_size: ShellSize,
+    ui_scale: f64,
+    locked: bool,
+) -> UiLayers {
     let top_bar = build_top_bar(state, entity, display_size, ui_scale, locked);
     let control_center = build_control_center(state, entity, display_size, ui_scale, locked)
         .map(|frame| frame.elements)
@@ -697,35 +793,8 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let osd = build_osd(state, entity, display_size, ui_scale, locked)
         .map(|frame| frame.elements)
         .unwrap_or_default();
-    let lock_surface = state.lock.surfaces.get(&entity).cloned();
-    resize_lock_buffer(state, display_size, locked, lock_surface.is_some());
-    let title_bars = build_title_bars(state, entity, display_size, ui_scale);
-    let has_modal = resize_frame_buffers(state, &windows, display_size);
-    let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
-    let time = frame_clock_now(state, entity);
-    let start = std::time::Instant::now();
-    let waiting_for_frame = output_waiting_for_frame(&windows, locked);
-    let visuals = FrameVisuals {
-        windows,
-        layers,
-        lock_surface,
-        display_size,
-        scale: ui_scale,
-        locked,
-        has_modal,
-        snapshot,
-    };
-    let mut elements = state
-        .outputs
-        .element_buffers
-        .remove(&entity)
-        .unwrap_or_default();
-    elements.clear();
-    build_frame_elements(
-        state,
-        &visuals,
-        title_bars,
-        top_bar.elements,
+    UiLayers {
+        top_bar: top_bar.elements,
         control_center,
         notification_center,
         banner,
@@ -733,21 +802,10 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
         launchpad,
         window_list,
         switcher,
+        osk,
         menu,
         osd,
-        osk,
-        &mut elements,
-    );
-    Ok(Some(PreparedFrame {
-        output_name,
-        capture_needed,
-        visuals,
-        elements,
-        time,
-        start,
-        waiting_for_frame,
-        snapshot_animating,
-    }))
+    }
 }
 
 fn output_display_size(state: &Nekoland, entity: Entity) -> ShellSize {

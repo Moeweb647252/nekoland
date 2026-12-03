@@ -13,6 +13,80 @@ trait Pipe: Sized {
 
 impl<T> Pipe for T {}
 
+type WorldDump = (
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+);
+
+fn dump_world_state(state: &mut Nekoland) -> WorldDump {
+    let Nekoland { shell, runtime, .. } = state;
+    let world = shell.world();
+    let windows = dump_windows(world);
+    let outputs = dump_outputs(world);
+    let ui_nodes = dump_ui(world, runtime.ui.widgets());
+    let snap_previews = dump_snap_previews(world);
+    let visuals = dump_visuals(world);
+    (windows, outputs, ui_nodes, snap_previews, visuals)
+}
+
+fn dump_snap_previews(world: &World) -> Vec<serde_json::Value> {
+    world
+        .try_query::<(Entity, &nekoland_shell::components::SnapPreview)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .map(|(entity, preview)| {
+                    serde_json::json!({
+                        "window": entity.to_bits(),
+                        "left": preview.left,
+                        "maximized": preview.maximized,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+fn dump_visuals(world: &World) -> Vec<serde_json::Value> {
+    world
+        .try_query::<(Entity, &nekoland_shell::components::Visual)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .map(|(entity, visual)| {
+                    serde_json::json!({
+                        "window": entity.to_bits(),
+                        "offset": [visual.offset.x, visual.offset.y],
+                        "scale": visual.scale,
+                        "alpha": visual.alpha,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+struct WorldSnapshot {
+    config: nekoland_shell::config::Config,
+    control_center: nekoland_shell::ControlCenter,
+    notification_center: nekoland_shell::system::NotificationPanel,
+    launchpad: nekoland_shell::apps::Launchpad,
+    app_list: nekoland_shell::apps::AppList,
+    window_list: nekoland_shell::components::WindowListState,
+    switcher: nekoland_shell::switcher::Switcher,
+    input: serde_json::Value,
+    ui_stats: serde_json::Value,
+    transaction: serde_json::Value,
+    windows: Vec<serde_json::Value>,
+    outputs: Vec<serde_json::Value>,
+    ui_nodes: Vec<serde_json::Value>,
+    snap_previews: Vec<serde_json::Value>,
+    visuals: Vec<serde_json::Value>,
+}
+
 impl Nekoland {
     pub fn accept_ipc(&mut self) -> anyhow::Result<()> {
         if let Some(id) = self.ipc.accept()? {
@@ -473,6 +547,12 @@ impl Nekoland {
     }
 
     fn insert_world_state(&mut self, object: &mut serde_json::Map<String, serde_json::Value>) {
+        let snapshot = self.world_snapshot();
+        self.insert_ui_sections(object, &snapshot);
+        self.insert_render_sections(object, &snapshot);
+    }
+
+    fn world_snapshot(&mut self) -> WorldSnapshot {
         let config = self
             .shell
             .world()
@@ -496,46 +576,7 @@ impl Nekoland {
             .get_resource::<nekoland_shell::system::NotificationPanel>()
             .cloned()
             .unwrap_or_default();
-        let (windows, outputs, ui_nodes, snap_previews, visuals) = {
-            let Nekoland { shell, runtime, .. } = self;
-            let world = shell.world();
-            (
-                dump_windows(world),
-                dump_outputs(world),
-                dump_ui(world, runtime.ui.widgets()),
-                world
-                    .try_query::<(Entity, &nekoland_shell::components::SnapPreview)>()
-                    .map(|mut query| {
-                        query
-                            .iter(world)
-                            .map(|(entity, preview)| {
-                                serde_json::json!({
-                                    "window": entity.to_bits(),
-                                    "left": preview.left,
-                                    "maximized": preview.maximized,
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-                world
-                    .try_query::<(Entity, &nekoland_shell::components::Visual)>()
-                    .map(|mut query| {
-                        query
-                            .iter(world)
-                            .map(|(entity, visual)| {
-                                serde_json::json!({
-                                    "window": entity.to_bits(),
-                                    "offset": [visual.offset.x, visual.offset.y],
-                                    "scale": visual.scale,
-                                    "alpha": visual.alpha,
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-            )
-        };
+        let (windows, outputs, ui_nodes, snap_previews, visuals) = dump_world_state(self);
         let launchpad = self
             .shell
             .world()
@@ -563,6 +604,40 @@ impl Nekoland {
         let input = dump_input(&input_devices, &self.outputs.output_entities);
         let ui_stats = self.dump_ui_stats();
         let transaction = self.dump_transaction();
+        WorldSnapshot {
+            config,
+            control_center,
+            notification_center,
+            launchpad,
+            app_list,
+            window_list,
+            switcher,
+            input,
+            ui_stats,
+            transaction,
+            windows,
+            outputs,
+            ui_nodes,
+            snap_previews,
+            visuals,
+        }
+    }
+
+    fn insert_ui_sections(
+        &self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        snapshot: &WorldSnapshot,
+    ) {
+        let WorldSnapshot {
+            control_center,
+            notification_center,
+            launchpad,
+            app_list,
+            window_list,
+            switcher,
+            windows,
+            ..
+        } = snapshot;
         object.insert(
             "control_center".to_owned(),
             serde_json::json!({
@@ -619,14 +694,33 @@ impl Nekoland {
                 "progress": notification_center.progress,
             }),
         );
+    }
+
+    fn insert_render_sections(
+        &self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        snapshot: &WorldSnapshot,
+    ) {
+        let WorldSnapshot {
+            config,
+            input,
+            ui_stats,
+            transaction,
+            windows,
+            outputs,
+            ui_nodes,
+            snap_previews,
+            visuals,
+            ..
+        } = snapshot;
         object.insert("windows".to_owned(), serde_json::json!(windows));
         object.insert("snap_previews".to_owned(), serde_json::json!(snap_previews));
         object.insert("visuals".to_owned(), serde_json::json!(visuals));
         object.insert("outputs".to_owned(), serde_json::json!(outputs));
         object.insert("ui".to_owned(), serde_json::json!(ui_nodes));
-        object.insert("input".to_owned(), input);
-        object.insert("ui_stats".to_owned(), ui_stats);
-        object.insert("transaction".to_owned(), transaction);
+        object.insert("input".to_owned(), input.clone());
+        object.insert("ui_stats".to_owned(), ui_stats.clone());
+        object.insert("transaction".to_owned(), transaction.clone());
         object.insert(
             "keyboard_focus".to_owned(),
             serde_json::json!(format!(
@@ -863,7 +957,6 @@ impl Nekoland {
         result.registered_timers = self.loop_timer.registered();
         result.timer_registration_total = self.loop_timer.registration_total();
         result.layout_updates = self.shell.layout_updates();
-        result.schedule_runs = 0;
         result.rss_kb = rss_kb();
         result.threads = thread_stats();
         result.frames = frame_stats(&self.backend);

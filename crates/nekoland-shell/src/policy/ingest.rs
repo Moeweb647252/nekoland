@@ -1,6 +1,7 @@
 //! IngestSet: split inbound messages by domain and write resources only when
 //! the value actually changes (02 R-ECS-8).
 
+use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::prelude::*;
 use std::time::Duration;
 
@@ -437,7 +438,6 @@ pub fn ingest_activity(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn ingest_client_messages(
     mut messages: MessageReader<ClientMsg>,
     mut stages: Query<&mut crate::components::OutputStage>,
@@ -453,146 +453,265 @@ pub fn ingest_client_messages(
     mut transaction: ResMut<crate::ops::PendingTransaction>,
 ) {
     for message in messages.read() {
-        match message.clone() {
-            ClientMsg::Mapped(entity) => {
-                commands
-                    .entity(entity)
-                    .remove::<crate::components::Unmapped>();
-                let Ok((_, parent, output)) = windows.get(entity) else {
-                    continue;
-                };
-                if parent.is_none()
-                    && let Some(output) = output
-                    && let Ok(mut stage) = stages.get_mut(output.0)
-                {
-                    stage.0.focus_floating(entity);
-                }
-            }
-            ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
-            ClientMsg::Unmapped(entity) | ClientMsg::MinimizeRequest(entity) => {
-                commands.entity(entity).insert(crate::components::Unmapped);
-                if let Ok((_, _, output)) = windows.get(entity)
-                    && let Some(output) = output
-                    && let Ok(mut stage) = stages.get_mut(output.0)
-                {
-                    stage.0.remove(entity);
-                }
-            }
-            ClientMsg::Destroyed(entity) => {
-                for mut gesture in &mut gestures {
-                    match &gesture.kind {
-                        super::OutputGestureKind::WindowDrag(drag) if drag.window == entity => {
-                            gesture.kind = super::OutputGestureKind::Idle;
-                        }
-                        super::OutputGestureKind::Thumbnail(drag) if drag.window == entity => {
-                            gesture.kind = super::OutputGestureKind::Idle;
-                        }
-                        _ => {}
-                    }
-                }
-                if pointer
-                    .window_drag
-                    .is_some_and(|drag| drag.window == entity)
-                {
-                    pointer.window_drag = None;
-                }
-                if pointer
-                    .last_title_click
-                    .is_some_and(|(window, _, _)| window == entity)
-                {
-                    pointer.last_title_click = None;
-                }
-                if let Ok((_, _, output)) = windows.get(entity)
-                    && let Some(output) = output
-                    && let Ok(mut stage) = stages.get_mut(output.0)
-                {
-                    stage.0.remove(entity);
-                }
-            }
-            ClientMsg::FullscreenRequest(entity, fullscreen) => {
-                commands
-                    .entity(entity)
-                    .insert(crate::components::WantsFullscreen(fullscreen));
-            }
-            ClientMsg::ActivateRequest(entity) => {
-                if let Ok((_, _, Some(output))) = windows.get(entity) {
-                    stage_cmds.write(StageCmd::FocusFloating {
-                        output: output.0,
-                        window: entity,
-                    });
-                }
-            }
-            ClientMsg::Modal(entity, modal) => {
-                if modal {
-                    commands.entity(entity).insert(crate::components::Modal);
-                } else {
-                    commands.entity(entity).remove::<crate::components::Modal>();
-                }
-            }
-            ClientMsg::TransactionFinished => {
-                transaction.set_if_neq(crate::ops::PendingTransaction::default());
-            }
-            ClientMsg::MoveToOutput(entity, target) => {
-                let old = windows
-                    .get(entity)
-                    .ok()
-                    .and_then(|(_, _, output)| output.map(|output| output.0));
-                commands
-                    .entity(entity)
-                    .insert(crate::components::OnOutput(target));
-                if let Some(old) = old
-                    && let Ok(mut stage) = stages.get_mut(old)
-                {
-                    stage.0.remove(entity);
-                }
-                if let Ok(mut stage) = stages.get_mut(target) {
-                    stage.0.focus_floating(entity);
-                }
-            }
-            ClientMsg::InteractedWith(entity) => {
-                if let Ok((_, _, Some(output))) = windows.get(entity)
-                    && let Ok(mut stage) = stages.get_mut(output.0)
-                {
-                    match &stage.0.mode {
-                        crate::stage::StageMode::Split { first, second, .. } => {
-                            let side = if *first == entity {
-                                crate::stage::Side::First
-                            } else if *second == entity {
-                                crate::stage::Side::Second
-                            } else {
-                                continue;
-                            };
-                            stage.0.focus_side(side);
-                        }
-                        _ => stage.0.focus_floating(entity),
-                    }
-                }
-            }
-            ClientMsg::Focus(entity) => {
-                if let Ok((_, _, Some(output))) = windows.get(entity)
-                    && let Ok(mut stage) = stages.get_mut(output.0)
-                {
-                    match &stage.0.mode {
-                        crate::stage::StageMode::Split { first, second, .. } => {
-                            if *first == entity {
-                                stage.0.focus_side(crate::stage::Side::First);
-                            } else if *second == entity {
-                                stage.0.focus_side(crate::stage::Side::Second);
-                            }
-                        }
-                        _ => stage.0.focus_floating(entity),
-                    }
-                }
-            }
-            ClientMsg::Raised(entity) => {
-                if let Ok((_, _, Some(output))) = windows.get(entity) {
-                    stage_cmds.write(StageCmd::Raise {
-                        output: output.0,
-                        window: entity,
-                    });
-                }
-            }
+        ingest_client_message(
+            message.clone(),
+            &mut stages,
+            &mut gestures,
+            &mut pointer,
+            &windows,
+            &mut commands,
+            &mut stage_cmds,
+            &mut transaction,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn ingest_client_message(
+    message: ClientMsg,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    gestures: &mut Query<&mut super::OutputGesture>,
+    pointer: &mut super::PointerGestures,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    commands: &mut Commands,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    transaction: &mut ResMut<crate::ops::PendingTransaction>,
+) {
+    match message {
+        ClientMsg::Mapped(entity) => mapped(entity, stages, windows, commands),
+        ClientMsg::Unmapped(entity) | ClientMsg::MinimizeRequest(entity) => {
+            unmap(entity, stages, windows, commands)
         }
+        ClientMsg::Destroyed(entity) => destroyed(entity, stages, gestures, pointer, windows),
+        ClientMsg::FullscreenRequest(entity, fullscreen) => {
+            commands
+                .entity(entity)
+                .insert(crate::components::WantsFullscreen(fullscreen));
+        }
+        ClientMsg::ActivateRequest(entity) => focus_command(entity, windows, stage_cmds),
+        ClientMsg::Modal(entity, modal) => set_modal(entity, modal, commands),
+        ClientMsg::TransactionFinished => {
+            transaction.set_if_neq(crate::ops::PendingTransaction::default());
+        }
+        ClientMsg::MoveToOutput(entity, target) => {
+            move_to_output(entity, target, stages, windows, commands)
+        }
+        ClientMsg::InteractedWith(entity) => interacted_with(entity, stages, windows),
+        ClientMsg::Focus(entity) => focus(entity, stages, windows),
+        ClientMsg::Raised(entity) => raise(entity, windows, stage_cmds),
+        ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
+    }
+}
+
+fn mapped(
+    entity: Entity,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    commands: &mut Commands,
+) {
+    commands
+        .entity(entity)
+        .remove::<crate::components::Unmapped>();
+    let Ok((_, parent, output)) = windows.get(entity) else {
+        return;
+    };
+    if parent.is_none()
+        && let Some(output) = output
+        && let Ok(mut stage) = stages.get_mut(output.0)
+    {
+        stage.0.focus_floating(entity);
+    }
+}
+
+fn unmap(
+    entity: Entity,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    commands: &mut Commands,
+) {
+    commands.entity(entity).insert(crate::components::Unmapped);
+    if let Ok((_, _, output)) = windows.get(entity)
+        && let Some(output) = output
+        && let Ok(mut stage) = stages.get_mut(output.0)
+    {
+        stage.0.remove(entity);
+    }
+}
+
+fn destroyed(
+    entity: Entity,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    gestures: &mut Query<&mut super::OutputGesture>,
+    pointer: &mut super::PointerGestures,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+) {
+    for mut gesture in gestures {
+        match &gesture.kind {
+            super::OutputGestureKind::WindowDrag(drag) if drag.window == entity => {
+                gesture.kind = super::OutputGestureKind::Idle;
+            }
+            super::OutputGestureKind::Thumbnail(drag) if drag.window == entity => {
+                gesture.kind = super::OutputGestureKind::Idle;
+            }
+            _ => {}
+        }
+    }
+    if pointer
+        .window_drag
+        .is_some_and(|drag| drag.window == entity)
+    {
+        pointer.window_drag = None;
+    }
+    if pointer
+        .last_title_click
+        .is_some_and(|(window, _, _)| window == entity)
+    {
+        pointer.last_title_click = None;
+    }
+    if let Ok((_, _, output)) = windows.get(entity)
+        && let Some(output) = output
+        && let Ok(mut stage) = stages.get_mut(output.0)
+    {
+        stage.0.remove(entity);
+    }
+}
+
+fn set_modal(entity: Entity, modal: bool, commands: &mut Commands) {
+    if modal {
+        commands.entity(entity).insert(crate::components::Modal);
+    } else {
+        commands.entity(entity).remove::<crate::components::Modal>();
+    }
+}
+
+fn move_to_output(
+    entity: Entity,
+    target: Entity,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    commands: &mut Commands,
+) {
+    let old = windows
+        .get(entity)
+        .ok()
+        .and_then(|(_, _, output)| output.map(|output| output.0));
+    commands
+        .entity(entity)
+        .insert(crate::components::OnOutput(target));
+    if let Some(old) = old
+        && let Ok(mut stage) = stages.get_mut(old)
+    {
+        stage.0.remove(entity);
+    }
+    if let Ok(mut stage) = stages.get_mut(target) {
+        stage.0.focus_floating(entity);
+    }
+}
+
+fn interacted_with(
+    entity: Entity,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+) {
+    if let Ok((_, _, Some(output))) = windows.get(entity)
+        && let Ok(mut stage) = stages.get_mut(output.0)
+    {
+        match &stage.0.mode {
+            crate::stage::StageMode::Split { first, second, .. } => {
+                let side = if *first == entity {
+                    crate::stage::Side::First
+                } else if *second == entity {
+                    crate::stage::Side::Second
+                } else {
+                    return;
+                };
+                stage.0.focus_side(side);
+            }
+            _ => stage.0.focus_floating(entity),
+        }
+    }
+}
+
+fn focus(
+    entity: Entity,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+) {
+    if let Ok((_, _, Some(output))) = windows.get(entity)
+        && let Ok(mut stage) = stages.get_mut(output.0)
+    {
+        match &stage.0.mode {
+            crate::stage::StageMode::Split { first, second, .. } => {
+                if *first == entity {
+                    stage.0.focus_side(crate::stage::Side::First);
+                } else if *second == entity {
+                    stage.0.focus_side(crate::stage::Side::Second);
+                }
+            }
+            _ => stage.0.focus_floating(entity),
+        }
+    }
+}
+
+fn focus_command(
+    entity: Entity,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+) {
+    if let Ok((_, _, Some(output))) = windows.get(entity) {
+        stage_cmds.write(StageCmd::FocusFloating {
+            output: output.0,
+            window: entity,
+        });
+    }
+}
+
+fn raise(
+    entity: Entity,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+) {
+    if let Ok((_, _, Some(output))) = windows.get(entity) {
+        stage_cmds.write(StageCmd::Raise {
+            output: output.0,
+            window: entity,
+        });
     }
 }
 

@@ -64,35 +64,7 @@ pub(super) fn build_notification_center(
         &config,
         panel.opened_by == nekoland_shell::ui::InputKind::Touch && touchscreen,
     );
-    let notifications = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::NotificationCenter>()
-        .cloned()
-        .unwrap_or_default();
-    let system = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SystemStatus>()
-        .cloned()
-        .unwrap_or_default();
-    let width =
-        nekoland_ui::NOTIFICATION_CENTER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
-    let bar_height = state
-        .ui
-        .rect(output)
-        .map(|rect| rect.height)
-        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
-    let height = (display_size.height - bar_height - 16.0).max(180.0) as f32;
-    let view = NotificationCenterState {
-        width,
-        height,
-        density,
-        items: notifications.items,
-        do_not_disturb: system.do_not_disturb,
-        calendar: Some(calendar_view(panel.calendar_month_offset)),
-        expanded_app: panel.expanded_app.clone(),
-    };
+    let view = notification_center_view(state, output, display_size, density, &panel);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     NotificationCenterKey {
         view: &view,
@@ -140,6 +112,44 @@ pub(super) fn build_notification_center(
     };
     refresh_notification_center(state, output, entity, &input);
     notification_center_elements(state, entity, display_size, scale, input.progress)
+}
+
+fn notification_center_view(
+    state: &Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    density: nekoland_shell::ui::Density,
+    panel: &nekoland_shell::system::NotificationPanel,
+) -> NotificationCenterState {
+    let notifications = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::NotificationCenter>()
+        .cloned()
+        .unwrap_or_default();
+    let system = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::SystemStatus>()
+        .cloned()
+        .unwrap_or_default();
+    let width =
+        nekoland_ui::NOTIFICATION_CENTER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
+    let bar_height = state
+        .ui
+        .rect(output)
+        .map(|rect| rect.height)
+        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
+    let height = (display_size.height - bar_height - 16.0).max(180.0) as f32;
+    NotificationCenterState {
+        width,
+        height,
+        density,
+        items: notifications.items,
+        do_not_disturb: system.do_not_disturb,
+        calendar: Some(calendar_view(panel.calendar_month_offset)),
+        expanded_app: panel.expanded_app.clone(),
+    }
 }
 
 fn calendar_view(month_offset: i32) -> nekoland_ui::CalendarView {

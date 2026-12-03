@@ -141,116 +141,127 @@ impl MenuModel {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn menu_rows(kind: TopBarMenuKind, context: &MenuContext) -> Vec<MenuRow> {
     match kind {
-        TopBarMenuKind::System => vec![
-            MenuRow::new("关于 nekoland", "", UiAction::AboutSystem, true),
-            MenuRow::new(
-                "锁定屏幕",
-                "",
-                UiAction::ActivatePower(PowerAction::Lock),
-                context.locker_available,
-            ),
-            MenuRow::new(
-                "睡眠",
-                "",
-                UiAction::ActivatePower(PowerAction::Suspend),
-                true,
-            ),
-            MenuRow::new("Launchpad", "", UiAction::OpenLaunchpad, true),
-            MenuRow::new("窗口列表", "", UiAction::Overview, true),
-            MenuRow::new(
-                "重新启动…",
-                "",
-                UiAction::ActivatePower(PowerAction::Reboot),
-                true,
-            ),
-            MenuRow::new(
-                "关机…",
-                "",
-                UiAction::ActivatePower(PowerAction::PowerOff),
-                true,
-            ),
-            MenuRow::new(
-                "退出登录…",
-                "",
-                UiAction::ActivatePower(PowerAction::Logout),
-                true,
-            ),
-        ],
-        TopBarMenuKind::App => vec![
-            MenuRow::new(
-                "关于应用",
-                "",
-                UiAction::AboutApp,
-                context.app_name.is_some(),
-            ),
-            MenuRow::new(
-                "退出应用",
-                "",
-                UiAction::QuitApp,
-                context.app_name.is_some(),
-            ),
-        ],
-        TopBarMenuKind::Ime => {
-            let mut rows: Vec<MenuRow> = context
-                .ime_items
-                .iter()
-                .map(|entry| {
-                    let label = if context.current_ime.as_deref() == Some(&entry.unique_name) {
-                        format!("✓ {}", entry.display_name)
-                    } else {
-                        entry.display_name.clone()
-                    };
-                    MenuRow::new(
-                        label,
-                        entry.short_label.clone(),
-                        UiAction::SetInputMethod(entry.unique_name.clone()),
-                        true,
-                    )
-                })
-                .collect();
-            if rows.is_empty() {
-                rows.push(MenuRow::new("没有可用输入法", "", UiAction::Consume, false));
-            }
-            if context.touchscreen {
-                rows.push(MenuRow::new(
-                    "显示屏幕键盘",
-                    "Super+Space",
-                    UiAction::CycleOsk,
-                    true,
-                ));
-            }
-            rows
-        }
-        TopBarMenuKind::Window => {
-            let Some(window) = context.focused_window else {
-                return Vec::new();
-            };
-            let mut rows = vec![
-                MenuRow::new("最大化 / 还原", "", UiAction::MaximizeWindow(window), true),
-                MenuRow::new("左半屏", "", UiAction::SnapWindow(window, true), true),
-                MenuRow::new("右半屏", "", UiAction::SnapWindow(window, false), true),
-                MenuRow::new("居中", "", UiAction::CenterWindow(window), true),
-                MenuRow::new("关闭窗口", "Super+Q", UiAction::CloseWindow(window), true),
-            ];
-            for entry in &context.windows {
-                rows.push(MenuRow::new(
-                    if entry.focused {
-                        format!("✓ {}", entry.title)
-                    } else {
-                        entry.title.clone()
-                    },
-                    "",
-                    UiAction::FocusWindow(entry.window),
-                    true,
-                ));
-            }
-            rows
-        }
+        TopBarMenuKind::System => system_menu_rows(context),
+        TopBarMenuKind::App => app_menu_rows(context),
+        TopBarMenuKind::Ime => ime_menu_rows(context),
+        TopBarMenuKind::Window => window_menu_rows(context),
         TopBarMenuKind::Battery | TopBarMenuKind::Wifi => Vec::new(),
     }
+}
+
+fn system_menu_rows(context: &MenuContext) -> Vec<MenuRow> {
+    vec![
+        MenuRow::new("关于 nekoland", "", UiAction::AboutSystem, true),
+        MenuRow::new(
+            "锁定屏幕",
+            "",
+            UiAction::ActivatePower(PowerAction::Lock),
+            context.locker_available,
+        ),
+        MenuRow::new(
+            "睡眠",
+            "",
+            UiAction::ActivatePower(PowerAction::Suspend),
+            true,
+        ),
+        MenuRow::new("Launchpad", "", UiAction::OpenLaunchpad, true),
+        MenuRow::new("窗口列表", "", UiAction::Overview, true),
+        MenuRow::new(
+            "重新启动…",
+            "",
+            UiAction::ActivatePower(PowerAction::Reboot),
+            true,
+        ),
+        MenuRow::new(
+            "关机…",
+            "",
+            UiAction::ActivatePower(PowerAction::PowerOff),
+            true,
+        ),
+        MenuRow::new(
+            "退出登录…",
+            "",
+            UiAction::ActivatePower(PowerAction::Logout),
+            true,
+        ),
+    ]
+}
+
+fn app_menu_rows(context: &MenuContext) -> Vec<MenuRow> {
+    vec![
+        MenuRow::new(
+            "关于应用",
+            "",
+            UiAction::AboutApp,
+            context.app_name.is_some(),
+        ),
+        MenuRow::new(
+            "退出应用",
+            "",
+            UiAction::QuitApp,
+            context.app_name.is_some(),
+        ),
+    ]
+}
+
+fn ime_menu_rows(context: &MenuContext) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = context
+        .ime_items
+        .iter()
+        .map(|entry| {
+            let label = if context.current_ime.as_deref() == Some(&entry.unique_name) {
+                format!("✓ {}", entry.display_name)
+            } else {
+                entry.display_name.clone()
+            };
+            MenuRow::new(
+                label,
+                entry.short_label.clone(),
+                UiAction::SetInputMethod(entry.unique_name.clone()),
+                true,
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(MenuRow::new("没有可用输入法", "", UiAction::Consume, false));
+    }
+    if context.touchscreen {
+        rows.push(MenuRow::new(
+            "显示屏幕键盘",
+            "Super+Space",
+            UiAction::CycleOsk,
+            true,
+        ));
+    }
+    rows
+}
+
+fn window_menu_rows(context: &MenuContext) -> Vec<MenuRow> {
+    let Some(window) = context.focused_window else {
+        return Vec::new();
+    };
+    let mut rows = vec![
+        MenuRow::new("最大化 / 还原", "", UiAction::MaximizeWindow(window), true),
+        MenuRow::new("左半屏", "", UiAction::SnapWindow(window, true), true),
+        MenuRow::new("右半屏", "", UiAction::SnapWindow(window, false), true),
+        MenuRow::new("居中", "", UiAction::CenterWindow(window), true),
+        MenuRow::new("关闭窗口", "Super+Q", UiAction::CloseWindow(window), true),
+    ];
+    for entry in &context.windows {
+        rows.push(MenuRow::new(
+            if entry.focused {
+                format!("✓ {}", entry.title)
+            } else {
+                entry.title.clone()
+            },
+            "",
+            UiAction::FocusWindow(entry.window),
+            true,
+        ));
+    }
+    rows
 }
 
 pub fn menu_model(

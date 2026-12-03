@@ -364,57 +364,11 @@ pub(crate) fn handle_key_binding(
     if handle_internal_key(state, raw, key_state, modifiers) {
         return true;
     }
-    if raw == Keysym::new(KEY_Escape) && key_state == KeyState::Pressed {
-        let open = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ui::TopBarMenu>()
-            .is_some_and(|menu| menu.open.is_some());
-        if open {
-            let opened_by = state.ui.last_input(
-                state
-                    .outputs
-                    .first()
-                    .map_or(Entity::PLACEHOLDER, |(entity, _)| *entity),
-            );
-            let output = state
-                .outputs
-                .first()
-                .map(|(entity, _)| *entity)
-                .unwrap_or(Entity::PLACEHOLDER);
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by,
-                action: ui::UiAction::CloseTopBarMenu,
-            });
-            return true;
-        }
-        let panel_open = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ControlCenter>()
-            .is_some_and(|panel| panel.open || panel.progress > 0.0);
-        if panel_open {
-            let opened_by = state.ui.last_input(
-                state
-                    .outputs
-                    .first()
-                    .map_or(Entity::PLACEHOLDER, |(entity, _)| *entity),
-            );
-            let output = state
-                .outputs
-                .first()
-                .map(|(entity, _)| *entity)
-                .unwrap_or(Entity::PLACEHOLDER);
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by,
-                action: ui::UiAction::CloseControlCenter,
-            });
-            return true;
-        }
+    if raw == Keysym::new(KEY_Escape)
+        && key_state == KeyState::Pressed
+        && dismiss_shell_panels(state)
+    {
+        return true;
     }
     if state.shortcuts_inhibited {
         return false;
@@ -458,6 +412,10 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
             .send(nekoland_shell::switcher::SwitcherMsg::Cancel);
         return true;
     }
+    dismiss_internal_panels(state, output)
+}
+
+fn dismiss_internal_panels(state: &mut Nekoland, output: Entity) -> bool {
     let opened_by = state.ui.last_input(output);
     let launchpad = state
         .shell
@@ -496,11 +454,7 @@ fn handle_internal_key(
     key_state: KeyState,
     modifiers: &smithay::input::keyboard::ModifiersState,
 ) -> bool {
-    use smithay::input::keyboard::{
-        Keysym,
-        keysyms::{KEY_Escape, KEY_KP_Enter, KEY_Left, KEY_Return, KEY_Right, KEY_Tab},
-        xkb::keysym_get_name,
-    };
+    use smithay::input::keyboard::{Keysym, keysyms::KEY_Escape, xkb::keysym_get_name};
     let focus = state
         .shell
         .world()
@@ -535,53 +489,7 @@ fn handle_internal_key(
     let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
         return false;
     };
-    if let Some(menu) = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ui::PowerMenu>()
-        .cloned()
-        .filter(|menu| menu.open)
-    {
-        if key_state == KeyState::Pressed {
-            let action = if raw == Keysym::new(KEY_Escape) {
-                Some(ui::UiAction::CancelPower)
-            } else if raw == Keysym::new(KEY_Left) || raw == Keysym::new(KEY_Tab) {
-                state.shell.send(nekoland_shell::policy::UiActionMsg {
-                    output,
-                    surface: None,
-                    opened_by: ui::InputKind::Keyboard,
-                    action: ui::UiAction::PowerMenuFocus(-1),
-                });
-                None
-            } else if raw == Keysym::new(KEY_Right) {
-                state.shell.send(nekoland_shell::policy::UiActionMsg {
-                    output,
-                    surface: None,
-                    opened_by: ui::InputKind::Keyboard,
-                    action: ui::UiAction::PowerMenuFocus(1),
-                });
-                None
-            } else if raw == Keysym::new(KEY_Return) || raw == Keysym::new(KEY_KP_Enter) {
-                if let Some(confirm) = menu.confirm {
-                    Some(if menu.focus == 0 {
-                        ui::UiAction::CancelPower
-                    } else {
-                        ui::UiAction::ConfirmPower(confirm)
-                    })
-                } else {
-                    Some(ui::UiAction::ActivatePower(
-                        nekoland_shell::ui::PowerAction::ALL[menu
-                            .focus
-                            .min(nekoland_shell::ui::PowerAction::ALL.len() - 1)],
-                    ))
-                }
-            } else {
-                None
-            };
-            if let Some(action) = action {
-                state.ui.push_action(output, action);
-            }
-        }
+    if handle_power_menu_key(state, output, raw, key_state) {
         return true;
     }
     let egui_modifiers = egui::Modifiers {
@@ -632,6 +540,68 @@ fn handle_internal_key(
         return true;
     }
     false
+}
+
+fn handle_power_menu_key(
+    state: &mut Nekoland,
+    output: Entity,
+    raw: smithay::input::keyboard::Keysym,
+    key_state: KeyState,
+) -> bool {
+    use smithay::input::keyboard::{
+        Keysym,
+        keysyms::{KEY_Escape, KEY_KP_Enter, KEY_Left, KEY_Return, KEY_Right, KEY_Tab},
+    };
+    let Some(menu) = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::PowerMenu>()
+        .cloned()
+        .filter(|menu| menu.open)
+    else {
+        return false;
+    };
+    if key_state == KeyState::Pressed {
+        let action = if raw == Keysym::new(KEY_Escape) {
+            Some(ui::UiAction::CancelPower)
+        } else if raw == Keysym::new(KEY_Left) || raw == Keysym::new(KEY_Tab) {
+            state.shell.send(nekoland_shell::policy::UiActionMsg {
+                output,
+                surface: None,
+                opened_by: ui::InputKind::Keyboard,
+                action: ui::UiAction::PowerMenuFocus(-1),
+            });
+            None
+        } else if raw == Keysym::new(KEY_Right) {
+            state.shell.send(nekoland_shell::policy::UiActionMsg {
+                output,
+                surface: None,
+                opened_by: ui::InputKind::Keyboard,
+                action: ui::UiAction::PowerMenuFocus(1),
+            });
+            None
+        } else if raw == Keysym::new(KEY_Return) || raw == Keysym::new(KEY_KP_Enter) {
+            if let Some(confirm) = menu.confirm {
+                Some(if menu.focus == 0 {
+                    ui::UiAction::CancelPower
+                } else {
+                    ui::UiAction::ConfirmPower(confirm)
+                })
+            } else {
+                Some(ui::UiAction::ActivatePower(
+                    nekoland_shell::ui::PowerAction::ALL[menu
+                        .focus
+                        .min(nekoland_shell::ui::PowerAction::ALL.len() - 1)],
+                ))
+            }
+        } else {
+            None
+        };
+        if let Some(action) = action {
+            state.ui.push_action(output, action);
+        }
+    }
+    true
 }
 
 fn configured_binding(
@@ -689,6 +659,44 @@ fn focused_window(state: &Nekoland, output: Entity) -> Option<Entity> {
         .and_then(|stage| stage.0.mode.focused())
 }
 
+fn dismiss_shell_panels(state: &mut Nekoland) -> bool {
+    let output = state
+        .outputs
+        .first()
+        .map(|(entity, _)| *entity)
+        .unwrap_or(Entity::PLACEHOLDER);
+    let opened_by = state.ui.last_input(output);
+    if state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::TopBarMenu>()
+        .is_some_and(|menu| menu.open.is_some())
+    {
+        state.shell.send(nekoland_shell::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by,
+            action: ui::UiAction::CloseTopBarMenu,
+        });
+        return true;
+    }
+    if state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ControlCenter>()
+        .is_some_and(|panel| panel.open || panel.progress > 0.0)
+    {
+        state.shell.send(nekoland_shell::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by,
+            action: ui::UiAction::CloseControlCenter,
+        });
+        return true;
+    }
+    false
+}
+
 fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction) {
     use nekoland_config::BindingAction;
     match action {
@@ -731,56 +739,29 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             // Tab is handled before the generic binding table so Shift+Tab
             // and modifier release work while the switcher is held open.
         }
-        BindingAction::Maximize => {
-            let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-                return;
-            };
-            let Some(window) = focused_window(state, output) else {
-                return;
-            };
-            state
-                .shell
-                .send(nekoland_shell::policy::StageCmd::Maximize { output, window });
-        }
-        BindingAction::Restore => {
-            let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-                return;
-            };
-            let Some(window) = focused_window(state, output) else {
-                return;
-            };
-            state
-                .shell
-                .send(nekoland_shell::policy::StageCmd::Restore { output, window });
-        }
+        BindingAction::Maximize => send_focused_stage(state, |output, window| {
+            nekoland_shell::policy::StageCmd::Maximize { output, window }
+        }),
+        BindingAction::Restore => send_focused_stage(state, |output, window| {
+            nekoland_shell::policy::StageCmd::Restore { output, window }
+        }),
         BindingAction::SnapLeft | BindingAction::SnapRight => {
-            let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-                return;
+            let side = if matches!(action, BindingAction::SnapLeft) {
+                Side::First
+            } else {
+                Side::Second
             };
-            let Some(window) = focused_window(state, output) else {
-                return;
-            };
-            state.shell.send(nekoland_shell::policy::StageCmd::Snap {
-                output,
-                window,
-                side: if matches!(action, BindingAction::SnapLeft) {
-                    Side::First
-                } else {
-                    Side::Second
-                },
-            });
+            send_focused_stage(state, |output, window| {
+                nekoland_shell::policy::StageCmd::Snap {
+                    output,
+                    window,
+                    side,
+                }
+            })
         }
-        BindingAction::Center => {
-            let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-                return;
-            };
-            let Some(window) = focused_window(state, output) else {
-                return;
-            };
-            state
-                .shell
-                .send(nekoland_shell::policy::StageCmd::CenterWindow { output, window });
-        }
+        BindingAction::Center => send_focused_stage(state, |output, window| {
+            nekoland_shell::policy::StageCmd::CenterWindow { output, window }
+        }),
         BindingAction::PanLeft
         | BindingAction::PanRight
         | BindingAction::PanUp
@@ -809,6 +790,19 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                 });
         }
     }
+}
+
+fn send_focused_stage(
+    state: &mut Nekoland,
+    command: impl Fn(Entity, Entity) -> nekoland_shell::policy::StageCmd,
+) {
+    let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
+        return;
+    };
+    let Some(window) = focused_window(state, output) else {
+        return;
+    };
+    state.shell.send(command(output, window));
 }
 
 pub(crate) fn inject_pointer(
@@ -1095,20 +1089,9 @@ fn inject_pointer_button(
     if button == "left"
         && pressed
         && let Some(entity) = state.ui.surface_at(output, point.x, point.y)
-        && state
-            .ui
-            .surface(entity)
-            .is_some_and(|surface| matches!(surface.key.kind, ui::SurfaceKind::TitleBar(_)))
-        && !matches!(
-            state.ui.widget_at(entity, point.x, point.y),
-            Some(ui::UiAction::CloseWindow(_) | ui::UiAction::MaximizeWindow(_))
-        )
+        && is_draggable_title_bar(state, entity)
     {
-        send_pointer_button_action(state, output, point, button, action)?;
-        state.pointer_shell_down = pressed;
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemMsg::KeyPressed);
+        send_shell_button(state, output, point, button, action)?;
         return Ok(());
     }
     if let Some(entity) = state
@@ -1138,20 +1121,60 @@ fn inject_pointer_button(
         && pressed
         && state.shell.touch_owner(output, point) == nekoland_shell::TouchOwner::Compositor
     {
-        send_pointer_button_action(state, output, point, button, action)?;
-        state.pointer_shell_down = pressed;
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemMsg::KeyPressed);
+        send_shell_button(state, output, point, button, action)?;
         return Ok(());
     }
     state.pointer_ui = None;
-    let code = match button {
-        "left" => 0x110,
-        "right" => 0x111,
-        "middle" => 0x112,
-        other => return Err(format!("unknown button {other}")),
-    };
+    forward_pointer_button(state, pointer, button, action)
+}
+
+fn is_draggable_title_bar(state: &Nekoland, entity: Entity) -> bool {
+    state
+        .ui
+        .surface(entity)
+        .is_some_and(|surface| matches!(surface.key.kind, ui::SurfaceKind::TitleBar(_)))
+        && !matches!(
+            state
+                .ui
+                .widget_at(entity, state.pointer_location.x, state.pointer_location.y),
+            Some(ui::UiAction::CloseWindow(_) | ui::UiAction::MaximizeWindow(_))
+        )
+}
+
+fn send_shell_button(
+    state: &mut Nekoland,
+    output: Entity,
+    point: ShellPoint,
+    button: &str,
+    action: nekoland_ipc::ButtonAction,
+) -> Result<(), String> {
+    send_pointer_button_action(state, output, point, button, action)?;
+    state.pointer_shell_down = matches!(
+        action,
+        nekoland_ipc::ButtonAction::Press | nekoland_ipc::ButtonAction::Tap
+    );
+    state
+        .shell
+        .send(nekoland_shell::policy::SystemMsg::KeyPressed);
+    Ok(())
+}
+
+fn pointer_button_code(button: &str) -> Result<u32, String> {
+    match button {
+        "left" => Ok(0x110),
+        "right" => Ok(0x111),
+        "middle" => Ok(0x112),
+        other => Err(format!("unknown button {other}")),
+    }
+}
+
+fn forward_pointer_button(
+    state: &mut Nekoland,
+    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
+    button: &str,
+    action: nekoland_ipc::ButtonAction,
+) -> Result<(), String> {
+    let code = pointer_button_code(button)?;
     let state_for_button = match action {
         nekoland_ipc::ButtonAction::Press => ButtonState::Pressed,
         nekoland_ipc::ButtonAction::Release => ButtonState::Released,
