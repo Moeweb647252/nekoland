@@ -12,7 +12,11 @@ nekoland 是用 bevy_ecs 和 smithay 写的 Wayland 合成器，内置界面用 
 | `docs/metrics.md` | 度量记录 |
 
 - spec 是实现的依据。spec 写的是目标行为，代码还在跟进：代码和 spec 对不上时，先看 plan 里有没有对应的任务，按 spec 改代码。
-- 觉得 spec 不合理，先改 spec，再改代码（spec README）。
+- 觉得 spec 不合理，先提出修改，不要直接改了就照着写代码（spec README）。做法：
+  - spec 的修改单独提交，提交信息以 `spec:` 开头，不和代码混在一个提交里；
+  - 在 `docs/plan.md` §0 写一句改了什么、为什么；
+  - 等用户确认以后，再写依赖这项修改的代码。
+  - 没经确认的修改会被回退，例子见 `docs/spec/proposals/`。为了让验收通过而放宽 spec（比如加豁免、删掉还没实现的 Message），不算合理的修改。
 - spec 和 plan 里没有的功能不要顺手加，先提出来（plan §5）。
 
 ## 2. 写 smithay、bevy、egui 代码之前先读 skill

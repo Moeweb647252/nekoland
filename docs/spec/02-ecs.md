@@ -58,7 +58,18 @@ pub struct RedrawState(/* 见 04 §3 */);
 #[derive(Component)] pub struct WorkArea(pub Rect);          // 应用窗口可用的区域，策略写
 #[derive(Component)] pub struct Stage { /* 见 06 §1 */ }
 #[derive(Component)] pub struct OutputPower(pub PowerLevel); // On | Dimmed | Off
+#[derive(Component, Default)] pub enum OutputGesture {        // 这个输出上正在进行的合成器手势，同一时间最多一个（05 §3）
+    #[default] Idle,
+    Edge(EdgeGesture),                  // 底边、顶边、右边缘（05 §4.2–§4.4）
+    MultiFinger(MultiFingerGesture),    // 三指、四指（05 §4.5）
+    CanvasPan(CanvasPan),
+    Divider(DividerDrag),
+    WindowDrag(WindowDrag),             // 标题栏拖动，含被拖窗口的 Entity
+    Thumbnail(ThumbnailDrag),           // 窗口列表里缩略图的上滑和拖动
+}
 ```
+
+- `OutputGesture` 的每个分支装一个识别器，识别器是普通 Rust 类型（R-ECS-10）。从 `Idle` 进入某个分支只发生在触点按下时，按 `OwnedTouch.owner` 决定；松手或取消时回到 `Idle`。每种手势一个 system，只处理自己的分支。手势进行期间只就地改这个组件，不增删组件（R-ECS-4）。输出移除时，组件随输出实体一起删掉。
 
 - shell 里的 `Transform`、`Rect`、`Size`、`Point` 是自己定义的小类型，bridge 负责和 smithay 的类型互相转换（R-CRATE-1）。
 - 缩放用整数 `Scale120` 表示，避免浮点比较出错。
@@ -119,11 +130,11 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 | `ShellConfig` | shell | 解析后的配置（`nekoland_config::Config`） | 启动、热重载 |
 | `FrameClock` | shell | `now`，以及每个输出下一帧的预计上屏时间（见 04 §4） | `Shell::update`，按 bin 给的 `FrameInput` |
 | `AppList` | shell | 应用列表和 Launchpad 的排列顺序（07 §9.4） | loader → bridge |
-| `Gestures` | shell | 归合成器的触点、正在进行的手势（见 05 §4） | 手势 system |
+| `PointerGestures` | shell | 指针和触控板上的手势：触控板模式、拖动、标题栏双击的判定。指针只有一个，所以放在资源里；触摸手势按输出放在 `OutputGesture`（§2.1） | 手势 system |
 | `InputDevices` | shell | 有没有物理键盘、触控板、笔，平板模式开关的状态 | bridge |
 | `Rotation` | shell | 传感器方向、是否锁定、目标方向 | 传感器、控制中心、IPC |
 | `KeyboardFocus` | shell | 策略决定的键盘焦点（`FocusTarget`） | 焦点 system |
-| `Osk` | shell | 屏幕键盘状态（见 08） | 键盘 system |
+| `Osk` | shell | 屏幕键盘状态（见 08），包括键盘上的拖动和多点触摸 | 键盘 system |
 | `Ime` | shell | fcitx5 是否可用、候选词、预编辑文字 | D-Bus bridge |
 | `Power` | shell | 电源状态机（见 09 §4） | 电源 system |
 | `LockState` | shell | Unlocked / Locking / Locked | 锁屏 bridge |
@@ -133,11 +144,12 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 | `Osd` | shell | 当前提示的类型和数值 | 各 system |
 | `PendingOps` | shell | 出站操作队列（见 §5） | 策略 system |
 | `PendingTransaction` | shell | 本轮布局变化要不要合成一个事务；原因；旋转时附带的新输出变换（06 §5） | 布局 system |
-| `GestureRecognizers` | shell | `WindowDragRecognizer`、`DividerRecognizer`、`CanvasPanRecognizer`、`TouchpadRecognizer`、`EdgeGestureRecognizer` 各一份；system 只喂 `OwnedTouch` / `OwnedPointer`，识别器本身不碰 World（R-ECS-10） | `PolicySet::Input` |
 | `StageCommands` / `SystemCommands` | shell | 内部命令 Message：`StageCmd`、`SystemCmd`；新加命令先在本节和 §4 登记 | `PolicySet::Input` 写，`PolicySet::Stage` / `PolicySet::System` 读 |
 
 - “主要写入方”写着 bridge 或 loader 的，都由 bridge 发 Message，再由 shell 的 `IngestSet` 写进资源，bin 不直接写。
 - loader 找到的字体数据（07 §2.6）只给 egui 用，由 bin 持有，不进 World。
+- 不要把跟输出、窗口、界面块绑定的状态放进全局资源。按输出的状态挂在输出实体上，按界面块的状态（滚动、滑块、通知气泡右滑）挂在界面块实体上。
+- 组件或资源里存了别的实体的 `Entity`，那个实体销毁时要清掉。比如拖动途中窗口被关闭：读到 `ClientMsg::Destroyed` 时，把 `OutputGesture::WindowDrag` 复位成 `Idle`。
 
 ## 4. Message
 

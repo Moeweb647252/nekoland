@@ -5,7 +5,7 @@
 > - 调研依据：[`../research/implementation-path.md`](../research/implementation-path.md)、[`../research/ui-redesign.md`](../research/ui-redesign.md)
 > - 实施计划：[`../plan.md`](../plan.md)
 
-这份 spec 是实现的依据，人和 agent 都按它写代码。实现时发现 spec 不合理，先改 spec，再改代码。
+这份 spec 是实现的依据，人和 agent 都按它写代码。实现时发现 spec 不合理，先提出修改：单独提交，在 plan §0 说明改了什么、为什么，用户确认以后再改代码。
 
 ## 范围
 

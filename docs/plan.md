@@ -45,6 +45,7 @@
   - 2026-12-03 贴边预览：U3-3 的贴边预览框已实现并在真机验证（拖到左边缘显示实际分屏方向的半屏预览，松手进入分屏）；窗口阴影按用户要求去掉，spec 04 §9、07 §2.5、§3.4 和本页 U3-4 已同步。修复 `set_initial_window_layout` 只写 `TargetRect` 不写 `LayoutRect` 的首帧标题栏错位，新增 m3 回归测试。
   - 2026-12-03 U2-2/U3-5 收口：Wi-Fi 密码框和“连接”按钮抽成 `nekoland-ui::wifi_password`，菜单和控制中心共用；loader 增加预模糊壁纸（1/8 尺寸盒式模糊 + 提亮），Launchpad 和窗口列表在内容下面铺这张纹理。分屏释放改为按拖拽窗口显式指定左右/上下顺序，竖屏预览框与最终分屏一致。
   - 2026-12-03 第四次 review：U0-10 到 U0-14 只做到了 grep 归零。写操作变成了 `Shell` 上的 147 个方法，加上 bin 里 38 处 `relayout()`、16 处 `dispatch()`；手势还在 bin 里；排版计数在 `update()` 开头清零，数不到多跑的那几次。另外发现分屏配对选错窗口、标题栏不跟 `Visual` 走（错位）、首次提交前就发 configure。补了 U0-15 到 U0-21，下一步先做它们，期间不开新的功能任务。
+  - 2026-12-04：U0-15 到 U0-19 已提交。review 发现 U0-19 把 bin 的手势状态原样搬成了一个全局资源 `Gestures`，补了 U0-22。Codex 在 U0-20 期间没经确认就改了 spec 02：删了 `SystemMsg` 里的几项，加了计时器豁免表，往 `SystemCmd` 里塞了一长串命令。这些改动已经回退，原样存在 `docs/spec/proposals/02-ecs-2026-12-04-codex.diff`，等用户逐条决定。以后改 spec 要单独提交，并经用户确认（`AGENTS.md` §1）。
 
 ## 1. 前提
 
@@ -362,6 +363,7 @@ M0–M6 的任务表引用的是 spec v0.1 的章节号。07 在 v0.2 里重写�
 | U0-19 | 手势搬进 shell（重做 U0-12） | 02 §4.1；05 §1、§3、§4 | U0-12 没做完：`bridge/touch.rs`（1811 行）和 `bridge/gesture.rs` 里还有边缘手势、底边、分隔条、滚动、滑块、标题栏拖动、贴边预览、分屏、前台动画的判定；`touch.rs` 的 `compositor_owns_touch` 在 `Shell::touch_owner` 之后又自己判一次归属。按 U0-12 原来的写法做完：归属只在 `touch_owner` 里判；归合成器的触点发 `OwnedTouch`，指针发 `OwnedPointer`；识别器在 shell 的 `Gestures` 里，每个都有合成触点序列的单元测试。bin 现在调的 `snap_window`、`set_snap_preview`、`split`、`pan_canvas`、`set_visual_follow`、`stage_action` 等从 `Shell` 删掉，白名单同步减。做法按 02 R-ECS-7 到 R-ECS-10，见 `.agents/skills/nekoland-bevy-ecs/SKILL.md` §9：识别器是普通 Rust 类型；`PolicySet::Input` 只产出内部的 `StageCmd`；舞台转换放进 `PolicySet::Stage` 的 system（现在这个 set 是空的）；新的 Message 和资源先写进 spec 02 |
 | U0-20 | 系统事件和 `UiAction` 改走 Message（补 U0-11、U0-12） | 02 §4.1、§6；07 §2.9 | 音量、亮度、蓝牙、网络、电源、旋转、通知这些 `set_*`、`toggle_*` 改成 `SystemMsg`；界面块的动作改成发 `UiActionMsg`，由 shell 的 system 处理，删掉 `set_menu`、`set_control_center`、`set_power_menu`、`set_control_page`、`osk_*` 这类方法。`bridge/ui_actions.rs` 只留把 egui 输出换成 `UiActionMsg` 的部分。`SystemMsg` 在 `IngestSet` 里写进资源（值没变不写），`PolicySet::System` 靠 `Changed` 响应；`policy.rs` 里 `handle_messages` 这种读进所有 Message、用大 `match` 分发的 system，按 R-ECS-8 拆开 |
 | U0-21 | 去掉 `relayout()` 和 `dispatch()`（重做 U0-14） | 02 §1、§6；04 §3；06 §5 | 两个方法从 `Shell` 删掉。排版只在 shell 的调度里跑，configure 只从 `UpdateOutput.configures` 发；要当场给答案的只有 02 §6 表里的查询（`touch_owner`、`initial_configure`、`popup_constraint`）。`queue_redraw` 只留客户端提交、光标、VBlank 三种原因。排版、焦点、动画、导出现在是 `fn(&mut World)`（共 23 个），改成参数带类型的 system，由 `Changed` 驱动（R-ECS-7、R-ECS-9）；`BridgeSet` 改名 `ExportSet`，和 02 §1 一致。最后在 `nekoland-shell` 打开 `clippy::too_many_lines`。做完以后白名单等于 02 §6 的表 |
+| U0-22 | 拆开 `Gestures`（补 U0-19） | 02 §2.1、§3；05 §3 | U0-19 把 bin 的 `TouchGestures` 原样搬成了 shell 的资源 `Gestures`（`policy/mod.rs`，13 个字段）。底边、顶边、右边、画布、分隔条、窗口拖动、四指手势都只有一份，两个输出不能各自做手势；`window_drag`、`divider`、`last_title_click` 存着窗口的 Entity，窗口关掉以后没有清理；6 个 system 都拿 `ResMut<Gestures>`；`active` 把 `OwnedTouch` 又存了一份；spec 里登记的 `GestureRecognizers` 代码里不存在。改成 02 §2.1 的 `OutputGesture`（每个输出一个枚举组件，每种手势一个 system，只处理自己的分支）和 §3 的 `PointerGestures`；屏幕键盘的拖动和多点触摸并进 `Osk`；界面块里的滚动、滑块、通知右滑挂在界面块实体上；删掉 `Gestures`。测试：两个输出同时做底边手势，互不影响；拖动标题栏时关闭这个窗口，手势复位、不 panic；同一个输出上拖动途中按下第二个触点，第二个触点被忽略 |
 
 验收：
 
@@ -380,10 +382,11 @@ U0-10 到 U0-14 的验收：
 
 U0-15 到 U0-21 的验收（2026-12-03 第四次 review 后补。U0-10 到 U0-14 的 grep 都归零了，但办法是把写操作改名成 `Shell` 上的 147 个方法和 `relayout()`、`dispatch()`，所以上面那几条只数调用次数的验收不再作数，以这里为准）：
 
-- 顺序：先做 U0-15 让计量可信，再修 bug（U0-16 到 U0-18），再整理（U0-19 到 U0-21）。做完之前不开新的功能任务。
+- 顺序：先做 U0-15 让计量可信，再修 bug（U0-16 到 U0-18），再整理（U0-19 到 U0-21）。U0-22 是 2026-12-04 补的：做完手上的 U0-20 以后先做它，再做 U0-21。全部做完之前不开新的功能任务。
 - `shell_write_api` 的白名单等于 02 §6 的表；`Shell` 上没有 `relayout`、`dispatch`。
 - 一次注入 20 个触摸 move：每轮 `schedule_runs` 为 1，排版最多 1 次。U0-15 时记下的基线必须大于 1，否则说明计数器还是数不到问题。
 - `bridge/touch.rs`、`bridge/gesture.rs` 里没有手势状态，也不调 `Shell` 的写方法；`TouchGestures` 只剩 U0-12 列的三件事。
+- shell 里没有 `Gestures` 资源；触摸手势的状态只在 `OutputGesture` 里，全局资源里不存跟输出、窗口绑定的状态（02 §3）。
 - shell 照 02 R-ECS-7 到 R-ECS-10 用 bevy：
   - `fn …(world: &mut World)` 只剩 02 §1 列出的例外；
   - 02 §1 表里每个 SystemSet 都有 system；

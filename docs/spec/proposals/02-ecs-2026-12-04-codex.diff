@@ -1,0 +1,108 @@
+# Codex 在 U0-20 期间对 spec 02 的未提交修改（2026-12-04 回退）。等用户逐条决定，接受的部分再正式改进 spec。
+# 基准：提交 0923cef（U0-19）。
+diff --git a/docs/spec/02-ecs.md b/docs/spec/02-ecs.md
+index 68ce304..920ea9d 100644
+--- a/docs/spec/02-ecs.md
++++ b/docs/spec/02-ecs.md
+@@ -146,13 +146,16 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
+ ```rust
+ pub enum ClientMsg {
+     Mapped(Entity),               // 窗口第一次提交 buffer
++    Unmapped(Entity),             // 窗口不再显示（最小化、客户端取消映射）
+     Destroyed(Entity),            // 实体已经 despawn，策略只需清理引用
+     FullscreenRequest(Entity, bool),
+     MinimizeRequest(Entity),
+-    ActivateRequest(Entity),      // 通过校验的 xdg-activation 请求
+-    LayerMapped(Entity),
+-    LayerDestroyed(Entity),
++    Modal(Entity, bool),          // 子对话框的 modality
++    TransactionStarted { output: Entity, reason: String, transform: Option<Transform> },
++    TransactionFinished,
++    MoveToOutput(Entity, Entity),
+     InteractedWith(Entity),       // 用户第一次触摸或按键落到这个窗口（见 06 §2）
++    Focus(Entity), Raised(Entity),
+ }
+ 
+ pub struct OwnedTouch {           // 只有归合成器的触点才会写这条
+@@ -169,33 +172,50 @@ pub struct UiActionMsg(pub Entity, pub UiAction); // 界面块实体和它触发
+ 
+ pub enum StageCmd {
+     // PolicySet::Input 产出的内部命令；PolicySet::Stage 只按命令改 OutputStage。
+-    Open(Entity), Close(Entity), Focus(Entity),
+-    Maximize(Entity), Restore(Entity), Snap { window: Entity, side: Side },
++    OpenFromOverview { output: Entity, window: Entity },
++    RestoreSplitFromOverview { output: Entity, first: Entity, second: Entity, ratio: Ratio, focused: Side },
++    ShowOverview { output: Entity }, ExitOverview { output: Entity },
++    Maximize { output: Entity, window: Entity }, Restore { output: Entity, window: Entity },
++    ToggleMaximize { output: Entity, window: Entity },
++    Snap { output: Entity, window: Entity, left: bool },
+     Split { output: Entity, first: Entity, second: Entity, ratio: Ratio },
+     SetSplitRatio { output: Entity, ratio: Ratio }, LeaveSplit { output: Entity, keep: Entity },
+-    Overview { output: Entity }, ExitOverview { output: Entity },
+-    PreviousApp { output: Entity }, PanCanvas { output: Entity, delta: Point },
++    FocusFloating { output: Entity, window: Entity }, FocusSide { output: Entity, side: Side },
++    SwitchRelative { output: Entity, next: bool }, SelectRecent { output: Entity, index: usize },
++    SwitcherSelect { output: Entity, window: Entity },
++    PanCanvas { output: Entity, delta: Point }, CenterWindow { output: Entity, window: Entity },
++    Raise { output: Entity, window: Entity }, Preview { output: Entity, window: Entity, preview: Option<SnapPreview> },
+ }
+ 
+ pub enum SystemCmd {
+-    // PolicySet::Input 把 UiActionMsg / 手势识别结果翻译成系统层命令，
+-    // PolicySet::System 再写资源并产出 PendingOps。
+-    Power(PowerAction), Lock, Unlock, ReloadConfig,
++    // PolicySet::Input 把 UiActionMsg / 手势识别结果翻译成系统层命令，PolicySet::System 再写资源并产出 PendingOps。
++    // 弹出层：ToggleControlCenter、SetControlCenter、SetControlCenterProgress、SetNotificationCenter、
++    //         ToggleMenu、CloseMenu、CloseTransientUi、SwitchMenu、Launchpad(_)、OpenControlCenter
++    // 系统状态：SetVolumePercent、ToggleVolumeMuted、SetBacklightPercent、SetRotation、
++    //           SetPowerState、SetPowerInhibited、SetLastActivity、SetSuspendedWindows、SetOutputPower、
++    //           SetLockState、ToggleWifi、ToggleBluetooth、ToggleDoNotDisturb
++    // 电源菜单：SetPowerMenu、CyclePowerMenuFocus、ShowPowerConfirm、CancelPowerConfirm、PowerActivate、PowerConfirm
++    // 屏幕键盘：OskKey、OskPress、OskRelease、OskShowAlternates、OskHide、OskManualShow/Hide/Toggle、
++    //           SetOskForm、ToggleOskFormPicker、OskScrollCandidates、SetOskTextInputPresence、SaveOskState
++    // 文本/通知：SetTextField、EditTextField、SetPasswordDraft、ClearNotification、ClearNotifications、CloseOsd
++    // 其它：SetWorkArea、ArmTimer、DisarmTimer
+ }
+ 
+ pub enum SystemMsg {
++    ConfigReloaded(Config),
+     PowerButton { pressed: bool },
+-    VolumeKey { up: bool, pressed: bool },
+     TabletMode(bool),
+     Lid { closed: bool },
+-    Orientation(SensorOrientation),
+     Battery(BatteryInfo), Network(NetworkInfo), Bluetooth(BluetoothInfo),
+     Volume(VolumeInfo), Backlight(BacklightInfo),
+-    PrepareForSleep(bool),
+-    SessionActive(bool),          // VT 切走 / 切回
+-    TextInput(TextInputMsg),      // Activated(content_type) | Deactivated（见 08）
+-    Fcitx(FcitxMsg),              // 见 08 §6
+-    Lock(LockMsg),                // Locked | Unlocked | LockerDied
++    NetworkConnecting { ssid: Option<String> },
++    Osk(OskMsg),                  // 见 08
++    InputDevice(InputDeviceMsg),
++    ShowOsd { text: String, value: Option<f32>, kind: OsdKind },
++    ShowNotification(Notification), NotificationReceived(Notification), NotificationClosed(u32),
++    InternalFocus(Option<Entity>), BannerHover(bool), RevealStatusBar, HideStatusBar,
++    Split { output: Entity, first: Entity, second: Entity, ratio: Ratio, focus: Option<Side> },
++    SnapWindow { output: Entity, window: Entity, left: bool },
+ }
+ 
+ pub struct TimerFired(pub TimerKey);
+@@ -279,6 +299,16 @@ pub struct UpdateOutput {               // bin 持有，每轮复用；update()
+ | `touch_owner(…)` → `TouchOwner` | 触点按下时归谁（05 §3） |
+ | `popup_constraint(Entity)` → `Rect` | popup 的约束矩形 |
+ 
++**主循环支持**。下面这些方法不改变策略状态，只服务于 `update()` 的时钟、计时器和启动装载，因此不列进上面的写接口，也不允许策略代码调用：
++
++| 方法 | 用途 |
++|---|---|
++| `clear` | `update()` 开头清空上一轮的 `UpdateOutput` |
++| `timer_mut`、`arm_timer`、`arm_timer_at`、`fire_due_timers`、`take_due_timers`、`deliver_timer`、`drain_backend_timers` | 计时器服务的读写和到点投递 |
++| `set_clock_now`、`advance_clock`、`set_next_present` | 手动时钟、测试时钟推进和输出上屏时间 |
++| `begin_loop_iteration` | 每轮主循环开头清零每轮统计 |
++| `load_osk_state` | 启动时把屏幕键盘状态文件读进 `Osk` |
++
+ - **R-ECS-6**：`Shell` 的写方法只有上表这些。要加新的，先改本节；能用 Message 的就用 Message。
+ 
+ **读**

@@ -107,7 +107,7 @@ description: 在 nekoland 里写或改 bevy_ecs / bevy_app 相关代码时使用
 把策略从 bin 搬进 shell，要按数据流拆开，不要整段搬进一个 system，也不要挂成 `Shell` 的方法。以“拖标题栏到左边缘，松手分屏”为例：
 
 1. **bin**：按下时用 `Shell::touch_owner` 判归属；归合成器的触点 `send(OwnedTouch)`。bin 到此为止。
-2. **`PolicySet::Input`**：用 `MessageReader<OwnedTouch>` 把触点喂给 `Gestures` 资源里的识别器。识别器是普通 Rust 类型（R-ECS-10），输出写成内部 Message，比如 `StageCmd::Snap { window, side }`；预览框写进 `SnapPreview` 组件。
+2. **`PolicySet::Input`**：标题栏拖动的 system 用 `MessageReader<OwnedTouch>` 读触点，只处理这个输出上 `OutputGesture::WindowDrag` 分支里的识别器（spec 02 §2.1）。识别器是普通 Rust 类型（R-ECS-10），输出写成内部 Message，比如 `StageCmd::Snap { window, side }`；预览框写进 `SnapPreview` 组件。跟输出、窗口、界面块绑定的状态挂在对应实体上，不放进全局资源（02 §3）。
 3. **`PolicySet::Stage`**：用 `MessageReader<StageCmd>` 改 `OutputStage`。合法性检查放在这一步，比如分屏的最小宽度。
 4. **`PolicySet::Layout`**：舞台、工作区、`SizeHints` 变了才重算（`Changed<…>` 或 `run_if`），用 `set_if_neq` 写 `TargetRect` 和 `TargetStates`。
 5. **`ExportSet::Configure`**：把 `Changed<TargetRect>` 的窗口整理进 `UpdateOutput.configures`。`PolicySet::Animate` 写的 `Visual`，由 `ExportSet::Damage` 换算成重画。
