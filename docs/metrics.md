@@ -288,3 +288,15 @@ accept/read/flush 轮次不算空闲唤醒。
   Launchpad 背景使用预模糊壁纸，真机截图可见壁纸纹理且图标文字可读。
 - 新增 `m3::dragging_to_the_left_edge_shows_a_snap_preview` 和
   `m3::title_bar_matches_the_window_rect_while_the_open_animation_settles` 两个回归测试。
+
+## U0-15 计量基线 — 2026-12-03
+
+- `shell_write_api` 白名单长度：`137`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`54`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`151`。
+- 一次触摸 Down 后注入 20 个 Motion（带窗口的合成器触摸序列）：
+  `schedule_runs` 每轮最大 `2`，排版每轮最多 `3` 次。两者都大于 1，
+  说明计数器数得到 `relayout()`/`dispatch()` 造成的重复调度。
+- 回归测试：`crates/nekoland/tests/u0.rs` 的
+  `twenty_touch_moves_show_repeated_scheduling`；`shell_write_api` 白名单测试在
+  `nekoland-shell` 里。

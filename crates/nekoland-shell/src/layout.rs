@@ -18,6 +18,10 @@ pub enum LayoutCause {
 
 /// Flowing canvas policy: the active window keeps its canvas-backed rectangle.
 pub fn layout_single(world: &mut World) {
+    if let Some(mut stats) = world.get_resource_mut::<crate::ops::LayoutStats>() {
+        stats.last_updates = stats.last_updates.saturating_add(1);
+        stats.max_updates = stats.max_updates.max(stats.last_updates);
+    }
     let outputs: Vec<(Entity, Rect, Rect)> = world
         .query::<(Entity, &WorkArea, &OutputMode)>()
         .iter(world)
@@ -314,9 +318,6 @@ fn apply_target(world: &mut World, window: Entity, rect: Rect) {
     let changed = world
         .get::<TargetRect>(window)
         .is_none_or(|current| current.0 != rect);
-    if changed && let Some(mut stats) = world.get_resource_mut::<crate::ops::LayoutStats>() {
-        stats.last_updates = stats.last_updates.saturating_add(1);
-    }
     if changed {
         world.entity_mut(window).insert(TargetRect(rect));
     }

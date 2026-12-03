@@ -12,6 +12,7 @@ impl Default for DebugRuntime {
             stats: Stats {
                 loop_iterations: 0,
                 layout_updates: 0,
+                schedule_runs: 0,
                 armed_timers: Vec::new(),
                 registered_timers: 0,
                 timer_registration_total: 0,

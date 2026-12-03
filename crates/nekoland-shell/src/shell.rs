@@ -133,10 +133,7 @@ impl Shell {
 
     pub fn update(&mut self, frame: &FrameInput, out: &mut UpdateOutput) {
         out.clear();
-        self.app
-            .world_mut()
-            .resource_mut::<crate::ops::LayoutStats>()
-            .last_updates = 0;
+        self.note_schedule_run();
         {
             let mut clock = self.app.world_mut().resource_mut::<FrameClock>();
             clock.set_now(frame.now);
@@ -178,7 +175,45 @@ impl Shell {
     /// outbound operations. Used by bridge code that must observe a shell
     /// state change synchronously, such as touch ownership after a Down.
     pub fn dispatch(&mut self) {
+        self.note_schedule_run();
         self.app.update();
+    }
+
+    fn note_schedule_run(&mut self) {
+        if let Some(mut stats) = self
+            .app
+            .world_mut()
+            .get_resource_mut::<crate::ops::LayoutStats>()
+        {
+            stats.schedule_runs = stats.schedule_runs.saturating_add(1);
+            stats.max_schedule_runs = stats.max_schedule_runs.max(stats.schedule_runs);
+        }
+    }
+
+    /// Starts a new main-loop iteration: layout and schedule counters restart.
+    pub fn begin_loop_iteration(&mut self) {
+        if let Some(mut stats) = self
+            .app
+            .world_mut()
+            .get_resource_mut::<crate::ops::LayoutStats>()
+        {
+            stats.last_updates = 0;
+            stats.schedule_runs = 0;
+        }
+    }
+
+    pub fn schedule_runs(&self) -> u64 {
+        self.app
+            .world()
+            .get_resource::<crate::ops::LayoutStats>()
+            .map_or(0, |stats| stats.schedule_runs)
+    }
+
+    pub fn max_schedule_runs(&self) -> u64 {
+        self.app
+            .world()
+            .get_resource::<crate::ops::LayoutStats>()
+            .map_or(0, |stats| stats.max_schedule_runs)
     }
 
     pub fn fire_due_timers(&mut self, now: Duration) -> Vec<TimerKey> {
@@ -857,7 +892,7 @@ impl Shell {
         self.app
             .world()
             .get_resource::<crate::ops::LayoutStats>()
-            .map_or(0, |stats| stats.last_updates)
+            .map_or(0, |stats| stats.max_updates)
     }
 
     pub fn set_power_state(&mut self, state: crate::system::PowerState) -> bool {
@@ -1682,6 +1717,182 @@ pub enum TouchOwner {
 
 #[cfg(test)]
 mod tests {
+    const WRITE_API: &[&str] = &[
+        "action",
+        "activate_floating_window",
+        "activate_single",
+        "add_touchscreen",
+        "advance_clock",
+        "animate_visual",
+        "apply_config",
+        "apply_ui_action",
+        "arm_timer",
+        "arm_timer_at",
+        "begin_loop_iteration",
+        "cancel_power_confirm",
+        "center_in_viewport",
+        "clear",
+        "clear_notifications",
+        "clear_snap_previews",
+        "clear_text_field",
+        "close_osd",
+        "close_osk_form_picker",
+        "close_transient_ui",
+        "cycle_power_menu_focus",
+        "deliver_timer",
+        "despawn",
+        "despawn_output",
+        "dismiss_menu",
+        "dispatch",
+        "drain_backend_timers",
+        "edit_text_field",
+        "finish_top_gesture",
+        "fire_due_timers",
+        "focus_floating",
+        "focus_side",
+        "initial_configure",
+        "leave_split",
+        "load_osk_state",
+        "map_window",
+        "mark_configured",
+        "maximize_window",
+        "open_control_center",
+        "osk_clear_pressed",
+        "osk_cycle_mode",
+        "osk_hide",
+        "osk_highlight_alternate",
+        "osk_manual_hide",
+        "osk_manual_show",
+        "osk_manual_toggle",
+        "osk_release_key",
+        "osk_scroll_candidates",
+        "osk_set_alternate_selected",
+        "osk_set_form",
+        "osk_set_pressed",
+        "osk_set_pressed_key",
+        "osk_show_alternates",
+        "osk_toggle_form_picker",
+        "pan_canvas",
+        "raise_window",
+        "reassign_window_output",
+        "relayout",
+        "remove_from_stage",
+        "remove_notification",
+        "reset_visuals",
+        "restore_window",
+        "return_from_overview",
+        "send",
+        "set_backlight_percent",
+        "set_bluetooth_enabled",
+        "set_clock_now",
+        "set_control_center",
+        "set_control_center_progress",
+        "set_control_page",
+        "set_edge_gesture_start",
+        "set_exclusive_zones",
+        "set_initial_window_layout",
+        "set_keyboard_focus",
+        "set_last_activity",
+        "set_layout_rect",
+        "set_lock_state",
+        "set_menu",
+        "set_modal",
+        "set_network_error",
+        "set_network_scanning",
+        "set_next_present",
+        "set_osk_position",
+        "set_osk_text_input_presence",
+        "set_output_mode",
+        "set_output_position",
+        "set_output_power_level",
+        "set_output_transform",
+        "set_password_draft",
+        "set_password_ssid",
+        "set_pending_transaction",
+        "set_power_inhibited",
+        "set_power_menu",
+        "set_power_state",
+        "set_rotation",
+        "set_snap_preview",
+        "set_split_ratio",
+        "set_status_bar_reveal",
+        "set_suspended_windows",
+        "set_target_states",
+        "set_text_field_value",
+        "set_ui_rect",
+        "set_unmapped",
+        "set_visual",
+        "set_visual_follow",
+        "set_volume_muted",
+        "set_volume_percent",
+        "set_window_canvas_geometry",
+        "set_window_fullscreen",
+        "set_work_area",
+        "show_power_confirm",
+        "snap_window",
+        "spawn_layer",
+        "spawn_output",
+        "spawn_text_field",
+        "spawn_window",
+        "split",
+        "stage_action",
+        "stage_previous_app",
+        "switch_menu",
+        "sync_exclusive_zone",
+        "sync_fullscreen_request",
+        "sync_layer",
+        "sync_output",
+        "sync_output_assignment",
+        "sync_window",
+        "take_due_timers",
+        "tick_commit",
+        "timer_mut",
+        "toggle_bluetooth",
+        "toggle_control_center",
+        "toggle_do_not_disturb",
+        "toggle_volume_muted",
+        "toggle_wifi",
+        "unmap_window",
+        "update",
+        "update_focus",
+    ];
+
+    #[test]
+    fn shell_write_api_matches_the_whitelist() {
+        let source = include_str!("shell.rs");
+        let mut found = Vec::new();
+        let lines: Vec<&str> = source.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
+                continue;
+            };
+            let Some(name) = rest.split(['(', '<']).next() else {
+                continue;
+            };
+            let mut signature = String::new();
+            let mut cursor = index;
+            while cursor < lines.len() {
+                signature.push_str(lines[cursor]);
+                signature.push(' ');
+                let stopped = lines[cursor].contains('{');
+                cursor += 1;
+                if stopped {
+                    break;
+                }
+            }
+            if signature.contains("&mut self") {
+                found.push(name.trim().to_owned());
+            }
+        }
+        found.sort();
+        let mut whitelist: Vec<String> = WRITE_API.iter().map(|name| (*name).to_owned()).collect();
+        whitelist.sort();
+        assert_eq!(
+            found, whitelist,
+            "Shell write API changed; update spec 02 §6 before changing the whitelist"
+        );
+    }
+
     use super::*;
     use crate::{ops::TimerKey, time::ClockMode, ui::UiAction};
 
