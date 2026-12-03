@@ -618,28 +618,24 @@ impl XdgDecorationHandler for Nekoland {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(Mode::ServerSide);
         });
-        let _ = toplevel.send_pending_configure();
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: Mode) {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(Mode::ServerSide);
         });
-        let _ = toplevel.send_pending_configure();
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(Mode::ServerSide);
         });
-        let _ = toplevel.send_pending_configure();
     }
 
     fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(Mode::ServerSide);
         });
-        let _ = toplevel.send_pending_configure();
     }
 }
 

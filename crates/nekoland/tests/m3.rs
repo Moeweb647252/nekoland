@@ -382,6 +382,82 @@ fn pointer_drags_the_title_bar_and_double_click_maximizes() {
 }
 
 #[test]
+fn decoration_created_before_first_commit_gets_a_sized_initial_configure() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let report = compositor.runtime_dir().join("decoration-configures.txt");
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.decoration",
+                "--title",
+                "Decoration",
+                "--decoration-report",
+                report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration")
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let first = loop {
+        if let Ok(text) = std::fs::read_to_string(&report)
+            && let Some(first) = text.lines().next()
+        {
+            break first.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "decoration client received no toplevel configure"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (width, height) = first.split_once('x').unwrap();
+    let width: i32 = width.parse().unwrap();
+    let height: i32 = height.parse().unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces
+                            .iter()
+                            .any(|surface| surface["kind"].as_str() == Some("TitleBar"))
+                    })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let title_height = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]["height"]
+        .as_i64()
+        .unwrap() as i32;
+    assert_eq!(
+        (width, height),
+        (window.rect.width, window.rect.height - title_height),
+        "the first configure after creating a decoration did not use the initial layout size"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn title_bar_matches_the_window_rect_while_the_open_animation_settles() {
     let compositor = Compositor::start(&[]).unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();
@@ -868,6 +944,22 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
         .find(|window| window.app_id == "neko.snap-other")
         .unwrap()
         .clone();
+    compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces
+                            .iter()
+                            .filter(|surface| surface["kind"].as_str() == Some("TitleBar"))
+                            .count()
+                            == 2
+                    })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
     let rect = dragged.rect;
     let x = rect.x as f64 + rect.width as f64 * 0.5;
     let y = rect.y as f64 + 15.0;
@@ -883,6 +975,16 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
         &compositor,
         nekoland_ipc::PointerCommand::Motion { x: 6.0, y },
     );
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["snap_previews"]
+                    .as_array()
+                    .is_some_and(|previews| !previews.is_empty())
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
     compositor.clock_advance(16).unwrap();
     let shot = compositor.runtime_dir().join("snap-preview.png");
     compositor.screenshot(Some("headless-1"), &shot).unwrap();
@@ -906,6 +1008,13 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
         accent_pixels > 400,
         "left-edge snap preview did not render ({accent_pixels} accent pixels)"
     );
+    let dragged_id = dump["snap_previews"]
+        .as_array()
+        .and_then(|previews| previews.first())
+        .and_then(|preview| preview["window"].as_u64())
+        .expect("snap preview did not name the dragged window");
+    compositor.msg(Command::Focus { id: dragged_id }).unwrap();
+    compositor.clock_advance(16).unwrap();
     pointer(
         &compositor,
         nekoland_ipc::PointerCommand::Button {
@@ -921,7 +1030,7 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
     let window = compositor
         .wait_for(|windows| {
             windows.iter().any(|window| {
-                window.id == dragged.id
+                window.id == dragged_id
                     && if vertical {
                         window.rect.y == work.y && window.rect.height == work.height / 2
                     } else {
@@ -931,7 +1040,7 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
         })
         .unwrap()
         .into_iter()
-        .find(|window| window.id == dragged.id)
+        .find(|window| window.id == dragged_id)
         .unwrap();
     if vertical {
         assert_eq!(window.rect.y, work.y);

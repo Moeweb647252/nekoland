@@ -14,6 +14,9 @@ use wayland_protocols::wp::tablet::zv2::client::{
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
 };
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+};
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
@@ -43,6 +46,7 @@ pub struct ToplevelConfig {
     pub text_input_password: bool,
     pub text_input_report: Option<std::path::PathBuf>,
     pub tablet_report: Option<std::path::PathBuf>,
+    pub decoration_report: Option<std::path::PathBuf>,
 }
 
 impl Default for ToplevelConfig {
@@ -70,6 +74,7 @@ impl Default for ToplevelConfig {
             text_input_password: false,
             text_input_report: None,
             tablet_report: None,
+            decoration_report: None,
         }
     }
 }
@@ -138,6 +143,9 @@ struct State {
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
+    decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+    decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+    initial_commit_sent: bool,
     wm_dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     xdg_surface: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
     seat: Option<wl_seat::WlSeat>,
@@ -186,6 +194,9 @@ impl ToplevelClient {
             compositor: None,
             shm: None,
             wm_base: None,
+            decoration_manager: None,
+            decoration: None,
+            initial_commit_sent: false,
             wm_dialog: None,
             xdg_surface: None,
             seat: None,
@@ -336,6 +347,17 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(name, 1, qh, ()));
                     state.init_xdg_surface(qh);
                 }
+                "zxdg_decoration_manager_v1" if state.config.decoration_report.is_some() => {
+                    state.decoration_manager = Some(
+                        registry.bind::<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, _, _>(
+                            name,
+                            1,
+                            qh,
+                            (),
+                        ),
+                    );
+                    state.init_decoration(qh);
+                }
                 "xdg_wm_dialog_v1" => {
                     state.wm_dialog = Some(registry.bind::<xdg_wm_dialog_v1::XdgWmDialogV1, _, _>(
                         name,
@@ -447,8 +469,35 @@ impl State {
         if let Some((width, height)) = self.config.min_size {
             toplevel.set_min_size(width, height);
         }
-        base_surface.commit();
         self.xdg_surface = Some((xdg_surface, toplevel));
+        if self.config.decoration_report.is_some() {
+            self.init_decoration(qh);
+        } else {
+            self.commit_initial_surface();
+        }
+    }
+
+    fn init_decoration(&mut self, qh: &QueueHandle<Self>) {
+        if self.decoration.is_some() {
+            return;
+        }
+        let (Some(manager), Some((_, toplevel))) =
+            (self.decoration_manager.as_ref(), self.xdg_surface.as_ref())
+        else {
+            return;
+        };
+        self.decoration = Some(manager.get_toplevel_decoration(toplevel, qh, ()));
+        self.commit_initial_surface();
+    }
+
+    fn commit_initial_surface(&mut self) {
+        if self.initial_commit_sent {
+            return;
+        }
+        if let Some(surface) = &self.base_surface {
+            surface.commit();
+            self.initial_commit_sent = true;
+        }
     }
 
     fn init_dialog(&mut self, qh: &QueueHandle<Self>) -> anyhow::Result<()> {
@@ -626,14 +675,29 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     ) {
         match event {
             xdg_toplevel::Event::Close => state.running = false,
-            xdg_toplevel::Event::Configure { width, height, .. }
-                if !state.config.fixed_size && width > 0 && height > 0 =>
-            {
-                state.config.width = width as u32;
-                state.config.height = height as u32;
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                state.record_configure(width, height);
+                if !state.config.fixed_size && width > 0 && height > 0 {
+                    state.config.width = width as u32;
+                    state.config.height = height as u32;
+                }
             }
             _ => {}
         }
+    }
+}
+
+impl State {
+    fn record_configure(&self, width: i32, height: i32) {
+        let Some(path) = &self.config.decoration_report else {
+            return;
+        };
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{width}x{height}"));
     }
 }
 
@@ -882,6 +946,8 @@ wayland_client::delegate_noop!(State: ignore wl_buffer::WlBuffer);
 wayland_client::delegate_noop!(State: ignore xdg_wm_dialog_v1::XdgWmDialogV1);
 wayland_client::delegate_noop!(State: ignore xdg_dialog_v1::XdgDialogV1);
 wayland_client::delegate_noop!(State: ignore xdg_positioner::XdgPositioner);
+wayland_client::delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+wayland_client::delegate_noop!(State: ignore zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1);
 
 impl Dispatch<wl_callback::WlCallback, ()> for State {
     fn event(
@@ -976,6 +1042,9 @@ pub fn main() -> anyhow::Result<()> {
             }
             "--tablet-report" => {
                 config.tablet_report = Some(args.next().context("--tablet-report")?.into());
+            }
+            "--decoration-report" => {
+                config.decoration_report = Some(args.next().context("--decoration-report")?.into());
             }
             other => anyhow::bail!("unknown argument {other}"),
         }

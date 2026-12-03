@@ -1045,6 +1045,7 @@ fn inject_pointer_button(
                 Some(ui::UiAction::FocusWindow(focused)) if focused == window
             )
         {
+            focus_window(state, window);
             let origin = state
                 .shell
                 .world()

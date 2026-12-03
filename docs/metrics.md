@@ -331,3 +331,20 @@ accept/read/flush 轮次不算空闲唤醒。
     在 1.5 倍输出、分数坐标下检查接缝。
 - 截图：`target/test-artifacts/title-bar-animation.png`、
   `title-bar-stacking.png`、`title-bar-fractional-scale.png`。
+
+## U0-18 首次提交前不发 configure — 2026-12-03
+
+- `shell_write_api` 白名单长度：`137`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`52`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`150`。
+- 20 个触摸 move：`schedule_runs` 每轮最大 `2`，排版每轮最多 `2` 次。
+- toplevel 的初始 configure 从 `new_toplevel` 移到第一次 commit；装饰对象的四个回调
+  只写 pending 状态，不再直接 `send_pending_configure()`。初始 configure 的客户端尺寸
+  扣掉标题栏高度。
+- testclient 新增 `--decoration-report PATH`：在首次提交前创建 `zxdg_toplevel_decoration_v1`
+  并记录收到的每个 configure 尺寸。
+- 新增 `m3::decoration_created_before_first_commit_gets_a_sized_initial_configure`。
+  在旧实现上第一个 configure 是 `461x280`（外层尺寸、且发生在首次提交前）；修复后
+  第一个 configure 是 `461x248`，等于窗口外框减去 32 px 标题栏。
+- 顺带修复指针按在标题栏上时不更新 MRU 的问题：现在先 `focus_window` 再开始拖动，
+  否则改用 MRU 配对后，拖动非 MRU 首位的窗口不会出现贴边预览。

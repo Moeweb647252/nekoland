@@ -213,6 +213,17 @@ impl CompositorHandler for Nekoland {
             let _ = popup.send_configure();
         }
         runtime::after_commit(self, surface);
+        let root = std::iter::successors(Some(surface.clone()), |surface| {
+            smithay::wayland::compositor::get_parent(surface)
+        })
+        .last()
+        .unwrap_or_else(|| surface.clone());
+        if let Some(entity) = runtime::surface_entity(&root)
+            && let Some(toplevel) = self.handles.toplevels.get(&entity).cloned()
+            && !toplevel.is_initial_configure_sent()
+        {
+            toplevel_initial_configure(self, &toplevel);
+        }
         if let Some(output) = runtime::surface_entity(surface)
             .and_then(|entity| {
                 self.shell
@@ -252,7 +263,6 @@ impl XdgShellHandler for Nekoland {
         self.handles.runtime.insert(entity, entity.to_bits());
         let foreign = self.proto.foreign_toplevels.new_toplevel::<Self>("", "");
         self.session.foreign_toplevels.insert(entity, foreign);
-        toplevel_initial_configure(self, &surface);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
@@ -405,8 +415,28 @@ fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
             112.0,
             52.0,
         ));
+    let title_height = output
+        .map(|entity| {
+            let world = state.shell.world();
+            let touchscreen = world.get_resource::<InputDevices>().is_some_and(|devices| {
+                devices
+                    .touchscreens
+                    .values()
+                    .any(|mapped| *mapped == entity)
+            });
+            let density = world
+                .get_resource::<nekoland_shell::ShellConfig>()
+                .map(|config| nekoland_shell::ui::Density::resolve(&config.0, touchscreen, false))
+                .unwrap_or(nekoland_shell::ui::Density::Compact);
+            nekoland_shell::ui::UiMetrics::of(density).title_bar_height as f64
+        })
+        .unwrap_or(36.0);
+    let client_size = smithay::utils::Size::<i32, Logical>::from((
+        size.w,
+        (size.h as f64 - title_height).max(1.0).round() as i32,
+    ));
     surface.with_pending_state(|pending| {
-        pending.size = Some(size);
+        pending.size = Some(client_size);
         pending.bounds = Some(bounds);
         pending.decoration_mode = Some(
             smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ServerSide,
