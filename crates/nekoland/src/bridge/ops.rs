@@ -122,13 +122,13 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                 crate::bridge::osk_long_press(state, slot);
             }
             nekoland_shell::ops::Op::UiRepaint(entity) => {
-                let Some(output) = state.ui.surface(entity).map(|surface| surface.output) else {
+                let Some(_output) = state.ui.surface(entity).map(|surface| surface.output) else {
                     continue;
                 };
                 if let Some(surface) = state.ui.surface_mut(entity) {
                     surface.rendered.dirty = true;
                 }
-                state.queue_redraw(output);
+                state.ui.request_redraw(entity);
             }
             nekoland_shell::ops::Op::KeyRepeat => {
                 crate::bridge::osk_key_repeat(state);
@@ -242,6 +242,9 @@ pub(crate) fn redraw_queued(state: &mut Nekoland) {
         return;
     }
     for output in std::mem::take(&mut state.shell_out.redraw) {
+        state.queue_redraw(output);
+    }
+    for output in state.ui.take_dirty_outputs() {
         state.queue_redraw(output);
     }
     if state.debug.stats.loop_iterations == 0 {

@@ -60,6 +60,7 @@ pub struct SurfaceRuntime {
     pub key: SurfaceKey,
     pub texture: UiTexture,
     pub rendered: RenderedSurface,
+    pub pending_redraw: bool,
     pub element_id: ElementId,
     pub rect: Rect,
     pub hit_rect: Option<Rect>,
@@ -203,6 +204,7 @@ impl UiRuntime {
                 key: SurfaceKey { output, kind },
                 texture: UiTexture::default(),
                 rendered: RenderedSurface::default(),
+                pending_redraw: false,
                 element_id: ElementId::new(),
                 rect: surface.rect,
                 hit_rect: None,
@@ -340,8 +342,25 @@ impl UiRuntime {
         if any {
             surface.last_input = input;
             surface.rendered.dirty = true;
+            surface.pending_redraw = true;
         }
         any
+    }
+
+    pub fn take_dirty_outputs(&mut self) -> Vec<Entity> {
+        let mut outputs = Vec::new();
+        for surface in self.surfaces.values_mut() {
+            if std::mem::take(&mut surface.pending_redraw) && !outputs.contains(&surface.output) {
+                outputs.push(surface.output);
+            }
+        }
+        outputs
+    }
+
+    pub fn request_redraw(&mut self, entity: Entity) {
+        if let Some(surface) = self.surfaces.get_mut(&entity) {
+            surface.pending_redraw = true;
+        }
     }
 
     pub fn queue_events_for(

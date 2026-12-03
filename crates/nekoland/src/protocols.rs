@@ -679,7 +679,8 @@ impl XdgActivationHandler for Nekoland {
             .map(|parent| parent.0)
             .unwrap_or(entity);
         if self.shell.world().get_entity(target).is_ok() {
-            crate::bridge::focus_window(self, target);
+            self.shell
+                .send(nekoland_shell::policy::ClientMsg::ActivateRequest(target));
         }
     }
 }
@@ -744,13 +745,14 @@ impl TextInputActivation for Nekoland {
             .world()
             .get_resource::<nekoland_shell::components::InputDevices>()
             .is_some_and(|devices| devices.tablet_mode);
-        self.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-            nekoland_shell::policy::OskMsg::ContentActivated {
-                content,
-                physical_keyboard,
-                tablet_mode,
-            },
-        ));
+        self.shell
+            .send(nekoland_shell::policy::SystemMsg::TextInput(
+                nekoland_shell::policy::TextInputMsg::Activated {
+                    content,
+                    physical_keyboard,
+                    tablet_mode,
+                },
+            ));
         if let Some(output) = self.outputs.first().map(|(entity, _)| *entity) {
             crate::bridge::refresh_osk_work_area(self, output);
         }
@@ -758,9 +760,10 @@ impl TextInputActivation for Nekoland {
     }
 
     fn deactivated(&mut self) {
-        self.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-            nekoland_shell::policy::OskMsg::ContentDeactivated,
-        ));
+        self.shell
+            .send(nekoland_shell::policy::SystemMsg::TextInput(
+                nekoland_shell::policy::TextInputMsg::Deactivated,
+            ));
         if let Some(output) = self.outputs.first().map(|(entity, _)| *entity) {
             crate::bridge::refresh_osk_work_area(self, output);
         }

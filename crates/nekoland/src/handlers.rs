@@ -79,16 +79,16 @@ impl SeatHandler for Nekoland {
                 .world()
                 .get_resource::<nekoland_shell::components::InputDevices>()
                 .is_some_and(|devices| devices.tablet_mode);
-            nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::ContentActivated {
+            nekoland_shell::policy::SystemMsg::TextInput(
+                nekoland_shell::policy::TextInputMsg::Activated {
                     content: nekoland_shell::osk::OskContentType::default(),
                     physical_keyboard,
                     tablet_mode,
                 },
             )
         } else {
-            nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::ContentDeactivated,
+            nekoland_shell::policy::SystemMsg::TextInput(
+                nekoland_shell::policy::TextInputMsg::Deactivated,
             )
         };
         self.shell.send(message);
@@ -134,6 +134,10 @@ impl WlrLayerShellHandler for Nekoland {
         };
         let layer = LayerSurface::new(surface, namespace);
         let _ = layer_map_for_output(&output).map_layer(&layer);
+        let layer_entity = self.shell.spawn_layer(layer.namespace().to_owned());
+        self.handles.layers.insert(layer_entity, layer);
+        self.shell
+            .send(nekoland_shell::policy::ClientMsg::LayerMapped(layer_entity));
         let output_entity = self
             .outputs
             .iter()
@@ -155,6 +159,20 @@ impl WlrLayerShellHandler for Nekoland {
                 .find(|layer| layer.layer_surface() == &surface)
                 .cloned();
             if let Some(layer) = layer {
+                let layer_entity = self
+                    .handles
+                    .layers
+                    .iter()
+                    .find(|(_, candidate)| candidate.layer_surface() == &surface)
+                    .map(|(entity, _)| *entity);
+                if let Some(layer_entity) = layer_entity {
+                    self.handles.layers.remove(&layer_entity);
+                    self.shell
+                        .send(nekoland_shell::policy::ClientMsg::LayerDestroyed(
+                            layer_entity,
+                        ));
+                    self.shell.despawn(layer_entity);
+                }
                 layer_map_for_output(&output).unmap_layer(&layer);
                 sync_layer_work_area(self, entity);
                 self.queue_redraw(entity);
@@ -228,6 +246,24 @@ fn ensure_layer_configured(state: &mut Nekoland, surface: &WlSurface) {
     });
     if !initial {
         layer.layer_surface().send_configure();
+    }
+    if let Some(entity) = state
+        .handles
+        .layers
+        .iter()
+        .find(|(_, candidate)| candidate.layer_surface() == layer.layer_surface())
+        .map(|(entity, _)| *entity)
+    {
+        let geometry = layer.geometry();
+        state.shell.sync_layer(
+            entity,
+            nekoland_shell::geometry::Rect::new(
+                geometry.loc.x as f64,
+                geometry.loc.y as f64,
+                geometry.size.w as f64,
+                geometry.size.h as f64,
+            ),
+        );
     }
     sync_layer_work_area(state, output_entity);
     state.queue_redraw(output_entity);

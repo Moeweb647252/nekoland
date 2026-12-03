@@ -457,3 +457,23 @@ accept/read/flush 轮次不算空闲唤醒。
 - `stats`：RSS `127,560 KiB`；`DSI-1` 11 帧渲染、2 帧跳过，
   `cpu_us_avg` `16,170`、`cpu_us_max` `135,758`；`armed_timers` 为空；
   `layout_updates` `1`。
+
+## U0-20/U0-22/U0-23 follow-up — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`42`。内置界面的指针、
+  触摸、文本框和 `UiRepaint` 路径改为在 `UiRuntime` 里排入一次性 dirty 队列，
+  由 `redraw_queued()` 统一消费；剩下的调用在协议提交、输出/VBlank、IPC 和
+  窗口后端操作里。
+- 一次触摸 Down 后注入 20 个 Motion：`layout_updates` 每轮最大 `1`，
+  `loop_iterations` 最大 `2`。
+- 屏幕键盘触点改成归 shell 的 `Osk` 资源：按下、滑动、抬起、长按候选、
+  退格重复、形态选择、下滑收起和锁屏键盘都不再经过 bin 的 `TouchGestures`。
+  删掉 `SystemMsg::Osk` / `OskMsg`、锁屏键盘的旧按键拦截和 bin 的 OSK 拖动
+  分支；修复形态按钮被拖动条盖住、点不到 `⋯` 的问题。
+- 接上 `ClientMsg::LayerMapped` / `LayerDestroyed`，layer surface 的几何在
+  `sync_layer` 里写回 shell；`ClientMsg::ActivateRequest` 也已由协议层发出。
+- 全量测试通过：workspace 所有测试（含 m0 16、m2 17、m3 14、m4 8、m5 24、
+  m6 10、shell 87）全绿；`cargo fmt --check` 和
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。

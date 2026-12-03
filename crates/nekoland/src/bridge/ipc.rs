@@ -465,6 +465,7 @@ impl Nekoland {
             system: &system,
             control_center,
             power,
+            idle_inhibited: !self.idle_inhibitors.is_empty(),
             lock,
             locker_pid: self.lock.process.as_ref().map(|locker| locker.id()),
             osd: &osd,
@@ -880,6 +881,7 @@ struct DumpSystemInput<'a> {
     system: &'a nekoland_shell::system::SystemStatus,
     control_center: nekoland_shell::ControlCenter,
     power: nekoland_shell::system::Power,
+    idle_inhibited: bool,
     lock: nekoland_shell::system::SessionLock,
     locker_pid: Option<u32>,
     osd: &'a nekoland_shell::ui::Osd,
@@ -896,6 +898,7 @@ fn dump_system(input: DumpSystemInput<'_>) -> serde_json::Value {
         system,
         control_center,
         power,
+        idle_inhibited,
         lock,
         locker_pid,
         osd,
@@ -942,7 +945,7 @@ fn dump_system(input: DumpSystemInput<'_>) -> serde_json::Value {
         },
         "power": {
             "state": format!("{:?}", power.state),
-            "inhibited": power.inhibited,
+            "inhibited": idle_inhibited,
         },
         "lock": {
             "state": format!("{:?}", lock.state),

@@ -27,7 +27,6 @@ pub(crate) fn perform_ui_action(state: &mut Nekoland, output: Entity, action: ui
         opened_by,
         action,
     });
-    state.queue_redraw(output);
 }
 
 pub(super) fn handle_window_list_open(state: &mut Nekoland, output: Entity, window: Entity) {

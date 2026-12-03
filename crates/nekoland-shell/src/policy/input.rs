@@ -63,6 +63,7 @@ pub struct TouchParams<'w, 's> {
     pointer: ResMut<'w, PointerGestures>,
     config: Res<'w, crate::ShellConfig>,
     devices: Res<'w, InputDevices>,
+    osk: Res<'w, crate::osk::Osk>,
     clock: Res<'w, crate::time::FrameClock>,
     panel: ResMut<'w, crate::ControlCenter>,
     notification_panel: ResMut<'w, crate::system::NotificationPanel>,
@@ -92,8 +93,12 @@ pub struct TouchParams<'w, 's> {
 pub fn record_touch_contacts(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
+    osk: Res<crate::osk::Osk>,
 ) {
     for touch in touches.read() {
+        if osk.touch_active(touch.slot.0) {
+            continue;
+        }
         let Ok(mut gesture) = gestures.get_mut(touch.output) else {
             continue;
         };
@@ -127,6 +132,7 @@ pub fn begin_touch_gestures(params: TouchParams) {
         mut pointer,
         config,
         devices,
+        osk,
         clock: _,
         panel,
         notification_panel,
@@ -145,6 +151,9 @@ pub fn begin_touch_gestures(params: TouchParams) {
     let fallback = outputs.iter().next();
     for touch in touches.read() {
         if touch.phase != TouchPhase::Down {
+            continue;
+        }
+        if osk.touch_active(touch.slot.0) {
             continue;
         }
         let display = modes
@@ -656,6 +665,7 @@ pub fn end_touch_gestures(params: TouchParams) {
         mut pointer,
         config,
         devices: _,
+        osk,
         clock,
         mut panel,
         mut notification_panel,
@@ -673,6 +683,9 @@ pub fn end_touch_gestures(params: TouchParams) {
     } = params;
     for touch in touches.read() {
         if !matches!(touch.phase, TouchPhase::Up | TouchPhase::Cancel) {
+            continue;
+        }
+        if osk.touch_active(touch.slot.0) {
             continue;
         }
         let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
@@ -831,7 +844,8 @@ pub fn handle_pointer_gestures(
 ) {
     for pointer in pointers.read() {
         match pointer {
-            OwnedPointer::Move { pos, .. } => {
+            OwnedPointer::Move { output, pos } => {
+                gestures.pointer = Some((*output, *pos));
                 if let Some(drag) = gestures
                     .window_drag
                     .filter(|drag| drag.source == GestureSource::Pointer)
@@ -937,6 +951,51 @@ pub fn handle_pointer_gestures(
                 });
                 input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(0)));
             }
+        }
+    }
+}
+
+pub fn update_banner_hover(
+    gestures: Res<PointerGestures>,
+    surfaces: Query<&crate::ui::UiSurface>,
+    status: Res<crate::system::SystemStatus>,
+    mut banner: ResMut<crate::system::NotificationBanner>,
+    mut ops: ResMut<crate::ops::PendingOps>,
+) {
+    let hovered = gestures.pointer.is_some_and(|(output, pos)| {
+        surfaces.iter().any(|surface| {
+            surface.output == output
+                && surface.kind == crate::ui::SurfaceKind::Banner
+                && surface.rect.contains(pos)
+        })
+    });
+    if banner.hovered == hovered {
+        return;
+    }
+    banner.hovered = hovered;
+    if !banner.visible {
+        return;
+    }
+    if status.do_not_disturb {
+        ops.push(crate::ops::Op::DisarmTimer(
+            crate::ops::TimerKey::NotificationHide,
+        ));
+        return;
+    }
+    if banner
+        .notification
+        .as_ref()
+        .is_some_and(|notification| notification.urgency < 2)
+    {
+        if hovered {
+            ops.push(crate::ops::Op::DisarmTimer(
+                crate::ops::TimerKey::NotificationHide,
+            ));
+        } else {
+            ops.push(crate::ops::Op::ArmTimer(
+                crate::ops::TimerKey::NotificationHide,
+                std::time::Duration::from_secs(5),
+            ));
         }
     }
 }

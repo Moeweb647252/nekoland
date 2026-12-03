@@ -201,7 +201,7 @@ fn refresh_osd_texture(state: &mut Nekoland, output: Entity, entity: Entity, inp
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
-        state.queue_redraw(output);
+        state.ui.request_redraw(entity);
     } else if repaint_delay != std::time::Duration::MAX {
         state.arm_timer_after(key, repaint_delay);
     } else {

@@ -382,11 +382,11 @@ fn refresh_top_bar_texture(
         for action in actions {
             state.ui.push_action(output, action);
         }
-        state.queue_redraw(output);
+        state.ui.request_redraw(entity);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
-        state.queue_redraw(output);
+        state.ui.request_redraw(entity);
     } else if repaint_delay != std::time::Duration::MAX {
         state.arm_timer_after(key, repaint_delay);
     } else {

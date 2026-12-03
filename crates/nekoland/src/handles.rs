@@ -3,7 +3,11 @@
 use std::collections::HashMap;
 
 use bevy_ecs::prelude::Entity;
-use smithay::{desktop::Window, output::Output, wayland::shell::xdg::ToplevelSurface};
+use smithay::{
+    desktop::{LayerSurface, Window},
+    output::Output,
+    wayland::shell::xdg::ToplevelSurface,
+};
 
 use nekoland_shell::components::{LastConfigured, OutputInfo};
 
@@ -14,6 +18,7 @@ pub struct Handles {
     pub outputs: HashMap<Entity, Output>,
     pub output_names: HashMap<String, Entity>,
     pub windows: HashMap<Entity, Window>,
+    pub layers: HashMap<Entity, LayerSurface>,
     pub toplevels: HashMap<Entity, ToplevelSurface>,
     pub last_configured: HashMap<Entity, LastConfigured>,
     pub redraw: HashMap<Entity, RedrawState>,

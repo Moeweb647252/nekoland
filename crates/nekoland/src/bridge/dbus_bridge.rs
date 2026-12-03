@@ -51,23 +51,23 @@ fn handle_fcitx_event(state: &mut Nekoland, event: crate::dbus::FcitxEvent) {
             }
         }
         crate::dbus::FcitxEvent::ShowRequested => {
-            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::ShowRequested,
+            state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+                nekoland_shell::policy::FcitxMsg::ShowRequested,
             ));
         }
         crate::dbus::FcitxEvent::HideRequested => {
-            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::HideRequested,
+            state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+                nekoland_shell::policy::FcitxMsg::HideRequested,
             ));
         }
         crate::dbus::FcitxEvent::PreeditText(text) => {
-            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::Preedit(text),
+            state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+                nekoland_shell::policy::FcitxMsg::Preedit(text),
             ));
         }
         crate::dbus::FcitxEvent::PreeditCaret(caret) => {
-            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::PreeditCaret(caret),
+            state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+                nekoland_shell::policy::FcitxMsg::PreeditCaret(caret),
             ));
         }
         crate::dbus::FcitxEvent::Candidates {
@@ -77,8 +77,8 @@ fn handle_fcitx_event(state: &mut Nekoland, event: crate::dbus::FcitxEvent) {
             page,
             selected,
         } => {
-            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::Candidates {
+            state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+                nekoland_shell::policy::FcitxMsg::Candidates {
                     items,
                     has_previous,
                     has_next,
@@ -91,14 +91,14 @@ fn handle_fcitx_event(state: &mut Nekoland, event: crate::dbus::FcitxEvent) {
             update_current_ime(state, name);
         }
         crate::dbus::FcitxEvent::Deactivated(_) => {
-            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::Deactivated,
+            state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+                nekoland_shell::policy::FcitxMsg::Deactivated,
             ));
         }
         crate::dbus::FcitxEvent::ListChanged => request_input_methods(state),
         crate::dbus::FcitxEvent::InputMethods { entries, current } => {
-            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-                nekoland_shell::policy::OskMsg::InputMethods { entries, current },
+            state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+                nekoland_shell::policy::FcitxMsg::InputMethods { entries, current },
             ));
         }
     }
@@ -120,8 +120,8 @@ fn update_current_ime(state: &mut Nekoland, name: String) {
     if current == name {
         return;
     }
-    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-        nekoland_shell::policy::OskMsg::CurrentIme(name),
+    state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+        nekoland_shell::policy::FcitxMsg::CurrentIme(name),
     ));
 }
 
@@ -207,8 +207,8 @@ pub(crate) fn refresh_fcitx_availability(state: &mut Nekoland) {
         .resource::<nekoland_shell::osk::Osk>()
         .is_some_and(|osk| osk.fcitx_available != available);
     if changed {
-        state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-            nekoland_shell::policy::OskMsg::FcitxAvailable(available),
+        state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
+            nekoland_shell::policy::FcitxMsg::Available(available),
         ));
         state.queue_all_outputs();
     }

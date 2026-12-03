@@ -16,7 +16,9 @@ use crate::{
     ui::{InputKind, Osd, PowerMenu, TopBarMenu},
 };
 
-use super::{ClientMsg, InputDeviceMsg, OskMsg, StageCmd, SystemCmd, SystemMsg, UserActivity};
+use super::{
+    ClientMsg, FcitxMsg, InputDeviceMsg, StageCmd, SystemCmd, SystemMsg, TextInputMsg, UserActivity,
+};
 use crate::switcher::SwitcherMsg;
 
 pub fn ingest_power_messages(
@@ -62,7 +64,6 @@ pub fn ingest_power_messages(
                     ops.push(Op::SetPower(PowerState::Active));
                 }
             }
-            SystemMsg::PowerInhibited(inhibited) => power.inhibited = *inhibited,
             SystemMsg::PrepareForSleep(sleeping) => {
                 if *sleeping {
                     if config.0.power.lock_on_off
@@ -298,30 +299,6 @@ pub fn ingest_ui_messages(
                     }
                 }
             }
-            SystemMsg::BannerHover(hovered) => {
-                banner.hovered = *hovered;
-                if !banner.visible {
-                    continue;
-                }
-                if status.do_not_disturb {
-                    ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
-                    continue;
-                }
-                if banner
-                    .notification
-                    .as_ref()
-                    .is_some_and(|notification| notification.urgency < 2)
-                {
-                    if *hovered {
-                        ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
-                    } else {
-                        ops.push(Op::ArmTimer(
-                            TimerKey::NotificationHide,
-                            Duration::from_secs(5),
-                        ));
-                    }
-                }
-            }
             SystemMsg::NotificationClosed(id) => {
                 center.items.retain(|notification| notification.id != *id);
                 if banner
@@ -339,30 +316,29 @@ pub fn ingest_ui_messages(
     }
 }
 
-pub fn ingest_osk_messages(
+pub fn ingest_fcitx_messages(
     mut messages: MessageReader<SystemMsg>,
     mut osk: ResMut<crate::osk::Osk>,
-    mut ops: ResMut<PendingOps>,
 ) {
     for message in messages.read() {
-        let SystemMsg::Osk(message) = message else {
+        let SystemMsg::Fcitx(message) = message else {
             continue;
         };
         match message {
-            OskMsg::ShowRequested => {
+            FcitxMsg::ShowRequested => {
                 if osk.text_input_active {
                     osk.visible = true;
                     osk.reason = Some(crate::osk::OskReason::Auto);
                 }
             }
-            OskMsg::HideRequested => {
+            FcitxMsg::HideRequested => {
                 osk.visible = false;
                 osk.reason = None;
                 osk.clear_candidates();
             }
-            OskMsg::Preedit(text) => osk.preedit = text.clone(),
-            OskMsg::PreeditCaret(caret) => osk.preedit_caret = *caret,
-            OskMsg::Candidates {
+            FcitxMsg::Preedit(text) => osk.preedit = text.clone(),
+            FcitxMsg::PreeditCaret(caret) => osk.preedit_caret = *caret,
+            FcitxMsg::Candidates {
                 items,
                 has_previous,
                 has_next,
@@ -376,30 +352,16 @@ pub fn ingest_osk_messages(
                 osk.candidate_selected = *selected;
                 osk.candidate_offset = 0;
             }
-            OskMsg::Deactivated => {
+            FcitxMsg::Deactivated => {
                 osk.ime_name.clear();
                 osk.preedit.clear();
             }
-            OskMsg::InputMethods { entries, current } => {
+            FcitxMsg::InputMethods { entries, current } => {
                 osk.ime_group = entries.clone();
                 osk.apply_current_ime(current);
             }
-            OskMsg::CurrentIme(name) => osk.apply_current_ime(name),
-            OskMsg::InternalActivated(secret) => osk.internal_activated(*secret),
-            OskMsg::InternalDeactivated => osk.internal_deactivated(),
-            OskMsg::ContentActivated {
-                content,
-                physical_keyboard,
-                tablet_mode,
-            } => {
-                osk.focused_has_text_input = true;
-                osk.content_activated(*content, *physical_keyboard, *tablet_mode);
-            }
-            OskMsg::ContentDeactivated => {
-                osk.focused_has_text_input = false;
-                osk.content_deactivated();
-            }
-            OskMsg::FcitxAvailable(available) => {
+            FcitxMsg::CurrentIme(name) => osk.apply_current_ime(name),
+            FcitxMsg::Available(available) => {
                 if osk.fcitx_available != *available {
                     osk.fcitx_available = *available;
                     if !available {
@@ -407,38 +369,13 @@ pub fn ingest_osk_messages(
                     }
                 }
             }
-            OskMsg::KeyPress { key, .. } => osk.set_pressed(Some(*key)),
-            OskMsg::KeyRelease { key, time } => {
-                let outcome = osk.release_key(*key, *time);
-                ops.push(Op::Osk(crate::ops::OskOp::Outcome(outcome)));
-            }
-            OskMsg::ClearPressed => osk.set_pressed(None),
-            OskMsg::ShowAlternates { key, screen } => {
-                let options = osk.alternates_for(*key);
-                if !options.is_empty() {
-                    let visual = crate::osk::geometry(*screen, &osk);
-                    let anchor = visual
-                        .keys
-                        .iter()
-                        .find(|item| item.id == *key)
-                        .map(|item| item.rect)
-                        .unwrap_or(visual.keyboard);
-                    osk.alternate = Some(crate::osk::AlternatePopup {
-                        key: *key,
-                        options,
-                        selected: 0,
-                        anchor,
-                    });
-                }
-            }
-            OskMsg::HighlightAlternate(index) => osk.set_alternate_selected(*index),
-            OskMsg::Move(position) => osk.position = Some(*position),
         }
     }
 }
 
 pub fn ingest_text_input_messages(
     mut messages: MessageReader<SystemMsg>,
+    mut osk: ResMut<crate::osk::Osk>,
     mut fields: Query<(Entity, &mut crate::ui::UiTextField)>,
     mut draft: ResMut<crate::ui::UiPasswordDraft>,
 ) {
@@ -447,7 +384,21 @@ pub fn ingest_text_input_messages(
             continue;
         };
         match message {
-            super::TextInputMsg::EditField { entity, edit } => {
+            TextInputMsg::Activated {
+                content,
+                physical_keyboard,
+                tablet_mode,
+            } => {
+                osk.focused_has_text_input = true;
+                osk.content_activated(*content, *physical_keyboard, *tablet_mode);
+            }
+            TextInputMsg::Deactivated => {
+                osk.focused_has_text_input = false;
+                osk.content_deactivated();
+            }
+            TextInputMsg::InternalActivated(secret) => osk.internal_activated(*secret),
+            TextInputMsg::InternalDeactivated => osk.internal_deactivated(),
+            TextInputMsg::EditField { entity, edit } => {
                 if let Ok((_, mut field)) = fields.get_mut(*entity) {
                     match edit {
                         crate::ui::TextFieldEdit::Insert(text) => field.value.push_str(text),
@@ -517,6 +468,7 @@ pub fn ingest_client_messages(
                     stage.0.focus_floating(entity);
                 }
             }
+            ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
             ClientMsg::Unmapped(entity) | ClientMsg::MinimizeRequest(entity) => {
                 commands.entity(entity).insert(crate::components::Unmapped);
                 if let Ok((_, _, output)) = windows.get(entity)
@@ -561,6 +513,14 @@ pub fn ingest_client_messages(
                 commands
                     .entity(entity)
                     .insert(crate::components::WantsFullscreen(fullscreen));
+            }
+            ClientMsg::ActivateRequest(entity) => {
+                if let Ok((_, _, Some(output))) = windows.get(entity) {
+                    stage_cmds.write(StageCmd::FocusFloating {
+                        output: output.0,
+                        window: entity,
+                    });
+                }
             }
             ClientMsg::Modal(entity, modal) => {
                 if modal {
@@ -767,6 +727,8 @@ fn queue_all_redraws(
 pub fn timer_input(
     mut timers: MessageReader<crate::time::TimerFired>,
     mut gestures: Query<&mut super::OutputGesture>,
+    mut osk: ResMut<crate::osk::Osk>,
+    modes: Query<&crate::components::OutputMode>,
     input: Res<super::SystemInput>,
     status: Res<SystemStatus>,
     config: Res<crate::ShellConfig>,
@@ -787,8 +749,43 @@ pub fn timer_input(
                     }
                 }
             }
-            TimerKey::LongPress(slot) => ops.push(Op::LongPress(*slot)),
-            TimerKey::KeyRepeat => ops.push(Op::KeyRepeat),
+            TimerKey::LongPress(slot) => {
+                let slot_u32 = (*slot).min(u32::MAX as u64) as u32;
+                if let Some(touch) = osk.touches.get(&slot_u32).cloned() {
+                    if touch.drag || touch.form_button {
+                        osk.toggle_form_picker();
+                    } else if let Some(key) = touch.key
+                        && let Ok(mode) = modes.get(touch.output)
+                    {
+                        let size = mode.logical_size();
+                        osk.show_alternates(
+                            key,
+                            crate::geometry::Rect::new(0.0, 0.0, size.width, size.height),
+                        );
+                    }
+                } else {
+                    ops.push(Op::LongPress(*slot));
+                }
+            }
+            TimerKey::KeyRepeat => {
+                let backspace = osk.touches.values().any(|touch| {
+                    touch.key.is_some_and(|key| {
+                        matches!(osk.action(key), Some(crate::osk::OskKeyAction::Backspace))
+                    })
+                });
+                if backspace {
+                    ops.push(Op::Osk(crate::ops::OskOp::Outcome(
+                        crate::osk::OskOutcome::KeyTap("BackSpace".to_owned()),
+                    )));
+                    let rate = config.0.input.keyboard.repeat_rate.max(1) as u64;
+                    ops.push(Op::ArmTimer(
+                        TimerKey::KeyRepeat,
+                        Duration::from_millis((1000 / rate).max(16)),
+                    ));
+                } else {
+                    ops.push(Op::KeyRepeat);
+                }
+            }
             TimerKey::VolumeRepeat => {
                 if let Some(up) = input.volume_key {
                     let delta = if up { 0.05 } else { -0.05 };

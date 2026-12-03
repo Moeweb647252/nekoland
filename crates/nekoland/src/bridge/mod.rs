@@ -101,8 +101,8 @@ pub(crate) use dbus_bridge::{
 };
 pub(crate) use debug_runtime::DebugRuntime;
 use frame::{visible_layers, visible_windows, window_content_offset};
-use gesture::{apply_osk_drag, note_window_interaction, stage_kind, window_at_point};
 pub(crate) use gesture::{focus_under, tablet_focus_under};
+use gesture::{note_window_interaction, stage_kind, window_at_point};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{handle_key_binding, inject, inject_pointer, process_input_event};
@@ -114,7 +114,6 @@ use notification_center::{build_notification_center, dismiss_notification_center
 pub(crate) use ops::apply_update;
 use osd::build_osd;
 use osk::build_osk;
-use osk_bridge::begin_osk_key_press;
 pub(crate) use osk_bridge::{apply_osk_outcome, osk_key_repeat, osk_long_press};
 pub(crate) use output_init::{OutputsInit, create_outputs};
 pub(crate) use output_runtime::OutputRuntime;
@@ -179,14 +178,6 @@ pub struct TouchGestures {
     active: HashSet<TouchSlot>,
     multi: HashSet<TouchSlot>,
     forwarded: HashSet<TouchSlot>,
-    osk: Option<OskDrag>,
-}
-
-#[derive(Clone, Copy)]
-struct OskDrag {
-    slot: TouchSlot,
-    start: ShellPoint,
-    position: ShellPoint,
 }
 
 #[derive(Clone)]

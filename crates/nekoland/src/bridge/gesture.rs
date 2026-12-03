@@ -1,27 +1,5 @@
 use super::*;
 
-pub(super) fn apply_osk_drag(state: &mut Nekoland, drag: OskDrag, point: ShellPoint) {
-    if state.outputs.is_empty() {
-        return;
-    }
-    let floating = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::osk::Osk>()
-        .is_some_and(|osk| osk.form == nekoland_shell::osk::OskForm::Floating);
-    if !floating {
-        return;
-    }
-    let delta = ShellPoint::new(point.x - drag.start.x, point.y - drag.start.y);
-    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-        nekoland_shell::policy::OskMsg::Move(ShellPoint::new(
-            drag.position.x + delta.x,
-            drag.position.y + delta.y,
-        )),
-    ));
-    state.queue_all_outputs();
-}
-
 pub(super) fn window_is_on_stage(
     world: &bevy_ecs::prelude::World,
     output: Entity,

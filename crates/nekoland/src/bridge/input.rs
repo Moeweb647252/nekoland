@@ -458,7 +458,6 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
         state
             .shell
             .send(nekoland_shell::switcher::SwitcherMsg::Cancel);
-        state.queue_redraw(output);
         return true;
     }
     let opened_by = state.ui.last_input(output);
@@ -474,7 +473,6 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
             opened_by,
             action: ui::UiAction::CloseLaunchpad,
         });
-        state.queue_redraw(output);
         return true;
     }
     let window_list = state
@@ -489,7 +487,6 @@ fn process_internal_escape(state: &mut Nekoland) -> bool {
             opened_by,
             action: ui::UiAction::CloseWindowList,
         });
-        state.queue_redraw(output);
         return true;
     }
     false
@@ -558,7 +555,6 @@ fn handle_internal_key(
                     opened_by: ui::InputKind::Keyboard,
                     action: ui::UiAction::PowerMenuFocus(-1),
                 });
-                state.queue_redraw(output);
                 None
             } else if raw == Keysym::new(KEY_Right) {
                 state.shell.send(nekoland_shell::policy::UiActionMsg {
@@ -567,7 +563,6 @@ fn handle_internal_key(
                     opened_by: ui::InputKind::Keyboard,
                     action: ui::UiAction::PowerMenuFocus(1),
                 });
-                state.queue_redraw(output);
                 None
             } else if raw == Keysym::new(KEY_Return) || raw == Keysym::new(KEY_KP_Enter) {
                 if let Some(confirm) = menu.confirm {
@@ -588,7 +583,6 @@ fn handle_internal_key(
             };
             if let Some(action) = action {
                 state.ui.push_action(output, action);
-                state.queue_redraw(output);
             }
         }
         return true;
@@ -723,7 +717,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                 opened_by,
                 action: ui::UiAction::OpenLaunchpad,
             });
-            state.queue_redraw(output);
         }
         BindingAction::WindowList => {
             let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
@@ -736,7 +729,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                 opened_by,
                 action: ui::UiAction::Overview,
             });
-            state.queue_redraw(output);
         }
         BindingAction::Switcher => {
             // Tab is handled before the generic binding table so Shift+Tab
@@ -752,7 +744,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             state
                 .shell
                 .send(nekoland_shell::policy::StageCmd::Maximize { output, window });
-            state.queue_redraw(output);
         }
         BindingAction::Restore => {
             let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
@@ -764,7 +755,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             state
                 .shell
                 .send(nekoland_shell::policy::StageCmd::Restore { output, window });
-            state.queue_redraw(output);
         }
         BindingAction::SnapLeft | BindingAction::SnapRight => {
             let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
@@ -782,7 +772,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
                     Side::Second
                 },
             });
-            state.queue_redraw(output);
         }
         BindingAction::Center => {
             let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
@@ -794,7 +783,6 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             state
                 .shell
                 .send(nekoland_shell::policy::StageCmd::CenterWindow { output, window });
-            state.queue_redraw(output);
         }
         BindingAction::PanLeft
         | BindingAction::PanRight
@@ -896,27 +884,14 @@ fn inject_pointer_motion(
     y: f64,
 ) {
     state.pointer_location = ShellPoint::new(x, y);
-    let banner_hovered = state
-        .ui
-        .surface_for(output, ui::SurfaceKind::Banner)
-        .is_some_and(|surface| surface.contains(x, y));
-    if banner_hovered != state.banner_hovered {
-        state.banner_hovered = banner_hovered;
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemMsg::BannerHover(
-                banner_hovered,
-            ));
-        state.queue_redraw(output);
-    }
+    send_owned_pointer(
+        state,
+        nekoland_shell::policy::OwnedPointer::Move {
+            output,
+            pos: ShellPoint::new(x, y),
+        },
+    );
     if pointer_gesture_active(state) || state.pointer_shell_down {
-        send_owned_pointer(
-            state,
-            nekoland_shell::policy::OwnedPointer::Move {
-                output,
-                pos: ShellPoint::new(x, y),
-            },
-        );
         return;
     }
     let target = state
@@ -929,20 +904,12 @@ fn inject_pointer_motion(
                 [egui::Event::PointerMoved(local)],
                 ui::InputKind::Pointer,
             );
-            state.queue_redraw(output);
         }
         return;
     }
     if state.shell.touch_owner(output, ShellPoint::new(x, y))
         == nekoland_shell::TouchOwner::Compositor
     {
-        send_owned_pointer(
-            state,
-            nekoland_shell::policy::OwnedPointer::Move {
-                output,
-                pos: ShellPoint::new(x, y),
-            },
-        );
         return;
     }
     pointer_moved(state, output, x, y);
@@ -1166,7 +1133,6 @@ fn inject_pointer_button(
                 }],
                 ui::InputKind::Pointer,
             );
-            state.queue_redraw(output);
         }
         state.pointer_ui = pressed.then_some(entity);
         return Ok(());

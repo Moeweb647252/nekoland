@@ -97,7 +97,6 @@ pub enum PowerState {
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Power {
     pub state: PowerState,
-    pub inhibited: bool,
     pub last_activity: Duration,
 }
 

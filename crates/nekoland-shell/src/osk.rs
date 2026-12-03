@@ -380,6 +380,7 @@ pub struct Osk {
     last_shift: Option<Duration>,
     pub pressed: Option<OskKeyId>,
     pub alternate: Option<AlternatePopup>,
+    pub touches: BTreeMap<u32, OskTouch>,
 }
 
 impl Default for Osk {
@@ -423,7 +424,49 @@ impl Default for Osk {
             last_shift: None,
             pressed: None,
             alternate: None,
+            touches: BTreeMap::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OskTouch {
+    pub output: Entity,
+    pub start: Point,
+    pub last: Point,
+    pub started: Duration,
+    pub key: Option<OskKeyId>,
+    pub drag: bool,
+    pub form_button: bool,
+    pub form_picker: bool,
+    pub form_choice: Option<OskForm>,
+    pub candidate: bool,
+    pub valid: bool,
+}
+
+impl Osk {
+    pub fn touch_active(&self, slot: u32) -> bool {
+        self.touches.contains_key(&slot)
+    }
+
+    pub fn show_alternates(&mut self, key: OskKeyId, screen: Rect) {
+        let options = self.alternates_for(key);
+        if options.is_empty() {
+            return;
+        }
+        let visual = geometry(screen, self);
+        let anchor = visual
+            .keys
+            .iter()
+            .find(|item| item.id == key)
+            .map(|item| item.rect)
+            .unwrap_or(visual.keyboard);
+        self.alternate = Some(AlternatePopup {
+            key,
+            options,
+            selected: 0,
+            anchor,
+        });
     }
 }
 

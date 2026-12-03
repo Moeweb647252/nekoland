@@ -3,6 +3,7 @@
 mod ingest;
 mod input;
 mod layout;
+mod osk_touch;
 mod recognizer;
 mod stage;
 mod system;
@@ -11,6 +12,7 @@ mod ui_input;
 pub use ingest::*;
 pub use input::*;
 pub use layout::*;
+pub use osk_touch::*;
 pub use recognizer::*;
 pub use stage::*;
 pub use system::*;
@@ -146,9 +148,12 @@ pub enum OskCmd {
 pub enum ClientMsg {
     Mapped(Entity),
     Unmapped(Entity),
+    LayerMapped(Entity),
+    LayerDestroyed(Entity),
     Destroyed(Entity),
     FullscreenRequest(Entity, bool),
     MinimizeRequest(Entity),
+    ActivateRequest(Entity),
     Modal(Entity, bool),
     TransactionFinished,
     MoveToOutput(Entity, Entity),
@@ -254,6 +259,7 @@ pub struct PointerGestures {
     pub window_drag: Option<WindowDrag>,
     pub divider: Option<DividerDrag>,
     pub last_title_click: Option<(Entity, ShellPoint, Duration)>,
+    pub pointer: Option<(Entity, ShellPoint)>,
     pub touchpad: Option<TouchpadState>,
     pub touchpad_fingers: u32,
     pub swipe: Option<crate::gesture::FourFingerGesture>,
@@ -340,7 +346,6 @@ pub enum SystemMsg {
     SuperReleased,
     KeyPressed,
     NotificationReceived(crate::system::Notification),
-    BannerHover(bool),
     InputDevice(InputDeviceMsg),
     Battery(crate::system::BatteryInfo),
     Network(crate::system::NetworkInfo),
@@ -349,11 +354,10 @@ pub enum SystemMsg {
     Backlight(crate::system::BacklightInfo),
     PrepareForSleep(bool),
     SessionActive(bool),
-    Osk(OskMsg),
+    Fcitx(FcitxMsg),
     TextInput(TextInputMsg),
     Lock(LockMsg),
     Orientation(SensorOrientation),
-    PowerInhibited(bool),
     NotificationClosed(u32),
 }
 
@@ -367,7 +371,7 @@ pub enum SensorOrientation {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum OskMsg {
+pub enum FcitxMsg {
     ShowRequested,
     HideRequested,
     Preedit(String),
@@ -385,34 +389,19 @@ pub enum OskMsg {
         current: String,
     },
     CurrentIme(String),
-    InternalActivated(bool),
-    InternalDeactivated,
-    ContentActivated {
-        content: crate::osk::OskContentType,
-        physical_keyboard: bool,
-        tablet_mode: bool,
-    },
-    ContentDeactivated,
-    FcitxAvailable(bool),
-    KeyPress {
-        key: crate::osk::OskKeyId,
-        screen: crate::geometry::Rect,
-    },
-    KeyRelease {
-        key: crate::osk::OskKeyId,
-        time: Duration,
-    },
-    ClearPressed,
-    ShowAlternates {
-        key: crate::osk::OskKeyId,
-        screen: crate::geometry::Rect,
-    },
-    HighlightAlternate(usize),
-    Move(ShellPoint),
+    Available(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextInputMsg {
+    Activated {
+        content: crate::osk::OskContentType,
+        physical_keyboard: bool,
+        tablet_mode: bool,
+    },
+    Deactivated,
+    InternalActivated(bool),
+    InternalDeactivated,
     EditField {
         entity: Entity,
         edit: crate::ui::TextFieldEdit,

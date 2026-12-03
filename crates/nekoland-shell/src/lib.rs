@@ -138,7 +138,7 @@ impl Plugin for ShellPlugin {
                     policy::ingest_device_messages,
                     policy::ingest_status_messages,
                     policy::ingest_ui_messages,
-                    policy::ingest_osk_messages,
+                    policy::ingest_fcitx_messages,
                     policy::ingest_text_input_messages,
                     policy::ingest_activity,
                     policy::ingest_app_list,
@@ -210,6 +210,7 @@ impl Plugin for ShellPlugin {
             .add_systems(
                 bevy_app::Update,
                 (
+                    (policy::begin_osk_touches, policy::update_osk_touches).chain(),
                     (
                         policy::record_touch_contacts,
                         policy::begin_touch_gestures,
@@ -226,8 +227,10 @@ impl Plugin for ShellPlugin {
                         policy::update_touchpad_contacts,
                         policy::end_touch_gestures,
                         policy::handle_pointer_gestures,
+                        policy::update_banner_hover,
                     )
                         .chain(),
+                    policy::end_osk_touches,
                     policy::handle_touchpad_swipes,
                 )
                     .chain()

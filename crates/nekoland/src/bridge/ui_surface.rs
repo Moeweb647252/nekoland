@@ -61,7 +61,7 @@ pub(super) fn queue_events(
 
 pub(super) fn pointer_button(
     state: &mut Nekoland,
-    output: Entity,
+    _output: Entity,
     entity: Entity,
     x: f64,
     y: f64,
@@ -79,10 +79,15 @@ pub(super) fn pointer_button(
         }],
         nekoland_shell::ui::InputKind::Pointer,
     );
-    state.queue_redraw(output);
 }
 
-pub(super) fn pointer_axis(state: &mut Nekoland, output: Entity, entity: Entity, dx: f64, dy: f64) {
+pub(super) fn pointer_axis(
+    state: &mut Nekoland,
+    _output: Entity,
+    entity: Entity,
+    dx: f64,
+    dy: f64,
+) {
     queue_events(
         state,
         entity,
@@ -95,13 +100,12 @@ pub(super) fn pointer_axis(state: &mut Nekoland, output: Entity, entity: Entity,
         }],
         nekoland_shell::ui::InputKind::Pointer,
     );
-    state.queue_redraw(output);
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn touch_event(
     state: &mut Nekoland,
-    output: Entity,
+    _output: Entity,
     entity: Entity,
     slot: u32,
     x: f64,
@@ -139,5 +143,4 @@ pub(super) fn touch_event(
         }
     }
     queue_events(state, entity, events, input);
-    state.queue_redraw(output);
 }

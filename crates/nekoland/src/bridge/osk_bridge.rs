@@ -1,54 +1,5 @@
 use super::*;
 
-pub(super) fn begin_osk_key_press(
-    state: &mut Nekoland,
-    slot: TouchSlot,
-    key: nekoland_shell::osk::OskKeyId,
-    now: Duration,
-) {
-    let repeat_delay = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.input.keyboard.repeat_delay as u64)
-        .unwrap_or(400);
-    let Some((alternates, long_press_ms, backspace)) = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::osk::Osk>()
-        .map(|osk| {
-            (
-                osk.alternates_for(key),
-                osk.long_press_ms,
-                matches!(
-                    osk.action(key),
-                    Some(nekoland_shell::osk::OskKeyAction::Backspace)
-                ),
-            )
-        })
-    else {
-        return;
-    };
-    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-        nekoland_shell::policy::OskMsg::KeyPress {
-            key,
-            screen: ShellRect::default(),
-        },
-    ));
-    if !alternates.is_empty() {
-        state.timers.arm(
-            nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-            now + Duration::from_millis(long_press_ms as u64),
-        );
-    }
-    if backspace {
-        state.timers.arm(
-            nekoland_shell::ops::TimerKey::KeyRepeat,
-            now + Duration::from_millis(repeat_delay),
-        );
-    }
-}
-
 pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
     let slot = TouchSlot(slot_bits.min(u32::MAX as u64) as u32);
     let Some(drag) = state.touch_gestures.ui.get(&slot) else {
@@ -57,7 +8,6 @@ pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
     if !drag.valid {
         return;
     }
-    let output = drag.output;
     if drag.entity == Entity::PLACEHOLDER {
         let drag = drag.clone();
         let dx = drag.last.x - drag.start.x;
@@ -69,52 +19,6 @@ pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
                 drag.action = ui::UiAction::Consume;
             }
         }
-        return;
-    }
-    if matches!(
-        drag.action,
-        ui::UiAction::OskDrag | ui::UiAction::OskFormMenu
-    ) {
-        let dx = drag.last.x - drag.start.x;
-        let dy = drag.last.y - drag.start.y;
-        if (dx * dx + dy * dy).sqrt() <= 10.0 {
-            let opened = state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::osk::Osk>()
-                .is_some_and(|osk| !osk.form_picker_open);
-            state
-                .shell
-                .send(nekoland_shell::policy::OskCmd::ToggleFormPicker);
-            if !opened {
-                perform_ui_action(state, output, ui::UiAction::Consume);
-            }
-            state.queue_redraw(output);
-        }
-        return;
-    }
-    let ui::UiAction::OskKey(key) = drag.action else {
-        return;
-    };
-    let screen = state
-        .shell
-        .world()
-        .get::<OutputMode>(output)
-        .map(|mode| {
-            let size = mode.logical_size();
-            ShellRect::new(0.0, 0.0, size.width, size.height)
-        })
-        .unwrap_or_default();
-    let changed = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::osk::Osk>()
-        .is_some_and(|osk| !osk.alternates_for(key).is_empty());
-    if changed {
-        state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-            nekoland_shell::policy::OskMsg::ShowAlternates { key, screen },
-        ));
-        state.queue_redraw(output);
     }
 }
 
@@ -176,7 +80,7 @@ pub(crate) fn apply_osk_outcome(
 
 fn apply_internal_osk_outcome(
     state: &mut Nekoland,
-    output: Entity,
+    _output: Entity,
     outcome: &nekoland_shell::osk::OskOutcome,
 ) -> bool {
     use nekoland_shell::osk::OskOutcome;
@@ -190,13 +94,11 @@ fn apply_internal_osk_outcome(
             OskOutcome::Commit(text) => {
                 tracing::debug!(text, "internal OSK commit");
                 edit_internal_field(state, InternalEdit::Insert(text.clone()));
-                state.queue_redraw(output);
                 return true;
             }
             OskOutcome::KeyTap(name) if name == "BackSpace" => {
                 tracing::debug!(name, "internal OSK backspace");
                 edit_internal_field(state, InternalEdit::Backspace);
-                state.queue_redraw(output);
                 return true;
             }
             _ => {}
@@ -207,7 +109,7 @@ fn apply_internal_osk_outcome(
 
 fn apply_fcitx_osk_outcome(
     state: &mut Nekoland,
-    output: Entity,
+    _output: Entity,
     outcome: &nekoland_shell::osk::OskOutcome,
 ) -> bool {
     use nekoland_shell::osk::OskOutcome;
@@ -223,7 +125,6 @@ fn apply_fcitx_osk_outcome(
                 for ch in text.chars() {
                     send_fcitx_keysym(state, smithay::input::keyboard::Keysym::from_char(ch));
                 }
-                state.queue_redraw(output);
                 return true;
             }
             OskOutcome::KeyTap(name) => {
@@ -232,7 +133,6 @@ fn apply_fcitx_osk_outcome(
                 if keysym != smithay::input::keyboard::Keysym::new(0) {
                     send_fcitx_keysym(state, keysym);
                 }
-                state.queue_redraw(output);
                 return true;
             }
             OskOutcome::Ime => {
@@ -240,7 +140,6 @@ fn apply_fcitx_osk_outcome(
                     state,
                     crate::dbus::DbusRequest::Fcitx(crate::dbus::FcitxRequest::Toggle),
                 );
-                state.queue_redraw(output);
                 return true;
             }
             _ => {}
@@ -276,11 +175,9 @@ fn apply_direct_osk_outcome(
             } else {
                 inject_text(state, &text);
             }
-            state.queue_redraw(output);
         }
         OskOutcome::KeyTap(name) => {
             inject_keysym_name(state, &name);
-            state.queue_redraw(output);
         }
         OskOutcome::Ime => {
             crate::dbus::send(
@@ -313,9 +210,7 @@ fn apply_direct_osk_outcome(
             refresh_osk_work_area(state, output);
             state.queue_all_outputs();
         }
-        OskOutcome::Nothing => {
-            state.queue_redraw(output);
-        }
+        OskOutcome::Nothing => {}
     }
 }
 

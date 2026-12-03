@@ -103,7 +103,6 @@ pub(crate) fn switch_top_bar_menu(state: &mut Nekoland, output: Entity, delta: i
             opened_by: state.ui.last_input(output),
             action: nekoland_shell::ui::UiAction::SwitchTopBarMenu(delta),
         });
-        state.queue_redraw(output);
     }
     switched
 }
@@ -120,7 +119,6 @@ pub(crate) fn pointer_moved(state: &mut Nekoland, output: Entity, x: f64, y: f64
         [egui::Event::PointerMoved(pos)],
         ui::InputKind::Pointer,
     );
-    state.queue_redraw(output);
 }
 
 pub(crate) fn pointer_button(
@@ -147,7 +145,6 @@ pub(crate) fn pointer_button(
         }],
         ui::InputKind::Pointer,
     );
-    state.queue_redraw(output);
 }
 
 pub(crate) fn pointer_axis(state: &mut Nekoland, output: Entity, dx: f64, dy: f64) {
@@ -169,7 +166,6 @@ pub(crate) fn pointer_axis(state: &mut Nekoland, output: Entity, dx: f64, dy: f6
         }],
         ui::InputKind::Pointer,
     );
-    state.queue_redraw(output);
 }
 
 pub(crate) fn touch_event(
@@ -214,7 +210,6 @@ pub(crate) fn touch_event(
         }
     }
     state.ui.queue_events(entity, events, ui::InputKind::Touch);
-    state.queue_redraw(output);
 }
 
 pub(crate) fn touch_long_press(state: &mut Nekoland, output: Entity, slot: u32, x: f64, y: f64) {
@@ -248,7 +243,6 @@ pub(crate) fn touch_long_press(state: &mut Nekoland, output: Entity, slot: u32, 
         ],
         ui::InputKind::Touch,
     );
-    state.queue_redraw(output);
 }
 
 pub(crate) fn key_event(
@@ -273,7 +267,6 @@ pub(crate) fn key_event(
         }],
         ui::InputKind::Keyboard,
     );
-    state.queue_redraw(output);
 }
 
 pub(crate) fn text_event(state: &mut Nekoland, output: Entity, text: String) {
@@ -293,5 +286,4 @@ pub(crate) fn text_event(state: &mut Nekoland, output: Entity, text: String) {
     state
         .ui
         .queue_events(entity, [egui::Event::Text(text)], ui::InputKind::Keyboard);
-    state.queue_redraw(output);
 }

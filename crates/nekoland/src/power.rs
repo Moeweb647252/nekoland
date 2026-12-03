@@ -97,11 +97,7 @@ pub fn arm_idle(state: &mut Nekoland) {
         .get_resource::<nekoland_shell::ShellConfig>()
         .map(|config| config.0.power.clone())
         .unwrap_or_default();
-    let inhibited = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .is_some_and(|power| power.inhibited);
+    let inhibited = !state.idle_inhibitors.is_empty();
     let power_state = state
         .shell
         .world()

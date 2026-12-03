@@ -116,7 +116,7 @@ pub(super) fn build_launchpad(
         .surface_mut(entity)
         .is_some_and(|surface| surface.advance_progress(now, target));
     if animating {
-        state.queue_redraw(output);
+        state.ui.request_redraw(entity);
     }
     let mut elements = launchpad_icons(state, entity, &input.view, scale);
     elements.extend(
@@ -194,7 +194,7 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
-        state.queue_redraw(output);
+        state.ui.request_redraw(entity);
     } else if repaint_delay != std::time::Duration::MAX {
         state.arm_timer_after(key, repaint_delay);
     } else {
