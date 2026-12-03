@@ -597,3 +597,30 @@ accept/read/flush 轮次不算空闲唤醒。
   `loop_iterations` 从 `332` 增到 `335`（两次 `stats` 请求），无额外重画或 timer。
 - 全量测试、唤醒测试、`cargo fmt --check` 和
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+## U0 完成审计补充 — 2026-12-04
+
+- 复核发现 `policy/ui_input.rs` 仍有一个 `#[allow(clippy::too_many_lines)]`。
+  把 `translate_ui_actions` 的派发拆成 stage/panel、system、overlay 三组，
+  删除豁免；`crates/` 下已无 `allow(clippy::too_many_lines)`。
+- `ClientMsg` 收口为 spec 02 §4.1 的 11 项；删掉不在 spec 里的 `Focus`、
+  `Raised`、`MoveToOutput`。焦点和 raise 由 shell 在 `InteractedWith` /
+  `Mapped` / `ActivateRequest` 后处理；窗口映射不再由 bin 主动 raise。
+- 实现 spec 02 §4.1 的 `KeyAction`：bin 只发送命中的 `BindingAction`，
+  快捷键的舞台、关闭、Launchpad/窗口列表和画布平移由 shell 的 key system 处理。
+- `reassign_window_output` 收口到 shell：`Shell::despawn` 把输出上的窗口
+  转成 `StageCmd::MoveToOutput`；bin 不再遍历输出并逐窗口调用自己的移动逻辑。
+- `bridge/gesture.rs` 的窗口交互只发 `ClientMsg::InteractedWith`，不再自己判
+  split side 或发 `StageCmd`。overview 卡片分屏改发 `UiActionMsg::RestoreSplit`。
+- `OskOutcome::Hide` 不再从 bin 回发 `OskCmd::Hide`；shell 的 `release_key`
+  已经把键盘标记为隐藏。
+- 计量：白名单 `13`；`relayout/dispatch=0`；`queue_redraw=28`；
+  20 次触摸 move 每轮最大 `loop_iterations=2`、`layout_updates=1`；
+  shell 里 `fn ...(world: &mut World)` 为 `0`。
+- 全量验证通过：workspace 测试（m0 16、m2 17、m3 14、m4 8、m5 24、m6 10、
+  shell 88、u0 1）和唤醒测试；`cargo fmt --check`、全量
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- 本轮交叉编译的 stripped 二进制为 `15,094,528` bytes，sha256
+  `91f02ad692d4ad5d645cf638306729cdf1f197dda590b6f3b565c0279e917b61`。
+  真机当前停在 Android 16（ADB `10.2.0.6:5555`，SSH/nekoland 未运行），
+  尚未部署这一版；等设备切回 Debian 后再做一次最终真机复测。

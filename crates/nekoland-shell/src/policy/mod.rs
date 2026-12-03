@@ -2,6 +2,7 @@
 
 mod ingest;
 mod input;
+mod key;
 mod layout;
 mod osk_touch;
 mod recognizer;
@@ -11,6 +12,7 @@ mod ui_input;
 
 pub use ingest::*;
 pub use input::*;
+pub use key::*;
 pub use layout::*;
 pub use osk_touch::*;
 pub use recognizer::*;
@@ -156,10 +158,7 @@ pub enum ClientMsg {
     ActivateRequest(Entity),
     Modal(Entity, bool),
     TransactionFinished,
-    MoveToOutput(Entity, Entity),
     InteractedWith(Entity),
-    Focus(Entity),
-    Raised(Entity),
 }
 
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +333,9 @@ pub struct UiActionMsg {
     pub opened_by: InputKind,
     pub action: UiAction,
 }
+
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct KeyAction(pub nekoland_config::BindingAction);
 
 #[derive(Message, Debug, Clone, PartialEq)]
 pub enum SystemMsg {

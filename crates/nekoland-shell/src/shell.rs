@@ -193,6 +193,7 @@ impl Shell {
 
     pub fn despawn(&mut self, entity: Entity) {
         let world = self.app.world_mut();
+        let mut moved_windows = Vec::new();
         if world.get::<OutputInfo>(entity).is_some() {
             let surfaces: Vec<Entity> = world
                 .try_query::<(Entity, &crate::ui::UiSurface)>()
@@ -207,8 +208,36 @@ impl Shell {
             for surface in surfaces {
                 world.entity_mut(surface).despawn();
             }
+            let target = world
+                .try_query::<(Entity, &OutputInfo)>()
+                .and_then(|mut query| {
+                    query
+                        .iter(world)
+                        .find(|(candidate, _)| *candidate != entity)
+                        .map(|(candidate, _)| candidate)
+                });
+            if let Some(target) = target {
+                moved_windows = world
+                    .get::<OutputStage>(entity)
+                    .map(|stage| {
+                        let mut windows = stage.0.mode.windows();
+                        for recent in &stage.0.recents {
+                            windows.extend(recent.windows());
+                        }
+                        windows.sort_unstable();
+                        windows.dedup();
+                        windows
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|window| (window, target))
+                    .collect();
+            }
         }
         world.entity_mut(entity).despawn();
+        for (window, output) in moved_windows {
+            world.write_message(crate::policy::StageCmd::MoveToOutput { window, output });
+        }
         self.app
             .world_mut()
             .write_message(crate::policy::ClientMsg::Destroyed(entity));

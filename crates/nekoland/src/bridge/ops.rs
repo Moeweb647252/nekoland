@@ -88,10 +88,7 @@ pub(crate) fn apply_ops(state: &mut Nekoland) {
 pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::Op>) {
     for op in ops {
         match op {
-            nekoland_shell::ops::Op::FocusKeyboard(target) => set_keyboard_focus(state, target),
-            nekoland_shell::ops::Op::FocusWindow(window) => {
-                crate::bridge::focus_window(state, window);
-            }
+            nekoland_shell::ops::Op::FocusKeyboard(_) => crate::runtime::sync_keyboard_focus(state),
             nekoland_shell::ops::Op::CloseWindow(entity) => close_window(state, entity),
             nekoland_shell::ops::Op::Spawn(nekoland_shell::ops::SpawnRequest::Command {
                 argv,

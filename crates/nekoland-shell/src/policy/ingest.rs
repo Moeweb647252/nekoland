@@ -448,6 +448,7 @@ pub fn ingest_client_messages(
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
+    mut stacking: Query<(Entity, &mut crate::components::Stacking)>,
     mut commands: Commands,
     mut stage_cmds: MessageWriter<StageCmd>,
     mut transaction: ResMut<crate::ops::PendingTransaction>,
@@ -459,6 +460,7 @@ pub fn ingest_client_messages(
             &mut gestures,
             &mut pointer,
             &windows,
+            &mut stacking,
             &mut commands,
             &mut stage_cmds,
             &mut transaction,
@@ -477,12 +479,13 @@ fn ingest_client_message(
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
+    stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
     commands: &mut Commands,
     stage_cmds: &mut MessageWriter<StageCmd>,
     transaction: &mut ResMut<crate::ops::PendingTransaction>,
 ) {
     match message {
-        ClientMsg::Mapped(entity) => mapped(entity, stages, windows, commands),
+        ClientMsg::Mapped(entity) => mapped(entity, stages, windows, stacking, commands),
         ClientMsg::Unmapped(entity) | ClientMsg::MinimizeRequest(entity) => {
             unmap(entity, stages, windows, commands)
         }
@@ -492,17 +495,15 @@ fn ingest_client_message(
                 .entity(entity)
                 .insert(crate::components::WantsFullscreen(fullscreen));
         }
-        ClientMsg::ActivateRequest(entity) => focus_command(entity, windows, stage_cmds),
+        ClientMsg::ActivateRequest(entity) => {
+            raise(entity, stacking);
+            focus_command(entity, windows, stage_cmds);
+        }
         ClientMsg::Modal(entity, modal) => set_modal(entity, modal, commands),
         ClientMsg::TransactionFinished => {
             transaction.set_if_neq(crate::ops::PendingTransaction::default());
         }
-        ClientMsg::MoveToOutput(entity, target) => {
-            move_to_output(entity, target, stages, windows, commands)
-        }
-        ClientMsg::InteractedWith(entity) => interacted_with(entity, stages, windows),
-        ClientMsg::Focus(entity) => focus(entity, stages, windows),
-        ClientMsg::Raised(entity) => raise(entity, windows, stage_cmds),
+        ClientMsg::InteractedWith(entity) => interacted_with(entity, stages, windows, stacking),
         ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
     }
 }
@@ -515,11 +516,13 @@ fn mapped(
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
+    stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
     commands: &mut Commands,
 ) {
     commands
         .entity(entity)
         .remove::<crate::components::Unmapped>();
+    raise(entity, stacking);
     let Ok((_, parent, output)) = windows.get(entity) else {
         return;
     };
@@ -600,34 +603,6 @@ fn set_modal(entity: Entity, modal: bool, commands: &mut Commands) {
     }
 }
 
-fn move_to_output(
-    entity: Entity,
-    target: Entity,
-    stages: &mut Query<&mut crate::components::OutputStage>,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
-    commands: &mut Commands,
-) {
-    let old = windows
-        .get(entity)
-        .ok()
-        .and_then(|(_, _, output)| output.map(|output| output.0));
-    commands
-        .entity(entity)
-        .insert(crate::components::OnOutput(target));
-    if let Some(old) = old
-        && let Ok(mut stage) = stages.get_mut(old)
-    {
-        stage.0.remove(entity);
-    }
-    if let Ok(mut stage) = stages.get_mut(target) {
-        stage.0.focus_floating(entity);
-    }
-}
-
 fn interacted_with(
     entity: Entity,
     stages: &mut Query<&mut crate::components::OutputStage>,
@@ -636,7 +611,9 @@ fn interacted_with(
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
+    stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
 ) {
+    raise(entity, stacking);
     if let Ok((_, _, Some(output))) = windows.get(entity)
         && let Ok(mut stage) = stages.get_mut(output.0)
     {
@@ -650,31 +627,6 @@ fn interacted_with(
                     return;
                 };
                 stage.0.focus_side(side);
-            }
-            _ => stage.0.focus_floating(entity),
-        }
-    }
-}
-
-fn focus(
-    entity: Entity,
-    stages: &mut Query<&mut crate::components::OutputStage>,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
-) {
-    if let Ok((_, _, Some(output))) = windows.get(entity)
-        && let Ok(mut stage) = stages.get_mut(output.0)
-    {
-        match &stage.0.mode {
-            crate::stage::StageMode::Split { first, second, .. } => {
-                if *first == entity {
-                    stage.0.focus_side(crate::stage::Side::First);
-                } else if *second == entity {
-                    stage.0.focus_side(crate::stage::Side::Second);
-                }
             }
             _ => stage.0.focus_floating(entity),
         }
@@ -698,20 +650,14 @@ fn focus_command(
     }
 }
 
-fn raise(
-    entity: Entity,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
-    stage_cmds: &mut MessageWriter<StageCmd>,
-) {
-    if let Ok((_, _, Some(output))) = windows.get(entity) {
-        stage_cmds.write(StageCmd::Raise {
-            output: output.0,
-            window: entity,
-        });
+fn raise(entity: Entity, stacking: &mut Query<(Entity, &mut crate::components::Stacking)>) {
+    let max = stacking
+        .iter()
+        .map(|(_, stacking)| stacking.0)
+        .max()
+        .unwrap_or(0);
+    if let Ok((_, mut window_stacking)) = stacking.get_mut(entity) {
+        window_stacking.set_if_neq(crate::components::Stacking(max.saturating_add(1)));
     }
 }
 

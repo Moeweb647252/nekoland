@@ -1,0 +1,142 @@
+//! Input-stage handling for configured keyboard bindings (02 §4.1).
+
+use bevy_ecs::prelude::*;
+use nekoland_config::BindingAction;
+
+use crate::{
+    components::{OnOutput, OutputMode, OutputStage},
+    focus::{FocusTarget, KeyboardFocus},
+    geometry::Point,
+    ops::Op,
+    stage::Side,
+    ui::{InputKind, UiAction},
+};
+
+use super::{InputCmd, KeyAction, StageCmd, UiActionMsg};
+
+pub fn handle_key_actions(
+    mut actions: MessageReader<KeyAction>,
+    focus: Res<KeyboardFocus>,
+    windows: Query<&OnOutput>,
+    modes: Query<&OutputMode>,
+    outputs: Query<Entity, With<OutputStage>>,
+    mut stage_cmds: MessageWriter<StageCmd>,
+    mut input_cmds: MessageWriter<InputCmd>,
+    mut ui_actions: MessageWriter<UiActionMsg>,
+) {
+    let fallback = outputs.iter().next().unwrap_or(Entity::PLACEHOLDER);
+    for KeyAction(action) in actions.read() {
+        let focused = match focus.0 {
+            FocusTarget::Window(window) => Some(window),
+            _ => None,
+        };
+        let output = focused
+            .and_then(|window| windows.get(window).ok().map(|on| on.0))
+            .unwrap_or(fallback);
+        match action {
+            BindingAction::Launchpad => {
+                ui_actions.write(UiActionMsg {
+                    output,
+                    surface: None,
+                    opened_by: InputKind::Keyboard,
+                    action: UiAction::OpenLaunchpad,
+                });
+            }
+            BindingAction::WindowList => {
+                ui_actions.write(UiActionMsg {
+                    output,
+                    surface: None,
+                    opened_by: InputKind::Keyboard,
+                    action: UiAction::Overview,
+                });
+            }
+            BindingAction::Close => {
+                if let Some(window) = focused {
+                    input_cmds.write(InputCmd::Op(Op::CloseWindow(window)));
+                }
+            }
+            BindingAction::Maximize => {
+                if let Some(window) = focused {
+                    stage_cmds.write(StageCmd::Maximize { output, window });
+                }
+            }
+            BindingAction::Restore => {
+                if let Some(window) = focused {
+                    stage_cmds.write(StageCmd::Restore { output, window });
+                }
+            }
+            BindingAction::SnapLeft | BindingAction::SnapRight => {
+                if let Some(window) = focused {
+                    stage_cmds.write(StageCmd::Snap {
+                        output,
+                        window,
+                        side: if matches!(action, BindingAction::SnapLeft) {
+                            Side::First
+                        } else {
+                            Side::Second
+                        },
+                    });
+                }
+            }
+            BindingAction::Center => {
+                if let Some(window) = focused {
+                    stage_cmds.write(StageCmd::CenterWindow { output, window });
+                }
+            }
+            BindingAction::PanLeft
+            | BindingAction::PanRight
+            | BindingAction::PanUp
+            | BindingAction::PanDown => {
+                let Some(size) = modes.get(output).ok().map(|mode| mode.logical_size()) else {
+                    continue;
+                };
+                let delta = match action {
+                    BindingAction::PanLeft => Point::new(size.width, 0.0),
+                    BindingAction::PanRight => Point::new(-size.width, 0.0),
+                    BindingAction::PanUp => Point::new(0.0, size.height),
+                    BindingAction::PanDown => Point::new(0.0, -size.height),
+                    _ => Point::ZERO,
+                };
+                stage_cmds.write(StageCmd::PanCanvas { output, delta });
+            }
+            BindingAction::Switcher => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        components::Stacking,
+        focus::KeyboardFocus,
+        stage::{RecentItem, Stage, StageMode},
+    };
+
+    #[test]
+    fn maximize_binding_changes_the_stage() {
+        let mut app = crate::shell_app();
+        app.finish();
+        app.cleanup();
+        let output = app
+            .world_mut()
+            .spawn(crate::components::OutputStage(Stage::new()))
+            .id();
+        let window = app.world_mut().spawn((OnOutput(output), Stacking(0))).id();
+        app.world_mut()
+            .get_mut::<crate::components::OutputStage>(output)
+            .unwrap()
+            .0
+            .recents
+            .push(RecentItem::Single(window));
+        app.world_mut().resource_mut::<KeyboardFocus>().0 = FocusTarget::Window(window);
+        app.world_mut()
+            .write_message(KeyAction(BindingAction::Maximize));
+        app.update();
+        let stage = app
+            .world()
+            .get::<crate::components::OutputStage>(output)
+            .unwrap();
+        assert_eq!(stage.0.mode, StageMode::Single(window));
+    }
+}

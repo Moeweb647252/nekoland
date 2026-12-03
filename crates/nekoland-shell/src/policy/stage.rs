@@ -18,12 +18,14 @@ pub fn apply_stage_commands(
     mut stages: Query<&mut OutputStage>,
     mut viewports: Query<&mut CanvasViewport>,
     mut stacking: Query<(Entity, &mut Stacking)>,
+    windows: Query<(Entity, Option<&OnOutput>)>,
     areas: Query<&WorkArea>,
     hints: Query<&SizeHints>,
     targets: Query<&TargetRect>,
     mut window_list: ResMut<crate::components::WindowListState>,
     mut transaction: ResMut<crate::ops::PendingTransaction>,
     mut animate: MessageWriter<super::AnimateForeground>,
+    mut commands: Commands,
 ) {
     for command in messages.read() {
         apply_stage_command(
@@ -31,12 +33,14 @@ pub fn apply_stage_commands(
             &mut stages,
             &mut viewports,
             &mut stacking,
+            &windows,
             &areas,
             &hints,
             &targets,
             &mut window_list,
             &mut transaction,
             &mut animate,
+            &mut commands,
         );
     }
 }
@@ -47,12 +51,14 @@ fn apply_stage_command(
     stages: &mut Query<&mut OutputStage>,
     viewports: &mut Query<&mut CanvasViewport>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
+    windows: &Query<(Entity, Option<&OnOutput>)>,
     areas: &Query<&WorkArea>,
     hints: &Query<&SizeHints>,
     targets: &Query<&TargetRect>,
     window_list: &mut crate::components::WindowListState,
     transaction: &mut crate::ops::PendingTransaction,
     animate: &mut MessageWriter<super::AnimateForeground>,
+    commands: &mut Commands,
 ) {
     match command {
         StageCmd::Split { .. }
@@ -60,7 +66,7 @@ fn apply_stage_command(
         | StageCmd::Snap { .. }
         | StageCmd::FocusFloating { .. }
         | StageCmd::FocusSide { .. } => {
-            apply_stage_split_command(command, stages, areas, hints, transaction);
+            apply_stage_split_command(command, stages, stacking, areas, hints, transaction);
         }
         StageCmd::SetSplitRatio { .. }
         | StageCmd::LeaveSplit { .. }
@@ -70,7 +76,14 @@ fn apply_stage_command(
         | StageCmd::Restore { .. }
         | StageCmd::ToggleMaximize { .. }
         | StageCmd::OpenFromOverview { .. } => {
-            apply_stage_layout_command(command, stages, window_list, transaction, animate);
+            apply_stage_layout_command(
+                command,
+                stages,
+                stacking,
+                window_list,
+                transaction,
+                animate,
+            );
         }
         StageCmd::SwitcherSelect { output, window } => {
             update_stage(stages, *output, |stage| {
@@ -116,15 +129,10 @@ fn apply_stage_command(
             }
         }
         StageCmd::Raise { output: _, window } => {
-            let max = stacking.iter().map(|(_, stack)| stack.0).max().unwrap_or(0);
-            if let Ok((_, mut stack)) = stacking.get_mut(*window) {
-                stack.set_if_neq(Stacking(max.saturating_add(1)));
-            }
+            raise_window(*window, stacking);
         }
         StageCmd::MoveToOutput { window, output } => {
-            if let Ok(mut stage) = stages.get_mut(*output) {
-                stage.0.focus_floating(*window);
-            }
+            move_to_output(*window, *output, stages, stacking, windows, commands);
         }
     }
 }
@@ -132,6 +140,7 @@ fn apply_stage_command(
 fn apply_stage_layout_command(
     command: &StageCmd,
     stages: &mut Query<&mut OutputStage>,
+    stacking: &mut Query<(Entity, &mut Stacking)>,
     window_list: &mut crate::components::WindowListState,
     transaction: &mut crate::ops::PendingTransaction,
     animate: &mut MessageWriter<super::AnimateForeground>,
@@ -164,16 +173,19 @@ fn apply_stage_layout_command(
             }
         }
         StageCmd::Maximize { output, window } => {
+            raise_window(*window, stacking);
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.maximize(*window);
             }
         }
         StageCmd::Restore { output, window } => {
+            raise_window(*window, stacking);
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.restore_floating(*window);
             }
         }
         StageCmd::ToggleMaximize { output, window } => {
+            raise_window(*window, stacking);
             if let Ok(mut stage) = stages.get_mut(*output) {
                 if matches!(stage.0.mode, StageMode::Single(current) if current == *window) {
                     stage.0.restore_floating(*window);
@@ -183,6 +195,7 @@ fn apply_stage_layout_command(
             }
         }
         StageCmd::OpenFromOverview { output, window } => {
+            raise_window(*window, stacking);
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.return_from_overview();
                 stage.0.focus_floating(*window);
@@ -196,6 +209,7 @@ fn apply_stage_layout_command(
 fn apply_stage_split_command(
     command: &StageCmd,
     stages: &mut Query<&mut OutputStage>,
+    stacking: &mut Query<(Entity, &mut Stacking)>,
     areas: &Query<&WorkArea>,
     hints: &Query<&SizeHints>,
     transaction: &mut crate::ops::PendingTransaction,
@@ -212,6 +226,7 @@ fn apply_stage_split_command(
             window,
             side,
         } => {
+            raise_window(*window, stacking);
             if let (Ok(mut stage), Ok(area)) = (stages.get_mut(*output), areas.get(*output)) {
                 stage.0.snap(
                     *window,
@@ -228,6 +243,7 @@ fn apply_stage_split_command(
             ratio,
             focus,
         } => {
+            raise_window(*first, stacking);
             enter_split(
                 *output,
                 *first,
@@ -248,6 +264,7 @@ fn apply_stage_split_command(
             ratio,
             focused,
         } => {
+            raise_window(*first, stacking);
             enter_split(
                 *output,
                 *first,
@@ -409,6 +426,38 @@ pub fn apply_layout_commands(
             }
         }
     }
+}
+
+fn raise_window(window: Entity, stacking: &mut Query<(Entity, &mut Stacking)>) {
+    let max = stacking.iter().map(|(_, stack)| stack.0).max().unwrap_or(0);
+    if let Ok((_, mut stack)) = stacking.get_mut(window) {
+        stack.set_if_neq(Stacking(max.saturating_add(1)));
+    }
+}
+
+fn move_to_output(
+    window: Entity,
+    output: Entity,
+    stages: &mut Query<&mut OutputStage>,
+    stacking: &mut Query<(Entity, &mut Stacking)>,
+    windows: &Query<(Entity, Option<&OnOutput>)>,
+    commands: &mut Commands,
+) {
+    let previous = windows
+        .get(window)
+        .ok()
+        .and_then(|(_, output)| output.map(|output| output.0));
+    commands.entity(window).insert(OnOutput(output));
+    if let Some(previous) = previous
+        && previous != output
+        && let Ok(mut stage) = stages.get_mut(previous)
+    {
+        stage.0.remove(window);
+    }
+    if let Ok(mut stage) = stages.get_mut(output) {
+        stage.0.focus_floating(window);
+    }
+    raise_window(window, stacking);
 }
 
 #[allow(dead_code)]

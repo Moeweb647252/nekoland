@@ -36,7 +36,7 @@ pub(crate) fn apply_osk_outcome(
     if apply_fcitx_osk_outcome(state, output, &outcome) {
         return;
     }
-    apply_direct_osk_outcome(state, output, outcome);
+    apply_direct_osk_outcome(state, outcome);
 }
 
 fn apply_internal_osk_outcome(
@@ -109,11 +109,7 @@ fn apply_fcitx_osk_outcome(
     false
 }
 
-fn apply_direct_osk_outcome(
-    state: &mut Nekoland,
-    output: Entity,
-    outcome: nekoland_shell::osk::OskOutcome,
-) {
+fn apply_direct_osk_outcome(state: &mut Nekoland, outcome: nekoland_shell::osk::OskOutcome) {
     use nekoland_shell::osk::OskOutcome;
     let text_input_active = state
         .shell
@@ -166,10 +162,7 @@ fn apply_direct_osk_outcome(
                 crate::dbus::DbusRequest::Fcitx(crate::dbus::FcitxRequest::NextPage),
             );
         }
-        OskOutcome::Hide => {
-            state.shell.send(nekoland_shell::policy::OskCmd::Hide);
-            let _ = output;
-        }
+        OskOutcome::Hide => {}
         OskOutcome::Nothing => {}
     }
 }

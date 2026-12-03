@@ -55,153 +55,139 @@ pub struct UiActionParams<'w, 's> {
     commands: Commands<'w, 's>,
 }
 
-#[allow(clippy::too_many_lines)]
-pub fn translate_ui_actions(params: UiActionParams) {
-    let UiActionParams {
-        mut actions,
-        mut stage,
-        mut system,
-        mut osk_cmd,
-        mut input,
-        mut control,
-        mut notification_panel,
-        mut menu,
-        mut launchpad,
-        mut app_list,
-        mut window_list,
-        mut switcher,
-        mut osd,
-        mut power_menu,
-        mut reveal,
-        mut notifications,
-        mut banner,
-        mut internal_focus,
-        mut password_draft,
-        mut status,
-        mut rotation,
-        mut osk,
-        mut ops,
-        fields,
-        stages,
-        window_states,
-        mut commands,
-    } = params;
-    let mut messages = Vec::new();
-    for message in actions.read() {
-        messages.push(message.clone());
+impl UiActionParams<'_, '_> {
+    fn take_actions(&mut self) -> Vec<UiActionMsg> {
+        self.actions.read().cloned().collect()
     }
-    for message in messages {
+
+    fn dispatch_stage_and_panel(&mut self, message: &UiActionMsg) -> bool {
         let output = message.output;
         let opened_by = message.opened_by;
         if handle_stage_actions(
             message.clone(),
             output,
             opened_by,
-            &mut switcher,
-            &mut ops,
-            &mut stage,
-            &mut input,
+            &mut self.switcher,
+            &mut self.ops,
+            &mut self.stage,
+            &mut self.input,
         ) {
-            continue;
+            return true;
         }
-        if handle_panel_actions(
+        handle_panel_actions(
             message.clone(),
             output,
             opened_by,
-            &mut control,
-            &mut notification_panel,
-            &mut menu,
-            &mut status,
-            &mut osk,
-            &mut ops,
-            &stages,
-            &window_states,
-        ) {
-            continue;
-        }
+            &mut self.control,
+            &mut self.notification_panel,
+            &mut self.menu,
+            &mut self.status,
+            &mut self.osk,
+            &mut self.ops,
+            &self.stages,
+            &self.window_states,
+        )
+    }
+
+    fn dispatch_system(&mut self, message: &UiActionMsg) -> bool {
+        let output = message.output;
+        let opened_by = message.opened_by;
         if handle_network_actions(
             message.clone(),
             output,
             opened_by,
-            &mut control,
-            &mut internal_focus,
-            &mut password_draft,
-            &mut status,
-            &mut osk,
-            &mut ops,
-            &fields,
-            &mut commands,
+            &mut self.control,
+            &mut self.internal_focus,
+            &mut self.password_draft,
+            &mut self.status,
+            &mut self.osk,
+            &mut self.ops,
+            &self.fields,
+            &mut self.commands,
         ) {
-            continue;
+            return true;
         }
         if handle_system_actions(
             message.clone(),
             output,
             opened_by,
-            &mut osd,
-            &mut banner,
-            &mut status,
-            &mut rotation,
-            &mut osk,
-            &mut ops,
-            &mut system,
+            &mut self.osd,
+            &mut self.banner,
+            &mut self.status,
+            &mut self.rotation,
+            &mut self.osk,
+            &mut self.ops,
+            &mut self.system,
         ) {
-            continue;
+            return true;
         }
-        if handle_notification_actions(
+        handle_notification_actions(
             message.clone(),
             output,
             opened_by,
-            &mut notifications,
-            &mut banner,
-            &mut ops,
-        ) {
-            continue;
-        }
+            &mut self.notifications,
+            &mut self.banner,
+            &mut self.ops,
+        )
+    }
+
+    fn dispatch_overlays(&mut self, message: &UiActionMsg) -> bool {
+        let output = message.output;
+        let opened_by = message.opened_by;
         if handle_launchpad_actions(
             message.clone(),
             output,
             opened_by,
-            &mut control,
-            &mut notification_panel,
-            &mut menu,
-            &mut launchpad,
-            &mut app_list,
-            &mut window_list,
-            &mut ops,
+            &mut self.control,
+            &mut self.notification_panel,
+            &mut self.menu,
+            &mut self.launchpad,
+            &mut self.app_list,
+            &mut self.window_list,
+            &mut self.ops,
         ) {
-            continue;
+            return true;
         }
         if handle_power_actions(
             message.clone(),
             output,
             opened_by,
-            &mut power_menu,
-            &mut system,
+            &mut self.power_menu,
+            &mut self.system,
         ) {
-            continue;
+            return true;
         }
         if handle_osk_actions(
             message.clone(),
             output,
             opened_by,
-            &mut osd,
-            &mut osk,
-            &mut ops,
-            &mut osk_cmd,
+            &mut self.osd,
+            &mut self.osk,
+            &mut self.ops,
+            &mut self.osk_cmd,
         ) {
-            continue;
+            return true;
         }
-        if handle_osd_actions(
+        handle_osd_actions(
             message.clone(),
             output,
             opened_by,
-            &mut osd,
-            &mut reveal,
-            &mut ops,
-        ) {
+            &mut self.osd,
+            &mut self.reveal,
+            &mut self.ops,
+        )
+    }
+}
+
+pub fn translate_ui_actions(mut params: UiActionParams) {
+    for message in params.take_actions() {
+        if params.dispatch_stage_and_panel(&message) {
             continue;
         }
+        if params.dispatch_system(&message) {
+            continue;
+        }
+        let _ = params.dispatch_overlays(&message);
     }
 }
 

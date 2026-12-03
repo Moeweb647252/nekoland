@@ -146,9 +146,9 @@ pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity) 
 
 pub(super) fn note_window_interaction(
     state: &mut Nekoland,
-    output: Entity,
-    x: f64,
-    y: f64,
+    _output: Entity,
+    _x: f64,
+    _y: f64,
     surface: &WlSurface,
 ) {
     let mut root = surface.clone();
@@ -166,51 +166,9 @@ pub(super) fn note_window_interaction(
     {
         entity = parent;
     }
-    let Some(mode) = state
-        .shell
-        .world()
-        .get::<OutputStage>(output)
-        .map(|stage| stage.0.mode.clone())
-    else {
-        return;
-    };
-    match &mode {
-        StageMode::Canvas | StageMode::Single(_) => {
-            state
-                .shell
-                .send(nekoland_shell::policy::ClientMsg::Focus(entity));
-        }
-        StageMode::Split { first, second, .. } => {
-            let point = ShellPoint::new(x, y);
-            let side = [*first, *second].into_iter().find_map(|window| {
-                state
-                    .shell
-                    .world()
-                    .get::<LayoutRect>(window)
-                    .filter(|rect| {
-                        ShellRect::new(rect.0.x, rect.0.y, rect.0.width, rect.0.height)
-                            .contains(point)
-                    })
-                    .map(|_| window)
-            });
-            if let Some(window) = side {
-                state
-                    .shell
-                    .send(nekoland_shell::policy::StageCmd::FocusSide {
-                        output,
-                        side: if window == *first {
-                            Side::First
-                        } else {
-                            Side::Second
-                        },
-                    });
-            }
-        }
-        StageMode::Overview { .. } => {}
-    }
     state
         .shell
-        .send(nekoland_shell::policy::ClientMsg::Focus(entity));
+        .send(nekoland_shell::policy::ClientMsg::InteractedWith(entity));
 }
 
 pub(crate) fn focus_under(

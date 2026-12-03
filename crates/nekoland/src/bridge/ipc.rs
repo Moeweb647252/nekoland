@@ -420,8 +420,6 @@ impl Nekoland {
             output,
             window: entity,
         });
-        crate::bridge::raise_window(self, entity);
-        crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(entity));
         nekoland_ipc::Response::empty(id)
     }
 
@@ -454,8 +452,6 @@ impl Nekoland {
             ratio,
             focus: None,
         });
-        crate::bridge::raise_window(self, first);
-        crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(first));
         nekoland_ipc::Response::empty(id)
     }
 

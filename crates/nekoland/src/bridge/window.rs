@@ -1,13 +1,5 @@
 use super::*;
 
-pub(crate) fn set_keyboard_focus(state: &mut Nekoland, target: FocusTarget) {
-    if let FocusTarget::Window(entity) = target {
-        state
-            .shell
-            .send(nekoland_shell::policy::ClientMsg::Focus(entity));
-    }
-}
-
 pub(crate) fn close_window(state: &mut Nekoland, entity: Entity) {
     if let Some(toplevel) = state.handles.toplevels.get(&entity) {
         toplevel.send_close();
@@ -57,17 +49,7 @@ pub(crate) fn focus_window(state: &mut Nekoland, entity: Entity) {
     };
     state
         .shell
-        .send(nekoland_shell::policy::ClientMsg::Focus(entity));
-    state
-        .shell
-        .send(nekoland_shell::policy::ClientMsg::Raised(entity));
-    set_keyboard_focus(state, FocusTarget::Window(entity));
-}
-
-pub(crate) fn raise_window(state: &mut Nekoland, entity: Entity) {
-    state
-        .shell
-        .send(nekoland_shell::policy::ClientMsg::Raised(entity));
+        .send(nekoland_shell::policy::ClientMsg::InteractedWith(entity));
 }
 
 pub(crate) fn move_window(
@@ -89,9 +71,10 @@ pub(crate) fn move_window(
     let old_output = state.shell.world().get::<OnOutput>(entity).map(|on| on.0);
     state
         .shell
-        .send(nekoland_shell::policy::ClientMsg::MoveToOutput(
-            entity, target,
-        ));
+        .send(nekoland_shell::policy::StageCmd::MoveToOutput {
+            window: entity,
+            output: target,
+        });
     if let Some(old) = old_output {
         state.queue_redraw(old);
     }

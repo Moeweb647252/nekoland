@@ -57,10 +57,11 @@
     协议写方法收口到 `sync_*`、计时器回到 bin、Shell 写 API 白名单等于 02 §6 的表。
     内置界面其余显式 `queue_redraw` 也已在 U0-21 收口到 `ExportSet::Damage`，
     只保留后端事实原因。
-  - 2026-12-04 U0 完成：U0-15 到 U0-24 的白名单、函数拆分、ECS 调度、手势、
-    协议事件、计时器和重画来源验收都已通过；真机上打开、拖动窗口和底边上滑时
-    标题栏与内容贴合，静止 5 秒无额外重画或 timer。数据见 `docs/metrics.md`
-    的“U0 完成：标题栏和底边真机验收”。
+  - 2026-12-04 U0 完成审计：补齐了 `KeyAction`、`ClientMsg` 事实集、shell
+    的窗口 raise/move-to-output，以及最后一处 `clippy::too_many_lines` 豁免。
+    代码和全部测试已经通过；真机上此前已验证打开、拖动窗口和底边上滑时标题栏
+    与内容贴合，但审计后的二进制还要在设备从 Android 切回 Debian 后重部署复测。
+    数据见 `docs/metrics.md` 的“U0 完成审计补充”。
 
 ## 1. 前提
 

@@ -651,14 +651,6 @@ fn configured_binding(
     })
 }
 
-fn focused_window(state: &Nekoland, output: Entity) -> Option<Entity> {
-    state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::OutputStage>(output)
-        .and_then(|stage| stage.0.mode.focused())
-}
-
 fn dismiss_shell_panels(state: &mut Nekoland) -> bool {
     let output = state
         .outputs
@@ -698,111 +690,7 @@ fn dismiss_shell_panels(state: &mut Nekoland) -> bool {
 }
 
 fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction) {
-    use nekoland_config::BindingAction;
-    match action {
-        BindingAction::Close => {
-            let target = state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::KeyboardFocus>()
-                .copied()
-                .unwrap_or_default();
-            if let FocusTarget::Window(window) = target.0 {
-                close_window(state, window);
-            }
-        }
-        BindingAction::Launchpad => {
-            let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-                return;
-            };
-            let opened_by = state.ui.last_input(output);
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by,
-                action: ui::UiAction::OpenLaunchpad,
-            });
-        }
-        BindingAction::WindowList => {
-            let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-                return;
-            };
-            let opened_by = state.ui.last_input(output);
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by,
-                action: ui::UiAction::Overview,
-            });
-        }
-        BindingAction::Switcher => {
-            // Tab is handled before the generic binding table so Shift+Tab
-            // and modifier release work while the switcher is held open.
-        }
-        BindingAction::Maximize => send_focused_stage(state, |output, window| {
-            nekoland_shell::policy::StageCmd::Maximize { output, window }
-        }),
-        BindingAction::Restore => send_focused_stage(state, |output, window| {
-            nekoland_shell::policy::StageCmd::Restore { output, window }
-        }),
-        BindingAction::SnapLeft | BindingAction::SnapRight => {
-            let side = if matches!(action, BindingAction::SnapLeft) {
-                Side::First
-            } else {
-                Side::Second
-            };
-            send_focused_stage(state, |output, window| {
-                nekoland_shell::policy::StageCmd::Snap {
-                    output,
-                    window,
-                    side,
-                }
-            })
-        }
-        BindingAction::Center => send_focused_stage(state, |output, window| {
-            nekoland_shell::policy::StageCmd::CenterWindow { output, window }
-        }),
-        BindingAction::PanLeft
-        | BindingAction::PanRight
-        | BindingAction::PanUp
-        | BindingAction::PanDown => {
-            let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-                return;
-            };
-            let screen = state
-                .shell
-                .world()
-                .get::<OutputMode>(output)
-                .map(|mode| mode.logical_size())
-                .unwrap_or_default();
-            let (dx, dy) = match action {
-                BindingAction::PanLeft => (-screen.width, 0.0),
-                BindingAction::PanRight => (screen.width, 0.0),
-                BindingAction::PanUp => (0.0, -screen.height),
-                BindingAction::PanDown => (0.0, screen.height),
-                _ => (0.0, 0.0),
-            };
-            state
-                .shell
-                .send(nekoland_shell::policy::OwnedPointer::Axis {
-                    output,
-                    delta: ShellPoint::new(-dx, -dy),
-                });
-        }
-    }
-}
-
-fn send_focused_stage(
-    state: &mut Nekoland,
-    command: impl Fn(Entity, Entity) -> nekoland_shell::policy::StageCmd,
-) {
-    let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-        return;
-    };
-    let Some(window) = focused_window(state, output) else {
-        return;
-    };
-    state.shell.send(command(output, window));
+    state.shell.send(nekoland_shell::policy::KeyAction(action));
 }
 
 pub(crate) fn inject_pointer(

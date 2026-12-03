@@ -478,9 +478,6 @@ impl Nekoland {
         match result {
             Ok((added, removed)) => {
                 for name in removed {
-                    if let Some(entity) = self.outputs.output_entities.get(&name).copied() {
-                        self.move_windows_off_output(entity);
-                    }
                     self.unregister_output(&name);
                 }
                 for name in added {
@@ -504,9 +501,6 @@ impl Nekoland {
             })
             .unwrap_or_default();
         for name in names {
-            if let Some(entity) = self.outputs.output_entities.get(&name).copied() {
-                self.move_windows_off_output(entity);
-            }
             self.unregister_output(&name);
         }
         if let Some(tty) = self.backend.tty_mut() {
@@ -568,41 +562,6 @@ impl Nekoland {
                 let Nekoland { shell, runtime, .. } = self;
                 runtime.ui.remove_output(entity);
                 shell.despawn(entity);
-            }
-        }
-    }
-
-    fn move_windows_off_output(&mut self, removed: Entity) {
-        let Some(target) = self
-            .outputs
-            .iter()
-            .find(|(entity, _)| *entity != removed)
-            .and_then(|(entity, _)| {
-                self.shell
-                    .world()
-                    .get::<nekoland_shell::components::OutputInfo>(*entity)
-                    .map(|info| info.name.clone())
-            })
-        else {
-            return;
-        };
-        let windows = self
-            .shell
-            .world()
-            .get::<OutputStage>(removed)
-            .map(|stage| {
-                let mut windows = stage.0.mode.windows();
-                for recent in &stage.0.recents {
-                    windows.extend(recent.windows());
-                }
-                windows.sort_unstable();
-                windows.dedup();
-                windows
-            })
-            .unwrap_or_default();
-        for window in windows {
-            if let Err(error) = crate::bridge::move_window(self, window, &target) {
-                tracing::warn!(%error, "failed to move window off removed output");
             }
         }
     }

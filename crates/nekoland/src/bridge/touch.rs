@@ -184,13 +184,16 @@ fn overview_card_to_split(
         (foreground, dragged, Side::Second)
     };
     crate::transaction::finish(state, "superseded by card split");
-    state.shell.send(nekoland_shell::policy::StageCmd::Split {
+    perform_ui_action(
+        state,
         output,
-        first,
-        second,
-        ratio: nekoland_shell::stage::Ratio::ONE_HALF,
-        focus: Some(focused),
-    });
+        ui::UiAction::RestoreSplit {
+            first,
+            second,
+            ratio: nekoland_shell::stage::Ratio::ONE_HALF,
+            focused,
+        },
+    );
 }
 
 pub(super) fn inject_touch(

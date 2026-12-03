@@ -125,6 +125,7 @@ fn add_messages(app: &mut App) {
     app.add_message::<time::TimerFired>()
         .add_message::<policy::SystemMsg>()
         .add_message::<policy::UiActionMsg>()
+        .add_message::<policy::KeyAction>()
         .add_message::<policy::UserActivity>()
         .add_message::<policy::OwnedTouch>()
         .add_message::<policy::OwnedPointer>()
@@ -210,7 +211,9 @@ fn add_update_systems(app: &mut App) {
     )
     .add_systems(
         bevy_app::Update,
-        policy::translate_ui_actions.in_set(PolicySet::Input),
+        (policy::handle_key_actions, policy::translate_ui_actions)
+            .chain()
+            .in_set(PolicySet::Input),
     )
     .add_systems(
         bevy_app::Update,

@@ -120,7 +120,6 @@ pub enum DbusRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     FocusKeyboard(FocusTarget),
-    FocusWindow(Entity),
     CloseWindow(Entity),
     Spawn(SpawnRequest),
     ArmTimer(TimerKey, Duration),

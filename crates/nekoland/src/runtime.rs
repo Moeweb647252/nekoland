@@ -177,7 +177,6 @@ fn enter_mapped_window(state: &mut Nekoland, entity: Entity) -> bool {
     state
         .shell
         .send(nekoland_shell::policy::ClientMsg::Mapped(entity));
-    crate::bridge::raise_window(state, entity);
     if state
         .shell
         .world()

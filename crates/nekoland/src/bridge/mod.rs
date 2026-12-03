@@ -38,7 +38,6 @@ use bevy_ecs::prelude::{Entity, With, Without};
 use nekoland_ipc::InjectCommand;
 use nekoland_shell::{
     components::*,
-    focus::FocusTarget,
     geometry::{Point as ShellPoint, Rect as ShellRect, Size as ShellSize},
     gesture::{TouchPhase, TouchSlot},
     stage::{Side, StageKind, StageMode},
@@ -139,9 +138,8 @@ pub(crate) use ui_input::{
     touch_event, touch_long_press,
 };
 pub(crate) use window::{
-    close_window, finish_pending_rotation, focus_window, move_window, raise_window,
-    request_rotation, rotate_output, set_fullscreen, set_keyboard_focus, set_output_power,
-    update_foreign_toplevel,
+    close_window, finish_pending_rotation, focus_window, move_window, request_rotation,
+    rotate_output, set_fullscreen, set_output_power, update_foreign_toplevel,
 };
 use window_list::build_window_list;
 
