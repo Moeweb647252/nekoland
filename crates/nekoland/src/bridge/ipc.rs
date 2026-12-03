@@ -133,7 +133,17 @@ impl Nekoland {
                     .get_resource::<nekoland_shell::Rotation>()
                     .unwrap_or(&nekoland_shell::Rotation::default());
                 rotation.locked = on;
-                self.shell.set_rotation(rotation);
+                let output = self
+                    .outputs
+                    .first()
+                    .map(|(entity, _)| *entity)
+                    .unwrap_or(Entity::PLACEHOLDER);
+                self.shell.send(nekoland_shell::policy::UiActionMsg {
+                    output,
+                    surface: None,
+                    opened_by: nekoland_shell::ui::InputKind::Pointer,
+                    action: nekoland_shell::ui::UiAction::SetRotationLock(rotation.locked),
+                });
                 nekoland_ipc::Response::empty(id)
             }
             Command::Dump => nekoland_ipc::Response::ok(id, self.dump_world()),
@@ -169,15 +179,20 @@ impl Nekoland {
         id: u64,
         command: nekoland_ipc::OskCommand,
     ) -> nekoland_ipc::Response {
-        let Some(output) = self.outputs.first().map(|(entity, _)| *entity) else {
+        if self.outputs.is_empty() {
             return nekoland_ipc::Response::err(id, "no outputs");
-        };
-        match command {
-            nekoland_ipc::OskCommand::Show => self.shell.osk_manual_show(),
-            nekoland_ipc::OskCommand::Hide => self.shell.osk_manual_hide(),
-            nekoland_ipc::OskCommand::Toggle => self.shell.osk_manual_toggle(),
         }
-        crate::bridge::refresh_osk_work_area(self, output);
+        match command {
+            nekoland_ipc::OskCommand::Show => {
+                self.shell.send(nekoland_shell::policy::OskCmd::Show);
+            }
+            nekoland_ipc::OskCommand::Hide => {
+                self.shell.send(nekoland_shell::policy::OskCmd::Hide);
+            }
+            nekoland_ipc::OskCommand::Toggle => {
+                self.shell.send(nekoland_shell::policy::OskCmd::Toggle);
+            }
+        }
         self.queue_all_outputs();
         nekoland_ipc::Response::empty(id)
     }
@@ -225,7 +240,10 @@ impl Nekoland {
     pub(crate) fn reload_config(&mut self) -> Result<(), String> {
         let config = nekoland_config::load(self.paths.output_config.as_deref())
             .map_err(|error| error.to_string())?;
-        self.shell.apply_config(config.clone());
+        self.shell
+            .send(nekoland_shell::policy::SystemMsg::ConfigReloaded(
+                config.clone(),
+            ));
         crate::loader::reload_fonts(self, config.ui.font.clone(), config.ui.font_cjk.clone());
         self.reload_keyboard(&config);
         self.apply_output_config(&config)?;

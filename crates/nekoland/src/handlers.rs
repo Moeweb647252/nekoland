@@ -63,7 +63,35 @@ impl SeatHandler for Nekoland {
         seat.text_input().with_focused_text_input(|_, _| {
             text_inputs += 1;
         });
-        let changed = self.shell.set_osk_text_input_presence(text_inputs > 0);
+        let changed = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::osk::Osk>()
+            .is_none_or(|osk| osk.focused_has_text_input != (text_inputs > 0));
+        let message = if text_inputs > 0 {
+            let physical_keyboard = self
+                .shell
+                .world()
+                .get_resource::<nekoland_shell::components::InputDevices>()
+                .is_some_and(|devices| devices.has_physical_keyboard());
+            let tablet_mode = self
+                .shell
+                .world()
+                .get_resource::<nekoland_shell::components::InputDevices>()
+                .is_some_and(|devices| devices.tablet_mode);
+            nekoland_shell::policy::SystemMsg::Osk(
+                nekoland_shell::policy::OskMsg::ContentActivated {
+                    content: nekoland_shell::osk::OskContentType::default(),
+                    physical_keyboard,
+                    tablet_mode,
+                },
+            )
+        } else {
+            nekoland_shell::policy::SystemMsg::Osk(
+                nekoland_shell::policy::OskMsg::ContentDeactivated,
+            )
+        };
+        self.shell.send(message);
         if changed {
             crate::bridge::refresh_osk_work_area(
                 self,
@@ -147,14 +175,27 @@ pub(crate) fn sync_layer_work_area(state: &mut Nekoland, output_entity: Entity) 
     };
     let zone = layer_map_for_output(output).non_exclusive_zone();
     tracing::debug!(?zone, "layer exclusive zone updated");
-    let area = nekoland_shell::geometry::Rect::new(
+    let raw = nekoland_shell::geometry::Rect::new(
         zone.loc.x as f64,
         zone.loc.y as f64,
         zone.size.w as f64,
         zone.size.h as f64,
     );
-    state.shell.sync_exclusive_zone(output_entity, area);
-    crate::bridge::refresh_work_area(state, output_entity, "layer exclusive zone");
+    let (mode, position) = {
+        let world = state.shell.world();
+        (
+            world
+                .get::<nekoland_shell::components::OutputMode>(output_entity)
+                .cloned(),
+            world
+                .get::<nekoland_shell::components::OutputPosition>(output_entity)
+                .map(|position| position.0)
+                .unwrap_or_default(),
+        )
+    };
+    if let Some(mode) = mode {
+        state.shell.sync_output(output_entity, mode, raw, position);
+    }
 }
 
 fn ensure_layer_configured(state: &mut Nekoland, surface: &WlSurface) {
@@ -254,7 +295,8 @@ impl XdgShellHandler for Nekoland {
         let entity = self.shell.spawn_window();
         self.handles.windows.insert(entity, window);
         self.handles.toplevels.insert(entity, surface.clone());
-        self.shell.sync_output_assignment(entity, output);
+        self.shell
+            .sync_window(entity, Some(output), "", "", None, None, None, false);
         runtime::set_surface_entity(surface.wl_surface(), entity);
         smithay::wayland::compositor::add_pre_commit_hook::<Nekoland, _>(
             surface.wl_surface(),
@@ -312,10 +354,8 @@ impl XdgShellHandler for Nekoland {
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         if let Some(entity) = runtime::entity_for_toplevel(self, &surface) {
-            self.shell.set_unmapped(entity, true);
-            if let Some(output) = self.shell.world().get::<OnOutput>(entity).map(|on| on.0) {
-                self.shell.remove_from_stage(output, entity);
-            }
+            self.shell
+                .send(nekoland_shell::policy::ClientMsg::MinimizeRequest(entity));
         }
     }
 
@@ -353,7 +393,6 @@ impl XdgShellHandler for Nekoland {
             .get::<OnOutput>(entity)
             .map(|on| on.0)
             .unwrap_or(Entity::PLACEHOLDER);
-        self.shell.remove_from_stage(output, entity);
         if let Some(handle) = self.session.foreign_toplevels.remove(&entity) {
             self.proto.foreign_toplevels.remove_toplevel(&handle);
         }
@@ -383,56 +422,28 @@ fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
     use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{
         State, WmCapabilities,
     };
-    let output = state.outputs.first().map(|(entity, _)| *entity);
-    let (size, bounds, x, y) = output
-        .and_then(|entity| {
-            let world = state.shell.world();
-            let area = world.get::<WorkArea>(entity)?;
-            let viewport = world
-                .get::<CanvasViewport>(entity)
-                .copied()
-                .unwrap_or_default();
-            let width = (area.0.width * 0.72).clamp(320.0, (area.0.width - 48.0).max(320.0));
-            let height = (area.0.height * 0.62).clamp(240.0, (area.0.height - 48.0).max(240.0));
-            Some((
+    let entity = runtime::entity_for_toplevel(state, surface);
+    let (size, bounds, at) = entity
+        .and_then(|entity| state.shell.initial_configure(entity))
+        .map(|(size, bounds, at)| {
+            (
                 smithay::utils::Size::<i32, Logical>::from((
-                    width.round().max(1.0) as i32,
-                    height.round().max(1.0) as i32,
+                    size.width.trunc().max(1.0) as i32,
+                    size.height.trunc().max(1.0) as i32,
                 )),
                 smithay::utils::Size::<i32, Logical>::from((
-                    area.0.width.max(1.0) as i32,
-                    area.0.height.max(1.0) as i32,
+                    bounds.width.round().max(1.0) as i32,
+                    bounds.height.round().max(1.0) as i32,
                 )),
-                viewport.x + area.0.x + (area.0.width - width) * 0.5,
-                viewport.y + area.0.y + (area.0.height - height) * 0.5,
-            ))
+                at,
+            )
         })
         .unwrap_or((
             smithay::utils::Size::from((576, 496)),
             smithay::utils::Size::from((800, 600)),
-            112.0,
-            52.0,
+            nekoland_shell::geometry::Point::new(112.0, 52.0),
         ));
-    let title_height = output
-        .map(|entity| {
-            let world = state.shell.world();
-            let touchscreen = world.get_resource::<InputDevices>().is_some_and(|devices| {
-                devices
-                    .touchscreens
-                    .values()
-                    .any(|mapped| *mapped == entity)
-            });
-            let density = world
-                .get_resource::<nekoland_shell::ShellConfig>()
-                .map(|config| nekoland_shell::ui::Density::resolve(&config.0, touchscreen, false))
-                .unwrap_or(nekoland_shell::ui::Density::Compact);
-            nekoland_shell::ui::UiMetrics::of(density).title_bar_height as f64
-        })
-        .unwrap_or(36.0);
-    let client_size = smithay::utils::Size::<i32, Logical>::from((
-        size.w,
-        (size.h as f64 - title_height).max(1.0).round() as i32,
-    ));
+    let client_size = size;
     surface.with_pending_state(|pending| {
         pending.size = Some(client_size);
         pending.bounds = Some(bounds);
@@ -442,33 +453,6 @@ fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
         pending.states.set(State::Activated);
     });
     surface.send_configure();
-    if let Some(entity) = runtime::entity_for_toplevel(state, surface) {
-        let states = TargetStates {
-            activated: true,
-            ..TargetStates::default()
-        };
-        let rect = nekoland_shell::geometry::Rect::new(x, y, size.w as f64, size.h as f64);
-        let output = state
-            .shell
-            .world()
-            .get::<OnOutput>(entity)
-            .map(|on| on.0)
-            .unwrap_or(Entity::PLACEHOLDER);
-        let viewport = state
-            .shell
-            .world()
-            .get::<CanvasViewport>(output)
-            .copied()
-            .unwrap_or_default();
-        let screen = nekoland_shell::geometry::Rect::new(
-            rect.x - viewport.x,
-            rect.y - viewport.y,
-            rect.width,
-            rect.height,
-        );
-        state
-            .shell
-            .set_initial_window_layout(entity, states, rect, screen);
-    }
+    let _ = at;
     let _ = WmCapabilities::Fullscreen;
 }

@@ -91,8 +91,18 @@ fn active_internal_surface(state: &Nekoland, output: Entity) -> Option<Entity> {
 }
 
 pub(crate) fn switch_top_bar_menu(state: &mut Nekoland, output: Entity, delta: isize) -> bool {
-    let switched = state.shell.switch_menu(output, delta);
+    let switched = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::TopBarMenu>()
+        .is_some_and(|menu| menu.open.is_some());
     if switched {
+        state.shell.send(nekoland_shell::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: state.ui.last_input(output),
+            action: nekoland_shell::ui::UiAction::SwitchTopBarMenu(delta),
+        });
         state.queue_redraw(output);
     }
     switched

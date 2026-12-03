@@ -7,26 +7,25 @@ use std::time::Duration;
 use crate::{
     ControlCenter,
     apps::Launchpad,
-    components::{InputDevices, PowerLevel, Rotation},
+    components::InputDevices,
     ops::{Op, PendingOps, TimerKey},
     system::{
-        Notification, NotificationBanner, NotificationCenter, NotificationPanel, Power, PowerState,
+        NotificationBanner, NotificationCenter, NotificationPanel, Power, PowerState,
         StatusBarReveal, SystemStatus,
     },
     ui::{InputKind, Osd, PowerMenu, TopBarMenu},
 };
 
-use super::{
-    ClientMsg, EdgeGestureStart, Gestures, InputDeviceMsg, OskMsg, StageCmd, SwitcherMsg,
-    SystemMsg, UserActivity,
-};
+use super::{ClientMsg, Gestures, InputDeviceMsg, OskMsg, StageCmd, SystemMsg, UserActivity};
+use crate::switcher::SwitcherMsg;
 
 pub fn ingest_power_messages(
     mut messages: MessageReader<SystemMsg>,
     mut input: ResMut<super::SystemInput>,
     mut power: ResMut<Power>,
+    mut session: ResMut<crate::system::SessionLock>,
     mut devices: ResMut<InputDevices>,
-    mut menu: ResMut<PowerMenu>,
+    menu: ResMut<PowerMenu>,
     mut launchpad: ResMut<Launchpad>,
     mut control: ResMut<ControlCenter>,
     mut notification: ResMut<NotificationPanel>,
@@ -46,27 +45,99 @@ pub fn ingest_power_messages(
                 ));
             }
             SystemMsg::PowerButton { pressed: false } => {
-                if input.power_button_down && !input.power_hold_fired {
-                    ops.push(Op::PowerTap);
+                if input.power_button_down && !input.power_hold_fired && !menu.open {
+                    toggle_power(&mut power, &config, &mut ops);
                 }
                 input.power_button_down = false;
                 input.power_hold_fired = false;
                 ops.push(Op::DisarmTimer(TimerKey::PowerButtonHold));
             }
-            SystemMsg::PowerButtonTap => {
-                if !menu.open {
-                    ops.push(Op::PowerTap);
-                }
-            }
-            SystemMsg::TabletMode(on) => devices.tablet_mode = *on,
             SystemMsg::Lid(closed) => {
                 devices.lid_closed = *closed;
                 if *closed {
+                    power.state = PowerState::Off;
                     ops.push(Op::SetPower(PowerState::Off));
                 } else if power.state == PowerState::Off {
+                    power.state = PowerState::Active;
                     ops.push(Op::SetPower(PowerState::Active));
                 }
             }
+            SystemMsg::PowerInhibited(inhibited) => power.inhibited = *inhibited,
+            SystemMsg::PrepareForSleep(sleeping) => {
+                if *sleeping {
+                    if config.0.power.lock_on_off
+                        && !config.0.lock.command.is_empty()
+                        && session.state == crate::system::LockState::Unlocked
+                    {
+                        ops.push(Op::StartLocker);
+                    }
+                    power.state = PowerState::Suspending;
+                    ops.push(Op::SetPower(PowerState::Suspending));
+                } else if matches!(power.state, PowerState::Off | PowerState::Suspending) {
+                    power.state = PowerState::Active;
+                    ops.push(Op::SetPower(PowerState::Active));
+                }
+            }
+            SystemMsg::Lock(message) => {
+                session.state = match message {
+                    super::LockMsg::Locking => crate::system::LockState::Locking,
+                    super::LockMsg::Locked => crate::system::LockState::Locked,
+                    super::LockMsg::Unlocked => crate::system::LockState::Unlocked,
+                    super::LockMsg::LockerDied => crate::system::LockState::LockerDied,
+                };
+                if matches!(message, super::LockMsg::Locking | super::LockMsg::Locked) {
+                    control.open = false;
+                    control.progress = 0.0;
+                    launchpad.open = false;
+                    launchpad.set_progress(0.0);
+                    notification.open = false;
+                    notification.progress = 0.0;
+                    top_bar.close();
+                    window_list.progress = 0.0;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn ingest_config_messages(
+    mut messages: MessageReader<SystemMsg>,
+    mut config: ResMut<crate::ShellConfig>,
+) {
+    for message in messages.read() {
+        if let SystemMsg::ConfigReloaded(next) = message {
+            config.set_if_neq(crate::ShellConfig(next.clone()));
+        }
+    }
+}
+
+pub fn ingest_rotation_messages(
+    mut messages: MessageReader<SystemMsg>,
+    mut rotation: ResMut<crate::components::Rotation>,
+) {
+    for message in messages.read() {
+        if let SystemMsg::Rotation(transform) = message {
+            rotation.set_if_neq(crate::components::Rotation {
+                sensor: Some(*transform),
+                target: Some(*transform),
+                ..*rotation
+            });
+        }
+    }
+}
+
+pub fn ingest_input_messages(
+    mut messages: MessageReader<SystemMsg>,
+    mut input: ResMut<super::SystemInput>,
+    mut launchpad: ResMut<Launchpad>,
+    mut control: ResMut<ControlCenter>,
+    mut notification: ResMut<NotificationPanel>,
+    mut top_bar: ResMut<TopBarMenu>,
+    mut window_list: ResMut<crate::components::WindowListState>,
+) {
+    for message in messages.read() {
+        match message {
             SystemMsg::SuperPressed => {
                 input.super_pressed = true;
                 input.super_used = false;
@@ -102,6 +173,11 @@ pub fn ingest_device_messages(
 ) {
     for message in messages.read() {
         match message {
+            SystemMsg::TabletMode(on) => {
+                if devices.tablet_mode != *on {
+                    devices.tablet_mode = *on;
+                }
+            }
             SystemMsg::InputDevice(InputDeviceMsg::KeyboardAdded(id)) => {
                 devices.keyboards.insert(id.clone());
             }
@@ -122,6 +198,19 @@ pub fn ingest_device_messages(
     }
 }
 
+fn toggle_power(power: &mut Power, config: &crate::ShellConfig, ops: &mut PendingOps) {
+    let next = if matches!(power.state, PowerState::Off | PowerState::Suspending) {
+        PowerState::Active
+    } else {
+        PowerState::Off
+    };
+    power.state = next;
+    ops.push(Op::SetPower(next));
+    if next == PowerState::Off && config.0.power.lock_on_off && !config.0.lock.command.is_empty() {
+        ops.push(Op::StartLocker);
+    }
+}
+
 pub fn ingest_status_messages(
     mut messages: MessageReader<SystemMsg>,
     mut system: ResMut<SystemStatus>,
@@ -133,11 +222,6 @@ pub fn ingest_status_messages(
             SystemMsg::Bluetooth(bluetooth) => system.bluetooth = bluetooth.clone(),
             SystemMsg::Volume(volume) => system.volume = volume.clone(),
             SystemMsg::Backlight(backlight) => system.backlight = backlight.clone(),
-            SystemMsg::NetworkConnecting { ssid } => {
-                system.password_ssid = None;
-                system.network.connecting = ssid.clone();
-                system.network.error = None;
-            }
             _ => {}
         }
     }
@@ -145,50 +229,72 @@ pub fn ingest_status_messages(
 
 pub fn ingest_ui_messages(
     mut messages: MessageReader<SystemMsg>,
-    mut osd: ResMut<Osd>,
     mut banner: ResMut<NotificationBanner>,
-    mut reveal: ResMut<StatusBarReveal>,
     mut center: ResMut<NotificationCenter>,
-    clock: Res<crate::time::FrameClock>,
+    status: Res<crate::system::SystemStatus>,
+    mut ops: ResMut<PendingOps>,
 ) {
     for message in messages.read() {
         match message {
-            SystemMsg::ShowOsd { text, value, kind } => {
-                osd.visible = true;
-                osd.text = text.clone();
-                osd.value = *value;
-                osd.kind = *kind;
-            }
-            SystemMsg::ShowNotification(notification)
-            | SystemMsg::NotificationReceived(notification) => {
-                if !center.items.iter().any(|item| item.id == notification.id) {
+            SystemMsg::NotificationReceived(notification) => {
+                if let Some(existing) = center
+                    .items
+                    .iter_mut()
+                    .find(|existing| existing.id == notification.id)
+                {
+                    *existing = notification.clone();
+                } else {
                     center.items.insert(0, notification.clone());
                     center.items.truncate(50);
                 }
-                banner.visible = true;
-                banner.notification = Some(notification.clone());
+                if !status.do_not_disturb {
+                    banner.visible = true;
+                    banner.notification = Some(notification.clone());
+                    if notification.urgency < 2 {
+                        ops.push(Op::ArmTimer(
+                            TimerKey::NotificationHide,
+                            Duration::from_secs(5),
+                        ));
+                    } else {
+                        ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
+                    }
+                }
             }
-            SystemMsg::SystemNotice(text) => {
-                banner.visible = true;
-                banner.notification = Some(Notification {
-                    id: 0,
-                    app_name: "系统".to_owned(),
-                    summary: text.clone(),
-                    body: String::new(),
-                    urgency: 1,
-                    actions: Vec::new(),
-                    received: clock.now,
-                });
+            SystemMsg::BannerHover(hovered) => {
+                banner.hovered = *hovered;
+                if !banner.visible {
+                    continue;
+                }
+                if status.do_not_disturb {
+                    ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
+                    continue;
+                }
+                if banner
+                    .notification
+                    .as_ref()
+                    .is_some_and(|notification| notification.urgency < 2)
+                {
+                    if *hovered {
+                        ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
+                    } else {
+                        ops.push(Op::ArmTimer(
+                            TimerKey::NotificationHide,
+                            Duration::from_secs(5),
+                        ));
+                    }
+                }
             }
-            SystemMsg::HideNotification => {
-                banner.visible = false;
-                banner.notification = None;
-            }
-            SystemMsg::BannerHover(hovered) => banner.hovered = *hovered,
-            SystemMsg::RevealStatusBar => reveal.visible = true,
-            SystemMsg::HideStatusBar => reveal.visible = false,
             SystemMsg::NotificationClosed(id) => {
                 center.items.retain(|notification| notification.id != *id);
+                if banner
+                    .notification
+                    .as_ref()
+                    .is_some_and(|notification| notification.id == *id)
+                {
+                    banner.visible = false;
+                    banner.notification = None;
+                    ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
+                }
             }
             _ => {}
         }
@@ -198,6 +304,7 @@ pub fn ingest_ui_messages(
 pub fn ingest_osk_messages(
     mut messages: MessageReader<SystemMsg>,
     mut osk: ResMut<crate::osk::Osk>,
+    mut ops: ResMut<PendingOps>,
 ) {
     for message in messages.read() {
         let SystemMsg::Osk(message) = message else {
@@ -262,17 +369,67 @@ pub fn ingest_osk_messages(
                     }
                 }
             }
+            OskMsg::KeyPress { key, .. } => osk.set_pressed(Some(*key)),
+            OskMsg::KeyRelease { key, time } => {
+                let outcome = osk.release_key(*key, *time);
+                ops.push(Op::ApplyOskOutcome(outcome));
+            }
+            OskMsg::ClearPressed => osk.set_pressed(None),
+            OskMsg::ShowAlternates { key, screen } => {
+                let options = osk.alternates_for(*key);
+                if !options.is_empty() {
+                    let visual = crate::osk::geometry(*screen, &osk);
+                    let anchor = visual
+                        .keys
+                        .iter()
+                        .find(|item| item.id == *key)
+                        .map(|item| item.rect)
+                        .unwrap_or(visual.keyboard);
+                    osk.alternate = Some(crate::osk::AlternatePopup {
+                        key: *key,
+                        options,
+                        selected: 0,
+                        anchor,
+                    });
+                }
+            }
+            OskMsg::HighlightAlternate(index) => osk.set_alternate_selected(*index),
+            OskMsg::Move(position) => osk.position = Some(*position),
         }
     }
 }
 
-pub fn ingest_focus_messages(
+pub fn ingest_text_input_messages(
     mut messages: MessageReader<SystemMsg>,
-    mut focus: ResMut<crate::system::InternalFocus>,
+    mut fields: Query<(Entity, &mut crate::ui::UiTextField)>,
+    mut draft: ResMut<crate::ui::UiPasswordDraft>,
 ) {
     for message in messages.read() {
-        if let SystemMsg::InternalFocus(entity) = message {
-            focus.0 = *entity;
+        let SystemMsg::TextInput(message) = message else {
+            continue;
+        };
+        match message {
+            super::TextInputMsg::EditField { entity, edit } => {
+                if let Ok((_, mut field)) = fields.get_mut(*entity) {
+                    match edit {
+                        crate::ui::TextFieldEdit::Insert(text) => field.value.push_str(text),
+                        crate::ui::TextFieldEdit::Backspace => {
+                            let mut graphemes =
+                                unicode_segmentation::UnicodeSegmentation::graphemes(
+                                    field.value.as_str(),
+                                    true,
+                                )
+                                .collect::<Vec<_>>();
+                            graphemes.pop();
+                            field.value = graphemes.concat();
+                        }
+                    }
+                    if field.key.starts_with("network-password:") {
+                        draft.key = field.key.clone();
+                        draft.value = field.value.clone();
+                    }
+                }
+            }
         }
     }
 }
@@ -291,19 +448,21 @@ pub fn ingest_activity(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn ingest_client_messages(
     mut messages: MessageReader<ClientMsg>,
     mut stages: Query<&mut crate::components::OutputStage>,
-    mut windows: Query<(
+    windows: Query<(
         Entity,
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
     mut commands: Commands,
     mut stage_cmds: MessageWriter<StageCmd>,
+    mut transaction: ResMut<crate::ops::PendingTransaction>,
 ) {
     for message in messages.read() {
-        match *message {
+        match message.clone() {
             ClientMsg::Mapped(entity) => {
                 commands
                     .entity(entity)
@@ -339,6 +498,27 @@ pub fn ingest_client_messages(
                 commands
                     .entity(entity)
                     .insert(crate::components::WantsFullscreen(fullscreen));
+            }
+            ClientMsg::Modal(entity, modal) => {
+                if modal {
+                    commands.entity(entity).insert(crate::components::Modal);
+                } else {
+                    commands.entity(entity).remove::<crate::components::Modal>();
+                }
+            }
+            ClientMsg::TransactionFinished => {
+                transaction.set_if_neq(crate::ops::PendingTransaction::default());
+            }
+            ClientMsg::TransactionStarted {
+                output,
+                reason,
+                transform,
+            } => {
+                transaction.set_if_neq(crate::ops::PendingTransaction {
+                    reason: Some(reason.to_owned()),
+                    output: Some(output),
+                    output_transform: transform,
+                });
             }
             ClientMsg::MoveToOutput(entity, target) => {
                 let old = windows
@@ -458,21 +638,6 @@ pub fn ingest_switcher(
     }
 }
 
-pub fn ingest_system_notice(
-    mut messages: MessageReader<SystemMsg>,
-    mut reveal: ResMut<StatusBarReveal>,
-    mut edge: ResMut<EdgeGestureStart>,
-    mut gestures: ResMut<Gestures>,
-) {
-    for message in messages.read() {
-        match message {
-            SystemMsg::HideStatusBar => reveal.visible = false,
-            _ => {}
-        }
-    }
-    let _ = (&mut edge, &mut gestures);
-}
-
 pub fn timer_power(
     mut timers: MessageReader<crate::time::TimerFired>,
     mut input: ResMut<super::SystemInput>,
@@ -482,21 +647,28 @@ pub fn timer_power(
     config: Res<crate::ShellConfig>,
     clock: Res<crate::time::FrameClock>,
     mut ops: ResMut<PendingOps>,
+    outputs: Query<Entity, With<crate::components::OutputStage>>,
+    mut redraw: ResMut<crate::ops::RedrawRequest>,
 ) {
     for crate::time::TimerFired(key) in timers.read() {
         match key {
             TimerKey::PowerButtonHold if input.power_button_down => {
                 input.power_hold_fired = true;
                 menu.open = true;
+                queue_all_redraws(&outputs, &mut redraw);
             }
             TimerKey::TopEdgeDwell => {
                 reveal.visible = true;
+                queue_all_redraws(&outputs, &mut redraw);
                 ops.push(Op::ArmTimer(
                     TimerKey::StatusBarReveal,
                     Duration::from_secs(3),
                 ));
             }
-            TimerKey::Idle => handle_idle(&config, &clock, &mut power, &mut ops),
+            TimerKey::Idle => {
+                handle_idle(&config, &clock, &mut power, &mut ops);
+                queue_all_redraws(&outputs, &mut redraw);
+            }
             _ => {}
         }
     }
@@ -509,9 +681,12 @@ pub fn timer_ui(
     mut reveal: ResMut<StatusBarReveal>,
     mut switcher: ResMut<crate::switcher::Switcher>,
     mut ops: ResMut<PendingOps>,
+    outputs: Query<Entity, With<crate::components::OutputStage>>,
+    mut redraw: ResMut<crate::ops::RedrawRequest>,
 ) {
     for crate::time::TimerFired(key) in timers.read() {
         match key {
+            TimerKey::Clock => {}
             TimerKey::OsdHide => osd.visible = false,
             TimerKey::NotificationHide => {
                 banner.visible = false;
@@ -524,6 +699,16 @@ pub fn timer_ui(
             TimerKey::UiRepaint(entity) => ops.push(Op::UiRepaint(*entity)),
             _ => {}
         }
+        queue_all_redraws(&outputs, &mut redraw);
+    }
+}
+
+fn queue_all_redraws(
+    outputs: &Query<Entity, With<crate::components::OutputStage>>,
+    redraw: &mut crate::ops::RedrawRequest,
+) {
+    for output in outputs {
+        redraw.queue(output);
     }
 }
 

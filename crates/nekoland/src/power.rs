@@ -39,18 +39,13 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
     {
         set_last_activity(state);
     }
-    let changed = state.shell.set_power_state(next);
     let outputs: Vec<Entity> = state.outputs.iter().map(|(entity, _)| *entity).collect();
     for output in outputs {
         if next == PowerState::Off || next == PowerState::Suspending {
             if let Some(redraw) = state.outputs.redraw.get_mut(&output) {
                 *redraw = crate::bridge::RedrawState::Idle;
             }
-            crate::bridge::set_output_power(state, output, false);
         } else {
-            if previous == PowerState::Off || previous == PowerState::Suspending {
-                crate::bridge::set_output_power(state, output, true);
-            }
             state.queue_redraw(output);
         }
     }
@@ -60,44 +55,8 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
             handle.cancel(state);
         }
         state.touch_gestures = crate::bridge::TouchGestures::default();
-        suspend_windows(state, true);
-    } else {
-        suspend_windows(state, false);
     }
-    if previous != next {
-        let (dim_level, configured) = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ShellConfig>()
-            .map(|config| {
-                (
-                    config.0.power.dim_level.clamp(0.0, 1.0),
-                    config.0.power.brightness.clamp(0.0, 1.0),
-                )
-            })
-            .unwrap_or((0.3, 0.8));
-        let base = if state.power.backlight_base <= 0.0 {
-            configured
-        } else {
-            state.power.backlight_base
-        };
-        state.power.backlight_base = base;
-        let desired = match next {
-            PowerState::Active => base,
-            PowerState::Dimmed => (base * dim_level).max(0.01),
-            PowerState::Off | PowerState::Suspending => 0.0,
-        };
-        let brightness = state.shell.set_backlight_percent(desired);
-        if let Some(value) = brightness {
-            crate::dbus::send(
-                state,
-                crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::SetBrightness(value)),
-            );
-        }
-    }
-    if changed {
-        state.queue_all_outputs();
-    }
+    state.queue_all_outputs();
     sync_status_subscription(state);
     arm_idle(state);
 }
@@ -105,7 +64,6 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
 fn set_last_activity(state: &mut Nekoland) {
     let now = state.clock_now();
     state.power.last_activity = now;
-    state.shell.set_last_activity(now);
 }
 
 fn sync_status_subscription(state: &mut Nekoland) {
@@ -126,25 +84,10 @@ fn sync_status_subscription(state: &mut Nekoland) {
     );
 }
 
-fn suspend_windows(state: &mut Nekoland, suspended: bool) {
-    state.shell.set_suspended_windows(suspended);
-}
-
 pub fn prepare_for_sleep(state: &mut Nekoland, sleeping: bool) {
-    if sleeping {
-        if crate::bridge::locker_configured(state)
-            && state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::system::SessionLock>()
-                .is_some_and(|lock| lock.state == nekoland_shell::system::LockState::Unlocked)
-        {
-            crate::bridge::start_locker(state);
-        }
-        set_state(state, PowerState::Suspending);
-    } else {
-        set_state(state, PowerState::Active);
-    }
+    state
+        .shell
+        .send(nekoland_shell::policy::SystemMsg::PrepareForSleep(sleeping));
 }
 
 pub fn arm_idle(state: &mut Nekoland) {

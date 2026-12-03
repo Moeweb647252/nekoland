@@ -88,7 +88,14 @@ pub(crate) fn arm_clock_timer(state: &mut Nekoland) {
 
 pub(crate) fn update_idle_inhibition(state: &mut Nekoland) {
     let inhibited = !state.idle_inhibitors.is_empty();
-    let changed = state.shell.set_power_inhibited(inhibited);
+    let changed = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::Power>()
+        .is_none_or(|power| power.inhibited != inhibited);
+    state
+        .shell
+        .send(nekoland_shell::policy::SystemMsg::PowerInhibited(inhibited));
     if let Some(notifier) = state.idle_notifier.as_mut() {
         notifier.set_is_inhibited(inhibited);
     }

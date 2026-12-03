@@ -1,10 +1,8 @@
 //! ECS data model and pure layout helpers for compositor-drawn UI (07).
 
-mod actions;
 mod menu;
 mod metrics;
 
-pub use actions::{UiActionOutcome, apply_state_action, dismiss_menu, switch_menu};
 pub use menu::{
     MenuAnchor, MenuContext, MenuDetail, MenuModel, MenuRow, WifiMenuRow, WifiMenuState,
     WindowMenuRow, control_center_visible, menu_model, menu_order, menu_order_for_output,
@@ -225,6 +223,7 @@ pub enum UiAction {
     CloseControlCenter,
     ToggleControlCenter,
     ToggleRotationLock,
+    SetRotationLock(bool),
     ToggleWifi,
     ToggleBluetooth,
     ToggleMute,
@@ -255,6 +254,7 @@ pub enum UiAction {
     ActivatePower(PowerAction),
     ConfirmPower(PowerAction),
     CancelPower,
+    PowerMenuFocus(isize),
     OskKey(crate::osk::OskKeyId),
     OskAlternate(usize),
     OskCandidate(usize),
@@ -277,6 +277,7 @@ pub enum UiAction {
     OpenImeMenu,
     OpenWifiMenu,
     OpenBatteryMenu,
+    SwitchTopBarMenu(isize),
     OpenNotificationCenter,
     CloseNotificationCenter,
     CalendarPrevious,
@@ -445,6 +446,7 @@ pub struct UiSurfaceState<'w> {
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_lines)]
 pub fn sync_ui_surfaces(
     mut commands: Commands,
     state: UiSurfaceState,

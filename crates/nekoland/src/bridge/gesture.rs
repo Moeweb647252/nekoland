@@ -13,11 +13,12 @@ pub(super) fn apply_osk_drag(state: &mut Nekoland, drag: OskDrag, point: ShellPo
         return;
     }
     let delta = ShellPoint::new(point.x - drag.start.x, point.y - drag.start.y);
-    state
-        .shell
-        .send(nekoland_shell::policy::SystemCmd::MoveOsk {
-            position: ShellPoint::new(drag.position.x + delta.x, drag.position.y + delta.y),
-        });
+    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
+        nekoland_shell::policy::OskMsg::Move(ShellPoint::new(
+            drag.position.x + delta.x,
+            drag.position.y + delta.y,
+        )),
+    ));
     state.queue_all_outputs();
 }
 

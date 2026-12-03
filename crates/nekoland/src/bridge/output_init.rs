@@ -120,12 +120,7 @@ fn spawn_output(
         scale,
         internal,
     } = spec;
-    let status_height = nekoland_shell::system::Density::resolve(
-        config,
-        initial_touchscreens.contains(&name),
-        false,
-    )
-    .bar_height() as f64;
+    let _ = config;
     let global = output.create_global::<Nekoland>(dh);
     output.change_current_state(
         Some(mode),
@@ -150,17 +145,13 @@ fn spawn_output(
         },
         ShellPoint::ZERO,
     );
-    shell.set_work_area(
-        entity,
-        ShellRect::new(
-            0.0,
-            status_height.min(mode.size.h as f64 / scale),
-            mode.size.w as f64 / scale,
-            (mode.size.h as f64 / scale - status_height).max(1.0),
-        ),
-    );
     if initial_touchscreens.remove(&name) {
-        shell.add_touchscreen(format!("headless-touch:{name}"), entity);
+        shell.send(nekoland_shell::policy::SystemMsg::InputDevice(
+            nekoland_shell::policy::InputDeviceMsg::TouchscreenAdded {
+                device: format!("headless-touch:{name}"),
+                output: entity,
+            },
+        ));
     }
     (entity, output, global)
 }

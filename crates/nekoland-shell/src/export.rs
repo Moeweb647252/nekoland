@@ -5,120 +5,72 @@ use bevy_ecs::system::SystemParam;
 
 use crate::{
     components::{
-        LastConfigured, LayoutRect, OnOutput, OutputMode, OutputStage, ParentWindow, TargetRect,
-        TargetStates, Unmapped, Visual, Window, WorkArea,
+        LastConfigured, LayoutRect, OnOutput, OutputMode, ParentWindow, TargetRect, TargetStates,
+        Unmapped, Visual, Window, WorkArea,
     },
     geometry::Size,
     ops::{PendingConfigures, PendingOutputChanges, RedrawRequest},
-    stage::StageMode,
     ui::UiSurface,
 };
-
-/// Recompute activated/suspended projections from the stage before exporting
-/// the corresponding xdg configure requests.
-pub fn sync_window_states(world: &mut World) {
-    let stages: Vec<(Entity, StageMode)> = world
-        .query::<(Entity, &OutputStage)>()
-        .iter(world)
-        .map(|(entity, stage)| (entity, stage.0.mode.clone()))
-        .collect();
-    let windows: Vec<(Entity, Entity)> = world
-        .query_filtered::<(Entity, &OnOutput), (With<Window>, Without<Unmapped>)>()
-        .iter(world)
-        .map(|(entity, output)| (entity, output.0))
-        .collect();
-
-    for (entity, output) in windows {
-        let Some((_, mode)) = stages.iter().find(|(candidate, _)| *candidate == output) else {
-            continue;
-        };
-        let mut root = entity;
-        while let Some(parent) = world.get::<ParentWindow>(root).map(|parent| parent.0) {
-            root = parent;
-        }
-        let (activated, suspended) = match mode {
-            StageMode::Canvas => (true, false),
-            StageMode::Single(focused) => (root == *focused, root != *focused),
-            StageMode::Split { first, second, .. } => {
-                let visible = root == *first || root == *second;
-                (visible, !visible)
-            }
-            StageMode::Overview { .. } => (false, true),
-        };
-        if let Some(mut states) = world.get_mut::<TargetStates>(entity)
-            && (states.activated != activated || states.suspended != suspended)
-        {
-            states.activated = activated;
-            states.suspended = suspended;
-        }
-    }
-}
 
 /// Emit one configure whenever the target rectangle or window states differ
 /// from the last acknowledged request. The runtime marks the window as
 /// configured only after `send_configure` succeeds, so a missing protocol
 /// handle retries on the next update instead of dropping the configure.
-pub fn export_configures(world: &mut World) {
-    sync_window_states(world);
-    let rows: Vec<(Entity, crate::geometry::Rect, TargetStates, Option<LastConfigured>)> = world
-        .query_filtered::<
-            (Entity, &TargetRect, &TargetStates, Option<&LastConfigured>),
-            (With<Window>, Without<Unmapped>),
-        >()
-        .iter(world)
-        .map(|(entity, rect, states, configured)| {
-            (entity, rect.0, *states, configured.copied())
-        })
-        .collect();
-
-    let mut configures = Vec::new();
-    for (entity, rect, states, configured) in rows {
-        if configured == Some(LastConfigured { rect, states }) {
+pub fn export_configures(
+    windows: Query<
+        (
+            Entity,
+            &TargetRect,
+            &TargetStates,
+            Option<&LastConfigured>,
+            Option<&OnOutput>,
+            Option<&ParentWindow>,
+        ),
+        (With<Window>, Without<Unmapped>),
+    >,
+    areas: Query<&WorkArea>,
+    config: Res<crate::ShellConfig>,
+    devices: Res<crate::components::InputDevices>,
+    mut pending: ResMut<PendingConfigures>,
+) {
+    for (entity, target, states, configured, output, parent) in &windows {
+        let rect = target.0;
+        let states = *states;
+        if configured.copied() == Some(LastConfigured { rect, states }) {
             continue;
         }
-        let bounds = world
-            .get::<OnOutput>(entity)
-            .and_then(|output| world.get::<WorkArea>(output.0))
+        let bounds = output
+            .and_then(|output| areas.get(output.0).ok())
             .map(|area| Size::new(area.0.width.max(1.0), area.0.height.max(1.0)))
             .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
-        let title = if states.fullscreen {
+        let title = if states.fullscreen || parent.is_some() {
             0.0
         } else {
-            window_title_height(world, entity)
+            window_title_height(output.map(|output| output.0), &config, &devices)
         };
-        configures.push(crate::Configure {
+        pending.0.push(crate::Configure {
             entity,
             size: Size::new(rect.width.max(1.0), (rect.height - title).max(1.0)),
             states,
             bounds,
         });
     }
-    if !configures.is_empty() {
-        world
-            .resource_mut::<PendingConfigures>()
-            .0
-            .extend(configures);
-    }
 }
 
-fn window_title_height(world: &World, entity: Entity) -> f64 {
-    let Some(output) = world.get::<OnOutput>(entity).map(|on| on.0) else {
+fn window_title_height(
+    output: Option<Entity>,
+    config: &crate::ShellConfig,
+    devices: &crate::components::InputDevices,
+) -> f64 {
+    let Some(output) = output else {
         return 0.0;
     };
-    if world.get::<ParentWindow>(entity).is_some() {
-        return 0.0;
-    }
-    let config = world.get_resource::<crate::ShellConfig>();
-    let devices = world.get_resource::<crate::components::InputDevices>();
-    let touchscreen = devices.is_some_and(|devices| {
-        devices
-            .touchscreens
-            .values()
-            .any(|mapped| *mapped == output)
-    });
-    let density = config
-        .map(|config| crate::ui::Density::resolve(&config.0, touchscreen, false))
-        .unwrap_or(crate::ui::Density::Compact);
+    let touchscreen = devices
+        .touchscreens
+        .values()
+        .any(|mapped| *mapped == output);
+    let density = crate::ui::Density::resolve(&config.0, touchscreen, false);
     crate::ui::UiMetrics::of(density).title_bar_height as f64
 }
 
@@ -134,17 +86,11 @@ pub fn mark_configured(
     }
 }
 
-pub fn export_outputs(world: &mut World) {
-    let changed: Vec<(Entity, OutputMode)> = world
-        .query_filtered::<(Entity, &OutputMode), Changed<OutputMode>>()
-        .iter(world)
-        .map(|(entity, mode)| (entity, mode.clone()))
-        .collect();
-    if changed.is_empty() {
-        return;
-    }
-    let mut pending = world.resource_mut::<PendingOutputChanges>();
-    for (entity, mode) in changed {
+pub fn export_outputs(
+    changed: Query<(Entity, &OutputMode), Changed<OutputMode>>,
+    mut pending: ResMut<PendingOutputChanges>,
+) {
+    for (entity, mode) in &changed {
         pending.0.push(crate::OutputChange {
             entity,
             transform: Some(mode.transform),
@@ -232,7 +178,7 @@ pub fn export_damage(
 mod tests {
     use super::*;
     use crate::{
-        components::{OutputInfo, OutputPosition, OutputPower, WorkArea},
+        components::{OutputInfo, OutputPosition, OutputPower, OutputStage, WorkArea},
         geometry::{Point, Rect, Scale120},
         ops::PendingConfigures,
         stage::Stage,
@@ -240,8 +186,11 @@ mod tests {
 
     #[test]
     fn configure_export_waits_for_a_real_target_change() {
+        use bevy_ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<PendingConfigures>();
+        world.init_resource::<crate::ShellConfig>();
+        world.init_resource::<crate::components::InputDevices>();
         let output = world
             .spawn((
                 OutputInfo {
@@ -272,14 +221,14 @@ mod tests {
             ))
             .id();
 
-        export_configures(&mut world);
+        world.run_system_once(export_configures).unwrap();
         let first = world.resource_mut::<PendingConfigures>().take();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].entity, window);
         let rect = world.get::<TargetRect>(window).unwrap().0;
         mark_configured(&mut world, window, rect, first[0].states);
 
-        export_configures(&mut world);
+        world.run_system_once(export_configures).unwrap();
         assert!(world.resource_mut::<PendingConfigures>().take().is_empty());
     }
 }

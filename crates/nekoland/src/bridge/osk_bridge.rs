@@ -12,9 +12,29 @@ pub(super) fn begin_osk_key_press(
         .get_resource::<nekoland_shell::ShellConfig>()
         .map(|config| config.0.input.keyboard.repeat_delay as u64)
         .unwrap_or(400);
-    let Some((alternates, long_press_ms, backspace)) = state.shell.osk_set_pressed(key) else {
+    let Some((alternates, long_press_ms, backspace)) = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::osk::Osk>()
+        .map(|osk| {
+            (
+                osk.alternates_for(key),
+                osk.long_press_ms,
+                matches!(
+                    osk.action(key),
+                    Some(nekoland_shell::osk::OskKeyAction::Backspace)
+                ),
+            )
+        })
+    else {
         return;
     };
+    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
+        nekoland_shell::policy::OskMsg::KeyPress {
+            key,
+            screen: ShellRect::default(),
+        },
+    ));
     if !alternates.is_empty() {
         state.shell.timer_mut().arm(
             nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
@@ -58,7 +78,14 @@ pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
         let dx = drag.last.x - drag.start.x;
         let dy = drag.last.y - drag.start.y;
         if (dx * dx + dy * dy).sqrt() <= 10.0 {
-            let opened = state.shell.osk_toggle_form_picker();
+            let opened = state
+                .shell
+                .world()
+                .get_resource::<nekoland_shell::osk::Osk>()
+                .is_some_and(|osk| !osk.form_picker_open);
+            state
+                .shell
+                .send(nekoland_shell::policy::OskCmd::ToggleFormPicker);
             if !opened {
                 perform_ui_action(state, output, ui::UiAction::Consume);
             }
@@ -78,8 +105,15 @@ pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
             ShellRect::new(0.0, 0.0, size.width, size.height)
         })
         .unwrap_or_default();
-    let changed = state.shell.osk_show_alternates(key, screen);
+    let changed = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::osk::Osk>()
+        .is_some_and(|osk| !osk.alternates_for(key).is_empty());
     if changed {
+        state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
+            nekoland_shell::policy::OskMsg::ShowAlternates { key, screen },
+        ));
         state.queue_redraw(output);
     }
 }
@@ -126,7 +160,7 @@ pub(crate) fn osk_key_repeat(state: &mut Nekoland) {
     );
 }
 
-pub(super) fn apply_osk_outcome(
+pub(crate) fn apply_osk_outcome(
     state: &mut Nekoland,
     output: Entity,
     outcome: nekoland_shell::osk::OskOutcome,
@@ -275,7 +309,7 @@ fn apply_direct_osk_outcome(
             );
         }
         OskOutcome::Hide => {
-            state.shell.osk_hide();
+            state.shell.send(nekoland_shell::policy::OskCmd::Hide);
             refresh_osk_work_area(state, output);
             state.queue_all_outputs();
         }

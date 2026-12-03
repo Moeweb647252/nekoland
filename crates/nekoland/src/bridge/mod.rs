@@ -89,19 +89,15 @@ mod window;
 mod window_list;
 
 pub(crate) use app::{
-    application_environment, desired_work_area, mapped_window, refresh_osk_work_area,
-    refresh_work_area, run_startup_services,
+    application_environment, mapped_window, refresh_osk_work_area, refresh_work_area,
+    run_startup_services,
 };
-use app::{inject_keysym_name, inject_text, output_has_touchscreen, resolve_keycode};
+use app::{inject_keysym_name, inject_text, resolve_keycode};
 use banner::build_banner;
 use control_center::build_control_center;
-use dbus_bridge::{
-    InternalEdit, edit_internal_field, ensure_network_password_field, show_osd,
-    submit_network_password,
-};
+use dbus_bridge::{InternalEdit, edit_internal_field, show_osd};
 pub(crate) use dbus_bridge::{
-    focus_network_password, handle_dbus_event, refresh_fcitx_availability, sync_accelerometer,
-    sync_fcitx_osk_mode,
+    handle_dbus_event, refresh_fcitx_availability, sync_accelerometer, sync_fcitx_osk_mode,
 };
 pub(crate) use debug_runtime::DebugRuntime;
 use frame::{visible_layers, visible_windows, window_content_offset};
@@ -112,16 +108,16 @@ pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{
     handle_key_binding, inject, inject_pointer, process_input_event, volume_repeat,
 };
-use input::{inject_sensor, millis_u32, toggle_power};
+use input::{inject_sensor, millis_u32};
 pub(crate) use input_state::InputState;
 use launchpad::build_launchpad;
-use notification::{apply_notification, hide_banner_if_matches};
+use notification::apply_notification;
 use notification_center::{build_notification_center, dismiss_notification_center_at};
 pub(crate) use ops::apply_update;
 use osd::build_osd;
 use osk::build_osk;
-use osk_bridge::{apply_osk_outcome, begin_osk_key_press};
-pub(crate) use osk_bridge::{osk_key_repeat, osk_long_press};
+use osk_bridge::begin_osk_key_press;
+pub(crate) use osk_bridge::{apply_osk_outcome, osk_key_repeat, osk_long_press};
 pub(crate) use output_init::{OutputsInit, create_outputs};
 pub(crate) use output_runtime::OutputRuntime;
 use power_bridge::{apply_slider, confirm_lock_after_render, set_backlight};
@@ -151,7 +147,7 @@ pub(crate) use ui_input::{
 pub(crate) use window::{
     close_window, finish_pending_rotation, focus_window, move_window, raise_window,
     request_rotation, rotate_output, set_fullscreen, set_keyboard_focus, set_output_power,
-    update_foreign_toplevel, work_area_after_resize,
+    update_foreign_toplevel,
 };
 use window_list::build_window_list;
 

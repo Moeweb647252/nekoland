@@ -165,41 +165,34 @@ pub struct VisualAnimation {
     pub last: Duration,
 }
 
-pub fn advance_visual_animations(world: &mut World) {
-    let clock = world
-        .get_resource::<crate::time::FrameClock>()
-        .cloned()
-        .unwrap_or_default();
-    let animations: Vec<(Entity, Entity, VisualAnimation)> = world
-        .query::<(Entity, &crate::components::OnOutput, &VisualAnimation)>()
-        .iter(world)
-        .map(|(entity, output, animation)| (entity, output.0, *animation))
-        .collect();
-    for (entity, output, mut animation) in animations {
+pub fn advance_visual_animations(
+    clock: Res<crate::time::FrameClock>,
+    mut commands: Commands,
+    mut animations: Query<(
+        Entity,
+        &crate::components::OnOutput,
+        &mut crate::components::Visual,
+        &mut VisualAnimation,
+    )>,
+    mut redraw: ResMut<crate::ops::RedrawRequest>,
+) {
+    for (entity, output, mut visual, mut animation) in &mut animations {
         let now = clock
-            .next_present(output)
+            .next_present(output.0)
             .max(clock.now)
             .max(animation.last);
         let dt = now.saturating_sub(animation.last).as_secs_f64();
         let running = animation.spring.advance(dt);
-        let visual = animation.spring.render();
-        if let Some(mut current) = world.get_mut::<crate::components::Visual>(entity) {
-            *current = visual;
-        }
+        *visual = animation.spring.render();
         if running {
             animation.last = now;
-            world.entity_mut(entity).insert(animation);
         } else {
-            world.entity_mut(entity).remove::<VisualAnimation>();
-            if let Some(mut visual) = world.get_mut::<crate::components::Visual>(entity) {
-                visual.scale = 1.0;
-                visual.alpha = 1.0;
-                visual.offset = Point::ZERO;
-            }
+            commands.entity(entity).remove::<VisualAnimation>();
+            visual.scale = 1.0;
+            visual.alpha = 1.0;
+            visual.offset = Point::ZERO;
         }
-        if let Some(mut redraw) = world.get_resource_mut::<crate::ops::RedrawRequest>() {
-            redraw.queue(output);
-        }
+        redraw.queue(output.0);
     }
 }
 
@@ -235,8 +228,10 @@ mod tests {
     #[test]
     fn absolute_monotonic_times_advance_one_frame_at_a_time() {
         use crate::components::{OnOutput, Visual};
+        use bevy_ecs::system::RunSystemOnce;
 
         let mut world = World::new();
+        world.init_resource::<crate::ops::RedrawRequest>();
         let output = world.spawn_empty().id();
         let start = Duration::from_secs(86_400);
         let target = Visual::default();
@@ -262,7 +257,7 @@ mod tests {
             next_present: [(output, start + Duration::from_millis(16))].into(),
         });
 
-        advance_visual_animations(&mut world);
+        world.run_system_once(advance_visual_animations).unwrap();
 
         let visual = *world.get::<Visual>(entity).unwrap();
         assert!(visual.offset.y < 24.0);

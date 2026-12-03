@@ -134,10 +134,9 @@ pub enum Op {
     SetBacklight(f32),
     SetVolume(f64),
     Dbus(DbusRequest),
-    Osk(crate::osk::OskOutcome),
+    ApplyOskOutcome(crate::osk::OskOutcome),
     SaveOskState,
     SetPower(PowerState),
-    PowerTap,
     StartLocker,
     RotateOutput {
         output: Entity,

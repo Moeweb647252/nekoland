@@ -414,6 +414,10 @@ impl Contacts {
         self.entries.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn positions(&self) -> Vec<Point> {
         self.entries.iter().map(|(_, pos)| *pos).collect()
     }

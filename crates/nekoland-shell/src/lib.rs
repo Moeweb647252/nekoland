@@ -1,6 +1,11 @@
 //! Pure shell policy. This crate must not depend on smithay, calloop or any
 //! wayland crate (R-CRATE-1).
 
+#![warn(clippy::too_many_lines)]
+#![allow(clippy::type_complexity)]
+#![allow(clippy::too_many_arguments)]
+#![allow(clippy::large_enum_variant)]
+
 pub mod animation;
 pub mod apps;
 pub mod components;
@@ -63,7 +68,7 @@ pub enum PolicySet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
-pub enum BridgeSet {
+pub enum ExportSet {
     Configure,
     Output,
     Damage,
@@ -72,6 +77,7 @@ pub enum BridgeSet {
 pub struct ShellPlugin;
 
 impl Plugin for ShellPlugin {
+    #[allow(clippy::too_many_lines)]
     fn build(&self, app: &mut App) {
         app.init_resource::<PendingOps>()
             .init_resource::<ops::PendingConfigures>()
@@ -118,6 +124,7 @@ impl Plugin for ShellPlugin {
             .add_message::<policy::AnimateForeground>()
             .add_message::<policy::StageCmd>()
             .add_message::<policy::SystemCmd>()
+            .add_message::<policy::OskCmd>()
             .add_message::<policy::InputCmd>()
             .add_message::<policy::LayoutCmd>()
             .configure_sets(bevy_app::PreUpdate, IngestSet::Ingest)
@@ -125,11 +132,14 @@ impl Plugin for ShellPlugin {
                 bevy_app::PreUpdate,
                 (
                     policy::ingest_power_messages,
+                    policy::ingest_config_messages,
+                    policy::ingest_rotation_messages,
+                    policy::ingest_input_messages,
                     policy::ingest_device_messages,
                     policy::ingest_status_messages,
                     policy::ingest_ui_messages,
                     policy::ingest_osk_messages,
-                    policy::ingest_focus_messages,
+                    policy::ingest_text_input_messages,
                     policy::ingest_activity,
                     policy::ingest_app_list,
                     policy::ingest_switcher,
@@ -151,12 +161,13 @@ impl Plugin for ShellPlugin {
             )
             .configure_sets(
                 bevy_app::PostUpdate,
-                (BridgeSet::Configure, BridgeSet::Output, BridgeSet::Damage).chain(),
+                (ExportSet::Configure, ExportSet::Output, ExportSet::Damage).chain(),
             )
             .add_systems(
                 bevy_app::Update,
                 (
                     policy::apply_layout_commands,
+                    policy::layout_work_areas,
                     policy::layout_windows.run_if(policy::window_layout_changed),
                     policy::queue_layout_transactions,
                     policy::sync_layout_rects,
@@ -168,19 +179,19 @@ impl Plugin for ShellPlugin {
             )
             .add_systems(
                 bevy_app::PostUpdate,
-                ui::sync_ui_surfaces.before(BridgeSet::Configure),
+                ui::sync_ui_surfaces.before(ExportSet::Configure),
             )
             .add_systems(
                 bevy_app::PostUpdate,
-                export::export_configures.in_set(BridgeSet::Configure),
+                export::export_configures.in_set(ExportSet::Configure),
             )
             .add_systems(
                 bevy_app::PostUpdate,
-                export::export_outputs.in_set(BridgeSet::Output),
+                export::export_outputs.in_set(ExportSet::Output),
             )
             .add_systems(
                 bevy_app::PostUpdate,
-                export::export_damage.in_set(BridgeSet::Damage),
+                export::export_damage.in_set(ExportSet::Damage),
             )
             .add_systems(
                 bevy_app::Update,
@@ -221,12 +232,9 @@ impl Plugin for ShellPlugin {
                 bevy_app::Update,
                 (
                     policy::apply_input_commands,
-                    policy::apply_overlay_commands,
-                    policy::apply_system_status_commands,
+                    policy::apply_system_commands,
                     policy::apply_osk_commands,
-                    policy::apply_power_commands,
-                    policy::apply_notification_commands,
-                    policy::apply_misc_commands,
+                    policy::drive_output_power,
                     policy::timer_power,
                     policy::timer_ui,
                     policy::timer_input,

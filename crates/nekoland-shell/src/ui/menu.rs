@@ -141,6 +141,7 @@ impl MenuModel {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn menu_rows(kind: TopBarMenuKind, context: &MenuContext) -> Vec<MenuRow> {
     match kind {
         TopBarMenuKind::System => vec![

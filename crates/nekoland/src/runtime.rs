@@ -301,6 +301,5 @@ pub fn output_enter(state: &mut Nekoland) {
 }
 
 pub fn focus(state: &mut Nekoland) {
-    state.shell.update_focus();
     sync_keyboard_focus(state);
 }

@@ -2,11 +2,6 @@ use super::*;
 
 pub(super) fn set_backlight(state: &mut Nekoland, value: f64) {
     state.power.backlight_base = value;
-    state.shell.set_backlight_percent(value);
-    crate::dbus::send(
-        state,
-        crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::SetBrightness(value as f32)),
-    );
 }
 
 pub(super) fn apply_slider(state: &mut Nekoland, output: Entity, brightness: bool, value: f64) {
@@ -14,27 +9,13 @@ pub(super) fn apply_slider(state: &mut Nekoland, output: Entity, brightness: boo
     if brightness {
         state.power.backlight_base = value;
     }
-    if brightness {
-        state.shell.set_backlight_percent(value);
-    } else {
-        state.shell.set_volume_percent(value);
-    }
-    crate::dbus::send(
+    crate::bridge::perform_ui_action(
         state,
-        crate::dbus::DbusRequest::System(if brightness {
-            crate::dbus::SystemRequest::SetBrightness(value as f32)
-        } else {
-            crate::dbus::SystemRequest::SetVolume(value as f32)
-        }),
-    );
-    show_osd(
-        state,
-        if brightness { "亮度" } else { "音量" },
-        Some(value as f32),
+        output,
         if brightness {
-            ui::OsdKind::Brightness
+            nekoland_shell::ui::UiAction::SetBrightness((value * 100.0).round() as u8)
         } else {
-            ui::OsdKind::Volume
+            nekoland_shell::ui::UiAction::SetVolume((value * 100.0).round() as u8)
         },
     );
     state.queue_redraw(output);
@@ -72,9 +53,9 @@ pub(crate) fn start_locker(state: &mut Nekoland) {
         Ok(child) => {
             watch_locker(state, &child);
             state.lock.process = Some(child);
-            state
-                .shell
-                .set_lock_state(nekoland_shell::system::LockState::Locking);
+            state.shell.send(nekoland_shell::policy::SystemMsg::Lock(
+                nekoland_shell::policy::LockMsg::Locking,
+            ));
         }
         Err(error) => {
             show_osd(state, "锁屏程序启动失败", None, ui::OsdKind::Error);
@@ -116,9 +97,9 @@ fn watch_locker(state: &mut Nekoland, child: &std::process::Child) {
             state.lock.pidfd = None;
             if was_locked {
                 state.lock.surfaces.clear();
-                state
-                    .shell
-                    .set_lock_state(nekoland_shell::system::LockState::LockerDied);
+                state.shell.send(nekoland_shell::policy::SystemMsg::Lock(
+                    nekoland_shell::policy::LockMsg::LockerDied,
+                ));
                 crate::runtime::sync_keyboard_focus(state);
                 state.queue_all_outputs();
             }
@@ -146,9 +127,9 @@ pub(super) fn confirm_lock_after_render(state: &mut Nekoland, output: Entity, ha
     };
     let _ = output;
     locker.lock();
-    state
-        .shell
-        .set_lock_state(nekoland_shell::system::LockState::Locked);
+    state.shell.send(nekoland_shell::policy::SystemMsg::Lock(
+        nekoland_shell::policy::LockMsg::Locked,
+    ));
 }
 
 pub(crate) fn locker_configured(state: &Nekoland) -> bool {

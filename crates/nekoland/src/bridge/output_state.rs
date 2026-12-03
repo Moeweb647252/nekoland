@@ -1,4 +1,70 @@
 use super::*;
+
+pub(crate) fn sync_output_mode(
+    state: &mut Nekoland,
+    entity: Entity,
+    mode: nekoland_shell::components::OutputMode,
+) {
+    let (exclusive, position) = {
+        let world = state.shell.world();
+        let previous_full = world
+            .get::<nekoland_shell::components::OutputMode>(entity)
+            .map(|previous| previous.logical_size())
+            .unwrap_or_default();
+        let next_full = mode.logical_size();
+        (
+            world
+                .get::<nekoland_shell::components::ExclusiveZones>(entity)
+                .map(|zones| zones.0)
+                .map(|zones| {
+                    if (zones.x - 0.0).abs() <= f64::EPSILON
+                        && (zones.y - 0.0).abs() <= f64::EPSILON
+                        && (zones.width - previous_full.width).abs() <= f64::EPSILON
+                        && (zones.height - previous_full.height).abs() <= f64::EPSILON
+                    {
+                        nekoland_shell::geometry::Rect::new(
+                            0.0,
+                            0.0,
+                            next_full.width,
+                            next_full.height,
+                        )
+                    } else {
+                        zones
+                    }
+                })
+                .unwrap_or_else(|| {
+                    nekoland_shell::geometry::Rect::new(0.0, 0.0, next_full.width, next_full.height)
+                }),
+            world
+                .get::<nekoland_shell::components::OutputPosition>(entity)
+                .map(|position| position.0)
+                .unwrap_or_default(),
+        )
+    };
+    state.shell.sync_output(entity, mode, exclusive, position);
+}
+
+pub(crate) fn sync_output_position(
+    state: &mut Nekoland,
+    entity: Entity,
+    position: nekoland_shell::geometry::Point,
+) {
+    let (mode, exclusive) = {
+        let world = state.shell.world();
+        (
+            world
+                .get::<nekoland_shell::components::OutputMode>(entity)
+                .cloned(),
+            world
+                .get::<nekoland_shell::components::ExclusiveZones>(entity)
+                .map(|zones| zones.0)
+                .unwrap_or_default(),
+        )
+    };
+    if let Some(mode) = mode {
+        state.shell.sync_output(entity, mode, exclusive, position);
+    }
+}
 use nekoland_shell::geometry::Scale120;
 use smithay::output::{Mode, Output, Scale};
 
@@ -78,7 +144,7 @@ impl Nekoland {
             return;
         };
         mode.scale = Scale120::from_f64(scale);
-        self.shell.set_output_mode(entity, mode.clone());
+        sync_output_mode(self, entity, mode.clone());
         self.reflow_output(entity, old_logical, mode.logical_size());
     }
 
@@ -198,7 +264,7 @@ impl Nekoland {
         output.set_preferred(smithay_mode);
         mode.size_px = ShellSize::new(new_mode.width as f64, new_mode.height as f64);
         mode.refresh_mhz = new_mode.refresh_mhz;
-        self.shell.set_output_mode(entity, mode.clone());
+        sync_output_mode(self, entity, mode.clone());
         Ok(true)
     }
 
@@ -238,7 +304,7 @@ impl Nekoland {
         }
         output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
         mode.scale = Scale120::from_f64(scale);
-        self.shell.set_output_mode(entity, mode.clone());
+        sync_output_mode(self, entity, mode.clone());
         true
     }
 
@@ -263,14 +329,12 @@ impl Nekoland {
             None,
             Some(Point::from((settings.position[0], settings.position[1]))),
         );
-        self.shell.set_output_position(entity, position);
+        sync_output_position(self, entity, position);
     }
 
     fn reflow_output(&mut self, entity: Entity, old_logical: ShellSize, new_logical: ShellSize) {
-        let area = crate::bridge::work_area_after_resize(self, entity, old_logical, new_logical);
+        let _ = (old_logical, new_logical);
         crate::transaction::finish(self, "superseded by output config");
-        self.shell.set_work_area(entity, area);
-        crate::transaction::begin(self, entity, "output config", None);
         self.queue_redraw(entity);
     }
 
@@ -465,18 +529,6 @@ impl Nekoland {
             return self.outputs.output_entities.get(name).copied();
         }
         let physical = output.physical_properties();
-        let logical_width = mode.size.w as f64 / scale;
-        let logical_height = mode.size.h as f64 / scale;
-        let status_height = self
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ShellConfig>()
-            .map(|config| {
-                nekoland_shell::system::Density::resolve(&config.0, false, false).bar_height()
-                    as f64
-            })
-            .unwrap_or(28.0)
-            .min(logical_height);
         let global = output.create_global::<Self>(&self.dh);
         let entity = self.shell.spawn_output(
             nekoland_shell::components::OutputInfo {
@@ -493,19 +545,6 @@ impl Nekoland {
                 transform: nekoland_config::Transform::Normal,
             },
             ShellPoint::ZERO,
-        );
-        self.shell.set_exclusive_zones(
-            entity,
-            ShellRect::new(0.0, 0.0, logical_width, logical_height),
-        );
-        self.shell.set_work_area(
-            entity,
-            ShellRect::new(
-                0.0,
-                status_height,
-                logical_width,
-                (logical_height - status_height).max(1.0),
-            ),
         );
         self.outputs.push((entity, output));
         self.outputs.output_entities.insert(name.to_owned(), entity);
@@ -528,7 +567,7 @@ impl Nekoland {
             {
                 let Nekoland { shell, runtime, .. } = self;
                 runtime.ui.remove_output(entity);
-                shell.despawn_output(entity);
+                shell.despawn(entity);
             }
         }
     }

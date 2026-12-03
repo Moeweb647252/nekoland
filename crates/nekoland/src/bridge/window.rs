@@ -46,9 +46,6 @@ pub(crate) fn set_fullscreen(state: &mut Nekoland, entity: Entity, on: bool) {
             tracing::debug!("ignoring fullscreen request while split");
             return;
         }
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemMsg::HideStatusBar);
     }
     crate::transaction::finish(state, "superseded by fullscreen");
     state.arm_clock_timer();
@@ -166,67 +163,8 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
         });
     }
     crate::transaction::finish(state, "superseded by rotation");
-    let old_logical = state
-        .shell
-        .world()
-        .get::<OutputMode>(entity)
-        .map(|mode| mode.logical_size())
-        .unwrap_or_default();
-    let area = state
-        .shell
-        .world()
-        .get::<OutputMode>(entity)
-        .map(|mode| mode.logical_size_for(transform))
-        .unwrap_or_default();
-    let work_area = work_area_after_resize(state, entity, old_logical, area);
-    state.shell.set_work_area(entity, work_area);
     crate::transaction::begin(state, entity, "rotation", Some(transform));
     state.queue_redraw(entity);
-}
-
-pub(crate) fn work_area_after_resize(
-    state: &Nekoland,
-    entity: Entity,
-    old_size: ShellSize,
-    new_size: ShellSize,
-) -> ShellRect {
-    let status_height = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| {
-            nekoland_shell::system::Density::resolve(
-                &config.0,
-                output_has_touchscreen(state, entity),
-                false,
-            )
-            .bar_height() as f64
-        })
-        .unwrap_or(28.0);
-    let margins = state
-        .outputs
-        .iter()
-        .find(|(id, _)| *id == entity)
-        .map(|(_, output)| {
-            let map = layer_map_for_output(output);
-            if map.layers().next().is_none() {
-                return (0.0, status_height, 0.0, 0.0);
-            }
-            let zone = map.non_exclusive_zone();
-            (
-                zone.loc.x as f64,
-                (zone.loc.y as f64).max(status_height),
-                old_size.width - (zone.loc.x + zone.size.w) as f64,
-                old_size.height - (zone.loc.y + zone.size.h) as f64,
-            )
-        })
-        .unwrap_or((0.0, status_height, 0.0, 0.0));
-    ShellRect::new(
-        margins.0,
-        margins.1,
-        (new_size.width - margins.0 - margins.2).max(1.0),
-        (new_size.height - margins.1 - margins.3).max(1.0),
-    )
 }
 
 pub(crate) fn finish_pending_rotation(state: &mut Nekoland) {
@@ -239,7 +177,11 @@ pub(crate) fn finish_pending_rotation(state: &mut Nekoland) {
 }
 
 pub(crate) fn set_output_power(state: &mut Nekoland, entity: Entity, on: bool) {
-    let was_on = state.shell.set_output_power_level(entity, on);
+    let was_on = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputPower>(entity)
+        .is_some_and(|power| power.0 != nekoland_shell::components::PowerLevel::Off);
     if on {
         state.queue_redraw(entity);
     } else {

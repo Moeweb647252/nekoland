@@ -914,8 +914,8 @@ fn output_config_applies_at_startup_and_hot_reload() {
         if outputs[0].scale == 1.0
             && outputs[0].mode == "800x600@60"
             && outputs[0].transform == "90"
+            && outputs[0].work_area.to_array() == [0, 28, 600, 772]
         {
-            assert_eq!(outputs[0].work_area.to_array(), [0, 28, 600, 772]);
             let shot = compositor.runtime_dir().join("output-reload.png");
             compositor.screenshot(Some("headless-1"), &shot).unwrap();
             let (width, height, _) = common::read_png(&shot).unwrap();

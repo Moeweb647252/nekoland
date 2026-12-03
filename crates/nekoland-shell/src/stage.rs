@@ -1,7 +1,5 @@
 use bevy_ecs::prelude::*;
 
-use crate::components::{LayoutRect, OnOutput, ParentWindow, TargetRect, Window};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ratio(u16);
 
@@ -694,92 +692,12 @@ pub fn leaves_split(area: crate::geometry::Rect, position: f64, vertical: bool) 
     }
 }
 
-pub fn focused_window(world: &mut World, output: Entity) -> Option<Entity> {
-    let mode = world
-        .get::<crate::components::OutputStage>(output)?
-        .0
-        .mode
-        .clone();
-    match mode {
-        StageMode::Single(window) => Some(window),
-        StageMode::Split {
-            focused,
-            first,
-            second,
-            ..
-        } => Some(match focused {
-            Side::First => first,
-            Side::Second => second,
-        }),
-        _ => None,
-    }
-}
-
-pub fn stage_mode(world: &World, output: Entity) -> StageMode {
-    world
-        .get::<crate::components::OutputStage>(output)
-        .map(|stage| stage.0.mode.clone())
-        .unwrap_or(StageMode::Canvas)
-}
-
-pub fn windows_on_output(world: &mut World, output: Entity) -> Vec<Entity> {
-    world
-        .query_filtered::<Entity, (
-            With<Window>,
-            With<OnOutput>,
-            Without<crate::components::Unmapped>,
-        )>()
-        .iter(world)
-        .filter(|entity| {
-            world
-                .get::<OnOutput>(*entity)
-                .is_some_and(|value| value.0 == output)
-        })
-        .collect()
-}
-
-pub fn topmost_window_at(
-    world: &mut World,
-    output: Entity,
-    point: crate::geometry::Point,
-) -> Option<(Entity, crate::geometry::Point)> {
-    let mode = stage_mode(world, output);
-    let mut candidates: Vec<Entity> = mode
-        .windows()
-        .into_iter()
-        .filter(|entity| world.get::<LayoutRect>(*entity).is_some())
-        .collect();
-    candidates.reverse();
-    for entity in candidates {
-        if let Some(rect) = world.get::<LayoutRect>(entity)
-            && rect.0.contains(point)
-        {
-            return Some((
-                entity,
-                crate::geometry::Point::new(point.x - rect.0.x, point.y - rect.0.y),
-            ));
-        }
-    }
-    None
-}
-
-pub fn is_child(parent: Entity, child: Entity, world: &World) -> bool {
-    world
-        .get::<ParentWindow>(child)
-        .is_some_and(|value| value.0 == parent)
-}
-
-pub fn map_window_entity(world: &mut World, entity: Entity, output: Entity) -> Option<TargetRect> {
-    let _ = (world, entity, output);
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy_ecs::world::World;
 
-    fn entity(world: &mut World) -> Entity {
+    fn entity(world: &mut bevy_ecs::world::World) -> Entity {
         world.spawn_empty().id()
     }
 

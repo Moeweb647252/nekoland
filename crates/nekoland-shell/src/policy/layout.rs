@@ -5,12 +5,12 @@ use bevy_ecs::prelude::*;
 
 use crate::{
     components::{
-        CanvasRect, CanvasViewport, ClientSize, LayoutRect, OnOutput, OutputMode, OutputStage,
-        ParentWindow, SizeHints, TargetRect, TargetStates, Unmapped, WantsFullscreen, Window,
-        WorkArea,
+        CanvasRect, CanvasViewport, ClientSize, ExclusiveZones, LayoutRect, OnOutput, OutputMode,
+        OutputStage, ParentWindow, SizeHints, TargetRect, TargetStates, Unmapped, WantsFullscreen,
+        Window, WorkArea,
     },
     geometry::{Rect, Size},
-    stage::{Side, StageMode},
+    stage::{Side, StageKind, StageMode},
 };
 
 pub fn window_layout_changed(
@@ -49,6 +49,7 @@ type LayoutWindow<'a> = (
     &'a mut TargetRect,
 );
 
+#[allow(clippy::too_many_lines)]
 pub fn layout_windows(
     mut commands: Commands,
     outputs: Query<(
@@ -63,11 +64,6 @@ pub fn layout_windows(
 ) {
     stats.last_updates = stats.last_updates.saturating_add(1);
     stats.max_updates = stats.max_updates.max(stats.last_updates);
-
-    let snapshot: Vec<LayoutSnapshot> = windows
-        .iter()
-        .map(|(_, _, _, _, _, _, _, _, rect)| LayoutSnapshot { target: rect.0 })
-        .collect();
     let targets: Vec<(Entity, Rect)> = windows.iter().map(|row| (row.0, row.8.0)).collect();
     let mut desired = Vec::new();
     for (entity, on, parent, canvas, client, hints, states, wants, target) in windows.iter_mut() {
@@ -149,19 +145,16 @@ pub fn layout_windows(
                 second,
                 ratio,
                 focused,
-            } => {
-                if *first == entity || *second == entity {
-                    let vertical = area.0.height > area.0.width;
-                    let (first_rect, second_rect) =
-                        crate::stage::split_rects(area.0, *ratio, vertical);
-                    let target = if *first == entity {
-                        first_rect
-                    } else {
-                        second_rect
-                    };
-                    desired.push((entity, target));
-                    let _ = focused;
-                }
+            } if *first == entity || *second == entity => {
+                let vertical = area.0.height > area.0.width;
+                let (first_rect, second_rect) = crate::stage::split_rects(area.0, *ratio, vertical);
+                let target = if *first == entity {
+                    first_rect
+                } else {
+                    second_rect
+                };
+                desired.push((entity, target));
+                let _ = focused;
             }
             _ => {}
         }
@@ -171,10 +164,6 @@ pub fn layout_windows(
             target.set_if_neq(TargetRect(rect));
         }
     }
-}
-
-struct LayoutSnapshot {
-    target: Rect,
 }
 
 pub fn sync_layout_rects(
@@ -224,6 +213,42 @@ pub fn queue_layout_transactions(
     if let Some((_, output)) = fullscreen.iter().next() {
         transaction.reason = Some("fullscreen".to_owned());
         transaction.output = Some(output.0);
+    }
+}
+
+pub fn layout_work_areas(
+    config: Res<crate::ShellConfig>,
+    devices: Res<crate::components::InputDevices>,
+    osk: Res<crate::osk::Osk>,
+    mut outputs: Query<(
+        Entity,
+        &OutputMode,
+        &ExclusiveZones,
+        &OutputStage,
+        &mut WorkArea,
+    )>,
+) {
+    for (output, mode, zones, stage, mut area) in &mut outputs {
+        let logical = mode.logical_size();
+        let touchscreen = devices
+            .touchscreens
+            .values()
+            .any(|mapped| *mapped == output);
+        let status_height =
+            f64::from(crate::system::Density::resolve(&config.0, touchscreen, false).bar_height())
+                .min(logical.height);
+        let zone = zones.0;
+        let top = zone.y.max(status_height);
+        let bottom = (zone.y + zone.height).min(logical.height);
+        let mut rect = Rect::new(zone.x, top, zone.width, (bottom - top).max(1.0));
+        if osk.shrinks_work_area()
+            && matches!(stage.0.mode.kind(), StageKind::Single | StageKind::Split)
+        {
+            let keyboard =
+                crate::osk::keyboard_rect(Rect::new(0.0, 0.0, logical.width, logical.height), &osk);
+            rect.height = (keyboard.y - rect.y).max(1.0);
+        }
+        area.set_if_neq(WorkArea(rect));
     }
 }
 

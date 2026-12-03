@@ -150,10 +150,20 @@ pub(super) fn build_window_list(
     } else {
         0.0
     };
-    let animating = state
-        .ui
-        .surface_mut(entity)
-        .is_some_and(|surface| surface.advance_progress(now, target));
+    let settled = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::components::WindowListState>()
+        .is_some_and(|list| target <= f64::EPSILON || list.progress >= 0.999);
+    let animating = state.ui.surface_mut(entity).is_some_and(|surface| {
+        if settled {
+            surface.progress = target;
+            surface.progress_velocity = 0.0;
+            false
+        } else {
+            surface.advance_progress(now, target)
+        }
+    });
     if animating {
         state.queue_redraw(output);
     }

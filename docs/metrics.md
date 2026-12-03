@@ -367,3 +367,20 @@ accept/read/flush 轮次不算空闲唤醒。
   - `gesture_tests::background_tap_emits_pointer_click`
 - 测试：`m2` 17/17、`m3` 13/14（仅基线已有的 overview golden 失败）、
   `m4` 8/8、`m5` 24/24、`m6` 10/10；`nekoland-shell` 91/91。
+
+## U0-20 系统事件和 UiAction 改走 Message — 2026-12-04
+
+- `shell_write_api` 白名单长度：`26`（`WRITE_API` 13 个 + U0-24 前保留的
+  timer/clock 过渡方法 13 个）。删掉了 `set_menu`、`set_control_center`、
+  `set_power_menu`、`set_control_page`、`osk_*` 等界面和系统写方法。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`106`。
+- 一次触摸 Down 后注入 20 个 Motion：`schedule_runs` 每轮最大 `1`，排版每轮最多 `1` 次。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- `SystemMsg` 在 `IngestSet` 里按电源、配置、旋转、输入、设备、状态、界面、
+  文本输入拆成多个 system；`UiActionMsg` 由 `PolicySet::Input` 的 system 处理，
+  舞台动作写 `StageCmd`，系统操作写 `SystemCmd`，屏幕键盘写 `OskCmd`。
+  `bridge/ui_actions.rs` 只剩把 egui 输出转成 `UiActionMsg` 的代码。
+- 测试：`cargo test --workspace -- --test-threads=1` 全部通过；
+  `nekoland-shell` 85/85，`m0` 16/16、`m2` 17/17、`m3` 14/14、`m4` 8/8、
+  `m5` 24/24、`m6` 10/10，`u0` 1/1。

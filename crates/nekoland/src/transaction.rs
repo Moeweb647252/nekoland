@@ -4,7 +4,7 @@ use bevy_ecs::prelude::{Entity, With};
 use nekoland_shell::{
     components::{LayoutRect, OnOutput, TargetRect, Window},
     geometry::Rect,
-    ops::{PendingTransaction, TimerKey},
+    ops::TimerKey,
 };
 use smithay::{
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
@@ -35,9 +35,7 @@ pub struct ActiveTransaction {
 }
 
 struct Member {
-    entity: Entity,
     surface: WlSurface,
-    target: Rect,
     serial: Option<smithay::utils::Serial>,
     ready: bool,
     barrier: Barrier,
@@ -98,9 +96,7 @@ pub fn begin(
         members.insert(
             entity,
             Member {
-                entity,
                 surface,
-                target,
                 serial: None,
                 ready: false,
                 barrier: Barrier::new(false),
@@ -115,7 +111,7 @@ pub fn begin(
         }
         state
             .shell
-            .set_pending_transaction(PendingTransaction::default());
+            .send(nekoland_shell::policy::ClientMsg::TransactionFinished);
         return;
     }
 
@@ -129,11 +125,13 @@ pub fn begin(
         transform,
         members,
     });
-    state.shell.set_pending_transaction(PendingTransaction {
-        reason: Some(reason),
-        output: Some(output),
-        output_transform: transform,
-    });
+    state
+        .shell
+        .send(nekoland_shell::policy::ClientMsg::TransactionStarted {
+            output,
+            reason,
+            transform,
+        });
 }
 
 pub fn record_configures(
@@ -251,13 +249,7 @@ pub fn finish(state: &mut Nekoland, why: &str) {
         .disarm(&TimerKey::TransactionDeadline(active.id));
     state
         .shell
-        .set_pending_transaction(PendingTransaction::default());
-
-    for member in active.members.values() {
-        if state.shell.world().get_entity(member.entity).is_ok() {
-            state.shell.set_layout_rect(member.entity, member.target);
-        }
-    }
+        .send(nekoland_shell::policy::ClientMsg::TransactionFinished);
 
     if let Some(transform) = active.transform {
         apply_output_transform(state, active.output, transform);
@@ -307,7 +299,57 @@ pub(crate) fn apply_output_transform(
         nekoland_config::Transform::Flipped180 => Transform::Flipped180,
         nekoland_config::Transform::Flipped270 => Transform::Flipped270,
     };
-    state.shell.set_output_transform(output_entity, transform);
+    let projection = {
+        let world = state.shell.world();
+        world
+            .get::<nekoland_shell::components::OutputMode>(output_entity)
+            .cloned()
+            .map(|mut mode| {
+                let previous_full = mode.logical_size();
+                mode.transform = transform;
+                let next_full = mode.logical_size();
+                let exclusive = world
+                    .get::<nekoland_shell::components::ExclusiveZones>(output_entity)
+                    .map(|zones| zones.0)
+                    .map(|zones| {
+                        if (zones.x - 0.0).abs() <= f64::EPSILON
+                            && (zones.y - 0.0).abs() <= f64::EPSILON
+                            && (zones.width - previous_full.width).abs() <= f64::EPSILON
+                            && (zones.height - previous_full.height).abs() <= f64::EPSILON
+                        {
+                            nekoland_shell::geometry::Rect::new(
+                                0.0,
+                                0.0,
+                                next_full.width,
+                                next_full.height,
+                            )
+                        } else {
+                            zones
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        nekoland_shell::geometry::Rect::new(
+                            0.0,
+                            0.0,
+                            next_full.width,
+                            next_full.height,
+                        )
+                    });
+                (
+                    mode,
+                    exclusive,
+                    world
+                        .get::<nekoland_shell::components::OutputPosition>(output_entity)
+                        .map(|position| position.0)
+                        .unwrap_or_default(),
+                )
+            })
+    };
+    if let Some((mode, exclusive, position)) = projection {
+        state
+            .shell
+            .sync_output(output_entity, mode, exclusive, position);
+    }
     let output = state
         .outputs
         .iter()
@@ -356,5 +398,4 @@ pub(crate) fn apply_output_transform(
     {
         snapshot.started = Some(now);
     }
-    crate::handlers::sync_layer_work_area(state, output_entity);
 }

@@ -60,9 +60,8 @@ pub(super) fn finish_ui_touch(
     if drag.entity == Entity::PLACEHOLDER {
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         if drag.valid {
             touch_event(state, output, slot.0, end.x, end.y, egui::TouchPhase::End);
         }
@@ -83,20 +82,18 @@ pub(super) fn finish_ui_touch(
     if matches!(drag.action, ui::UiAction::OskKey(_)) {
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::KeyRepeat,
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
         if drag.valid {
             perform_ui_action(state, output, drag.action);
         } else {
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemCmd::OskClearPressed);
+            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
+                nekoland_shell::policy::OskMsg::ClearPressed,
+            ));
             state.queue_redraw(output);
         }
         return;
@@ -414,9 +411,8 @@ fn touch_cancel(
     for (slot, x, y) in top_bar_slots {
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         touch_event(state, output, slot.0, x, y, egui::TouchPhase::Cancel);
     }
     let popup_slots: Vec<(TouchSlot, Entity)> = state.touch_gestures.popups.drain().collect();
@@ -442,22 +438,14 @@ fn touch_cancel(
     state.touch_gestures.scroll = None;
     state
         .shell
-        .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-            nekoland_shell::ops::TimerKey::KeyRepeat,
-        ));
-    state
-        .shell
-        .send(nekoland_shell::policy::SystemCmd::OskClearPressed);
+        .timer_mut()
+        .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
+    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
+        nekoland_shell::policy::OskMsg::ClearPressed,
+    ));
     state.touch_gestures.ignored.clear();
     state.touch_gestures.active.clear();
     state.touch_gestures.multi.clear();
-    let open = state
-        .shell
-        .resource::<nekoland_shell::ControlCenter>()
-        .is_some_and(|panel| panel.open);
-    state
-        .shell
-        .set_control_center_progress(if open { 1.0 } else { 0.0 });
     handle.cancel(state);
     finish_pending_rotation(state);
 }
@@ -495,15 +483,14 @@ fn touch_up(
         && drag.slot == slot
     {
         state.touch_gestures.osk = None;
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemCmd::SaveOskState);
+        if let Err(error) = state.shell.save_osk_state() {
+            tracing::warn!(%error, "failed to save OSK state");
+        }
         state.touch_gestures.ui.remove(&slot);
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state.touch_gestures.ignored.remove(&slot);
         state.touch_gestures.active.remove(&slot);
         return Ok(());
@@ -533,13 +520,12 @@ fn touch_up(
                     egui::TouchPhase::Cancel,
                     nekoland_shell::ui::InputKind::Touch,
                 );
-                state
-                    .shell
-                    .send(nekoland_shell::policy::SystemCmd::SetControlCenter {
-                        open: false,
-                        progress: 0.0,
-                        opened_by: nekoland_shell::ui::InputKind::Touch,
-                    });
+                state.shell.send(nekoland_shell::policy::UiActionMsg {
+                    output,
+                    surface: None,
+                    opened_by: nekoland_shell::ui::InputKind::Touch,
+                    action: nekoland_shell::ui::UiAction::CloseControlCenter,
+                });
                 state.queue_redraw(output);
                 state.touch_gestures.active.remove(&slot);
                 state.touch_gestures.ignored.remove(&slot);
@@ -750,12 +736,10 @@ fn touch_down_ui(
                 .get_resource::<nekoland_shell::ShellConfig>()
                 .map(|config| config.0.gestures.long_press_ms.max(1) as u64)
                 .unwrap_or(450);
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemCmd::ArmTimer(
-                    nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-                    now + Duration::from_millis(long_press_ms),
-                ));
+            state.shell.timer_mut().arm(
+                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
+                now + Duration::from_millis(long_press_ms),
+            );
         }
         state.touch_gestures.ui.insert(
             slot,
@@ -870,12 +854,10 @@ fn touch_down_ui(
             .get_resource::<nekoland_shell::ShellConfig>()
             .map(|config| config.0.gestures.long_press_ms.max(1) as u64)
             .unwrap_or(450);
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemCmd::ArmTimer(
-                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-                now + Duration::from_millis(long_press_ms),
-            ));
+        state.shell.timer_mut().arm(
+            nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
+            now + Duration::from_millis(long_press_ms),
+        );
         touch_event(state, output, slot.0, x, y, egui::TouchPhase::Start);
         state.queue_redraw(output);
         return true;
@@ -961,9 +943,12 @@ fn touch_down_power_menu(
             },
         );
     } else {
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemCmd::ClosePowerMenu);
+        state.shell.send(nekoland_shell::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: nekoland_shell::ui::InputKind::Touch,
+            action: nekoland_shell::ui::UiAction::ClosePowerMenu,
+        });
         state.touch_gestures.ignored.insert(slot);
         state.queue_redraw(output);
     }
@@ -1159,15 +1144,13 @@ fn update_ui_drag_motion(state: &mut Nekoland, output: Entity, slot: TouchSlot, 
     {
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::KeyRepeat,
-            ));
-        state.shell.send(nekoland_shell::policy::SystemCmd::OskHide);
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
+        state.shell.send(nekoland_shell::policy::OskCmd::Hide);
         if let Some(drag) = state.touch_gestures.ui.get_mut(&slot) {
             drag.valid = false;
         }
@@ -1195,14 +1178,12 @@ fn update_ui_drag_motion(state: &mut Nekoland, output: Entity, slot: TouchSlot, 
     if new_key != old_key {
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
         state
             .shell
-            .send(nekoland_shell::policy::SystemCmd::DisarmTimer(
-                nekoland_shell::ops::TimerKey::KeyRepeat,
-            ));
+            .timer_mut()
+            .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
         if let Some(drag) = state.touch_gestures.ui.get_mut(&slot) {
             drag.valid = new_key.is_some();
             if let Some(key) = new_key {
@@ -1210,16 +1191,16 @@ fn update_ui_drag_motion(state: &mut Nekoland, output: Entity, slot: TouchSlot, 
             }
         }
         if let Some(key) = new_key {
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemCmd::OskPress {
+            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
+                nekoland_shell::policy::OskMsg::KeyPress {
                     key,
                     screen: nekoland_shell::geometry::Rect::ZERO,
-                });
+                },
+            ));
         } else {
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemCmd::OskClearPressed);
+            state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
+                nekoland_shell::policy::OskMsg::ClearPressed,
+            ));
         }
         state.queue_redraw(output);
     }
@@ -1249,11 +1230,7 @@ fn update_alternate_motion(
                 * popup.options.len() as f64)
                 .floor()
                 .clamp(0.0, (popup.options.len() - 1) as f64) as usize;
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemCmd::OskHighlightAlternate(
-                    index,
-                ));
+            state.shell.osk_highlight_alternate(index);
             state.queue_redraw(output);
         }
     }

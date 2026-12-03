@@ -1,22 +1,21 @@
 use super::*;
 
 pub(super) fn show_osd(state: &mut Nekoland, text: &str, value: Option<f32>, kind: ui::OsdKind) {
-    if !matches!(kind, ui::OsdKind::Volume | ui::OsdKind::Brightness) {
-        state
-            .shell
-            .send(nekoland_shell::policy::SystemMsg::SystemNotice(
-                text.to_owned(),
-            ));
-        state.queue_all_outputs();
-        return;
-    }
+    let _ = (value, kind);
+    let notification = nekoland_shell::system::Notification {
+        id: 0,
+        app_name: "系统".to_owned(),
+        summary: text.to_owned(),
+        body: String::new(),
+        urgency: 1,
+        actions: Vec::new(),
+        received: state.clock_now(),
+    };
     state
         .shell
-        .send(nekoland_shell::policy::SystemMsg::ShowOsd {
-            text: text.to_owned(),
-            value,
-            kind,
-        });
+        .send(nekoland_shell::policy::SystemMsg::NotificationReceived(
+            notification,
+        ));
     state.queue_all_outputs();
 }
 
@@ -31,7 +30,6 @@ pub(crate) fn handle_dbus_event(state: &mut Nekoland, event: crate::dbus::DbusEv
             state
                 .shell
                 .send(nekoland_shell::policy::SystemMsg::NotificationClosed(id));
-            hide_banner_if_matches(state, id);
         }
     }
     refresh_fcitx_availability(state);
@@ -273,94 +271,6 @@ pub(crate) fn sync_accelerometer(state: &mut Nekoland) {
     }
 }
 
-pub(crate) fn focus_network_password(state: &mut Nekoland) {
-    let password_entity = {
-        let world = state.shell.world();
-        world
-            .try_query::<(Entity, &ui::UiTextField)>()
-            .and_then(|mut query| {
-                query.iter(world).find_map(|(entity, field)| {
-                    field.key.starts_with("network-password:").then_some(entity)
-                })
-            })
-    };
-    let Some(entity) = password_entity else {
-        state.ime.password_focus_pending = true;
-        return;
-    };
-    state
-        .shell
-        .send(nekoland_shell::policy::SystemMsg::InternalFocus(Some(
-            entity,
-        )));
-    let secret = state
-        .shell
-        .world()
-        .get::<ui::UiTextField>(entity)
-        .is_some_and(|field| field.secret);
-    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-        nekoland_shell::policy::OskMsg::InternalActivated(secret),
-    ));
-    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-        refresh_osk_work_area(state, output);
-        state.queue_redraw(output);
-    }
-}
-
-pub(super) fn ensure_network_password_field(state: &mut Nekoland, ssid: &str) -> Entity {
-    let key = format!("network-password:{ssid}");
-    let existing = state
-        .shell
-        .find_text_field(&key)
-        .filter(|(_, field)| field.key == key)
-        .map(|(entity, _)| entity);
-    if let Some(entity) = existing {
-        return entity;
-    }
-    state.shell.spawn_text_field(ui::UiTextField {
-        key,
-        value: String::new(),
-        secret: true,
-        placeholder: format!("{ssid} 的密码"),
-    })
-}
-
-pub(super) fn submit_network_password(state: &mut Nekoland) -> (Option<String>, Option<String>) {
-    let field = state
-        .shell
-        .find_text_field("network-password:")
-        .map(|(entity, field)| (entity, field.value));
-    let Some((entity, password)) = field else {
-        return (None, None);
-    };
-    let ssid = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SystemStatus>()
-        .and_then(|system| system.password_ssid.clone());
-    state
-        .shell
-        .send(nekoland_shell::policy::SystemMsg::NetworkConnecting { ssid: ssid.clone() });
-    state
-        .shell
-        .clear_text_field(entity, field_placeholder(ssid.as_deref().unwrap_or("网络")));
-    state
-        .shell
-        .send(nekoland_shell::policy::SystemMsg::InternalFocus(None));
-    state.shell.send(nekoland_shell::policy::SystemMsg::Osk(
-        nekoland_shell::policy::OskMsg::InternalDeactivated,
-    ));
-    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-        refresh_osk_work_area(state, output);
-        state.queue_redraw(output);
-    }
-    (ssid, Some(password))
-}
-
-pub(super) fn field_placeholder(ssid: &str) -> String {
-    format!("{ssid} 的密码")
-}
-
 pub(super) enum InternalEdit {
     Insert(String),
     Backspace,
@@ -379,23 +289,13 @@ pub(super) fn edit_internal_field(state: &mut Nekoland, operation: InternalEdit)
         InternalEdit::Insert(text) => ui::TextFieldEdit::Insert(text),
         InternalEdit::Backspace => ui::TextFieldEdit::Backspace,
     };
-    if state.shell.edit_text_field(entity, edit).is_none() {
+    if state.shell.world().get::<ui::UiTextField>(entity).is_none() {
         return;
     }
-    let password = state
+    state
         .shell
-        .world()
-        .get::<ui::UiTextField>(entity)
-        .map(|field| field.value.clone());
-    if let Some(password) = password
-        && let Some(ssid) = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::system::SystemStatus>()
-            .and_then(|system| system.password_ssid.clone())
-    {
-        let key = format!("network-password:{ssid}");
-        state.shell.set_password_draft(key, password);
-    }
+        .send(nekoland_shell::policy::SystemMsg::TextInput(
+            nekoland_shell::policy::TextInputMsg::EditField { entity, edit },
+        ));
     state.queue_all_outputs();
 }

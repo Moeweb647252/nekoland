@@ -106,7 +106,11 @@ pub(super) fn inject_sensor(
             rotate_output(state, &name, transform)?;
         }
     }
-    state.shell.set_rotation(rotation);
+    if let Some(target) = rotation.target.or(rotation.sensor) {
+        state
+            .shell
+            .send(nekoland_shell::policy::SystemMsg::Rotation(target));
+    }
     Ok(())
 }
 
@@ -114,6 +118,7 @@ pub(super) fn inject_power_button(
     state: &mut Nekoland,
     command: nekoland_ipc::PowerButtonCommand,
 ) -> Result<(), String> {
+    let tap = matches!(command, nekoland_ipc::PowerButtonCommand::Tap);
     let message = match command {
         nekoland_ipc::PowerButtonCommand::Press => {
             nekoland_shell::policy::SystemMsg::power_button(true)
@@ -121,45 +126,17 @@ pub(super) fn inject_power_button(
         nekoland_ipc::PowerButtonCommand::Release => {
             nekoland_shell::policy::SystemMsg::power_button(false)
         }
-        nekoland_ipc::PowerButtonCommand::Tap => nekoland_shell::policy::SystemMsg::PowerButtonTap,
+        nekoland_ipc::PowerButtonCommand::Tap => {
+            nekoland_shell::policy::SystemMsg::power_button(true)
+        }
     };
     state.shell.send(message);
-    Ok(())
-}
-
-pub(super) fn toggle_power(state: &mut Nekoland) {
-    if state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SessionLock>()
-        .is_some_and(|lock| lock.state == nekoland_shell::system::LockState::LockerDied)
-    {
-        crate::power::set_state(state, nekoland_shell::system::PowerState::Active);
-        start_locker(state);
-        return;
-    }
-    let current = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .map(|power| power.state)
-        .unwrap_or_default();
-    if matches!(
-        current,
-        nekoland_shell::system::PowerState::Off | nekoland_shell::system::PowerState::Suspending
-    ) {
-        crate::power::set_state(state, nekoland_shell::system::PowerState::Active);
-    } else {
-        crate::power::set_state(state, nekoland_shell::system::PowerState::Off);
-        let lock_on_off = state
+    if tap {
+        state
             .shell
-            .world()
-            .get_resource::<nekoland_shell::ShellConfig>()
-            .is_some_and(|config| config.0.power.lock_on_off);
-        if lock_on_off && locker_configured(state) {
-            start_locker(state);
-        }
+            .send(nekoland_shell::policy::SystemMsg::power_button(false));
     }
+    Ok(())
 }
 
 fn inject_key(state: &mut Nekoland, command: nekoland_ipc::KeyCommand) -> Result<(), String> {
@@ -242,9 +219,12 @@ fn adjust_volume(state: &mut Nekoland, delta: f64) {
         .map(|system| (system.volume.available, system.volume.percent))
         .unwrap_or((false, 0.0));
     let value = (percent + delta).clamp(0.0, 1.0);
-    state.shell.set_volume_percent(value);
-    if delta > 0.0 {
-        state.shell.toggle_volume_muted();
+    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
+        super::ui_actions::perform_ui_action(
+            state,
+            output,
+            ui::UiAction::SetVolume((value * 100.0).round() as u8),
+        );
     }
     if available {
         crate::dbus::send(
@@ -252,7 +232,6 @@ fn adjust_volume(state: &mut Nekoland, delta: f64) {
             crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::SetVolume(value as f32)),
         );
     }
-    show_osd(state, "音量", Some(value as f32), ui::OsdKind::Volume);
 }
 
 fn adjust_brightness(state: &mut Nekoland, delta: f64) {
@@ -264,7 +243,13 @@ fn adjust_brightness(state: &mut Nekoland, delta: f64) {
         .unwrap_or((false, 0.0));
     let value = (percent + delta).clamp(0.0, 1.0);
     state.power.backlight_base = value;
-    state.shell.set_backlight_percent(value);
+    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
+        super::ui_actions::perform_ui_action(
+            state,
+            output,
+            ui::UiAction::SetBrightness((value * 100.0).round() as u8),
+        );
+    }
     if available {
         crate::dbus::send(
             state,
@@ -273,29 +258,12 @@ fn adjust_brightness(state: &mut Nekoland, delta: f64) {
             )),
         );
     }
-    show_osd(state, "亮度", Some(value as f32), ui::OsdKind::Brightness);
 }
 
 fn toggle_mute(state: &mut Nekoland) {
-    let (available, muted) = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SystemStatus>()
-        .map(|system| (system.volume.available, system.volume.muted))
-        .unwrap_or((false, false));
-    state.shell.toggle_volume_muted();
-    if available {
-        crate::dbus::send(
-            state,
-            crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::ToggleMute),
-        );
+    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
+        super::ui_actions::perform_ui_action(state, output, ui::UiAction::ToggleMute);
     }
-    show_osd(
-        state,
-        if muted { "取消静音" } else { "静音" },
-        None,
-        ui::OsdKind::Volume,
-    );
 }
 
 fn handle_system_key(
@@ -444,7 +412,23 @@ pub(crate) fn handle_key_binding(
             .get_resource::<nekoland_shell::ui::TopBarMenu>()
             .is_some_and(|menu| menu.open.is_some());
         if open {
-            state.shell.dismiss_menu();
+            let opened_by = state.ui.last_input(
+                state
+                    .outputs
+                    .first()
+                    .map_or(Entity::PLACEHOLDER, |(entity, _)| *entity),
+            );
+            let output = state
+                .outputs
+                .first()
+                .map(|(entity, _)| *entity)
+                .unwrap_or(Entity::PLACEHOLDER);
+            state.shell.send(nekoland_shell::policy::UiActionMsg {
+                output,
+                surface: None,
+                opened_by,
+                action: ui::UiAction::CloseTopBarMenu,
+            });
             state.queue_all_outputs();
             return true;
         }
@@ -580,7 +564,17 @@ fn handle_internal_key(
             .get_resource::<nekoland_shell::ui::TopBarMenu>()
             .is_some_and(|menu| menu.open.is_some());
         if open {
-            state.shell.dismiss_menu();
+            let output = state
+                .outputs
+                .first()
+                .map_or(Entity::PLACEHOLDER, |(entity, _)| *entity);
+            let opened_by = state.ui.last_input(output);
+            state.shell.send(nekoland_shell::policy::UiActionMsg {
+                output,
+                surface: None,
+                opened_by,
+                action: ui::UiAction::CloseTopBarMenu,
+            });
             state.queue_all_outputs();
             return true;
         }
@@ -599,11 +593,21 @@ fn handle_internal_key(
             let action = if raw == Keysym::new(KEY_Escape) {
                 Some(ui::UiAction::CancelPower)
             } else if raw == Keysym::new(KEY_Left) || raw == Keysym::new(KEY_Tab) {
-                state.shell.cycle_power_menu_focus(-1);
+                state.shell.send(nekoland_shell::policy::UiActionMsg {
+                    output,
+                    surface: None,
+                    opened_by: ui::InputKind::Keyboard,
+                    action: ui::UiAction::PowerMenuFocus(-1),
+                });
                 state.queue_redraw(output);
                 None
             } else if raw == Keysym::new(KEY_Right) {
-                state.shell.cycle_power_menu_focus(1);
+                state.shell.send(nekoland_shell::policy::UiActionMsg {
+                    output,
+                    surface: None,
+                    opened_by: ui::InputKind::Keyboard,
+                    action: ui::UiAction::PowerMenuFocus(1),
+                });
                 state.queue_redraw(output);
                 None
             } else if raw == Keysym::new(KEY_Return) || raw == Keysym::new(KEY_KP_Enter) {
@@ -786,9 +790,10 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             let Some(window) = focused_window(state, output) else {
                 return;
             };
-            if state.shell.maximize_window(output, window) {
-                state.queue_redraw(output);
-            }
+            state
+                .shell
+                .send(nekoland_shell::policy::StageCmd::Maximize { output, window });
+            state.queue_redraw(output);
         }
         BindingAction::Restore => {
             let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
@@ -797,9 +802,10 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             let Some(window) = focused_window(state, output) else {
                 return;
             };
-            if state.shell.restore_window(output, window) {
-                state.queue_redraw(output);
-            }
+            state
+                .shell
+                .send(nekoland_shell::policy::StageCmd::Restore { output, window });
+            state.queue_redraw(output);
         }
         BindingAction::SnapLeft | BindingAction::SnapRight => {
             let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
@@ -808,13 +814,15 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             let Some(window) = focused_window(state, output) else {
                 return;
             };
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemMsg::SnapWindow {
-                    output,
-                    window,
-                    left: matches!(action, BindingAction::SnapLeft),
-                });
+            state.shell.send(nekoland_shell::policy::StageCmd::Snap {
+                output,
+                window,
+                side: if matches!(action, BindingAction::SnapLeft) {
+                    Side::First
+                } else {
+                    Side::Second
+                },
+            });
             state.queue_redraw(output);
         }
         BindingAction::Center => {
@@ -824,9 +832,10 @@ fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction
             let Some(window) = focused_window(state, output) else {
                 return;
             };
-            if state.shell.center_in_viewport(output, window) {
-                state.queue_redraw(output);
-            }
+            state
+                .shell
+                .send(nekoland_shell::policy::StageCmd::CenterWindow { output, window });
+            state.queue_redraw(output);
         }
         BindingAction::PanLeft
         | BindingAction::PanRight

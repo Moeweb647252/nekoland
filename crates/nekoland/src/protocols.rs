@@ -97,9 +97,9 @@ impl SessionLockHandler for Nekoland {
     fn lock(&mut self, confirmation: SessionLocker) {
         tracing::debug!("session lock requested");
         self.lock.pending = Some(confirmation);
-        self.shell
-            .set_lock_state(nekoland_shell::system::LockState::Locking);
-        self.shell.close_transient_ui();
+        self.shell.send(nekoland_shell::policy::SystemMsg::Lock(
+            nekoland_shell::policy::LockMsg::Locking,
+        ));
         self.touch_gestures = crate::bridge::TouchGestures::default();
         crate::runtime::sync_keyboard_focus(self);
         self.queue_all_outputs();
@@ -108,8 +108,9 @@ impl SessionLockHandler for Nekoland {
     fn unlock(&mut self) {
         self.lock.pending = None;
         self.lock.surfaces.clear();
-        self.shell
-            .set_lock_state(nekoland_shell::system::LockState::Unlocked);
+        self.shell.send(nekoland_shell::policy::SystemMsg::Lock(
+            nekoland_shell::policy::LockMsg::Unlocked,
+        ));
         crate::runtime::sync_keyboard_focus(self);
         self.queue_all_outputs();
     }
@@ -483,10 +484,12 @@ impl XdgDialogHandler for Nekoland {
         };
         match hint {
             ToplevelDialogHint::Modal => {
-                self.shell.set_modal(entity, true);
+                self.shell
+                    .send(nekoland_shell::policy::ClientMsg::Modal(entity, true));
             }
             ToplevelDialogHint::Unknown | ToplevelDialogHint::Dialog => {
-                self.shell.set_modal(entity, false);
+                self.shell
+                    .send(nekoland_shell::policy::ClientMsg::Modal(entity, false));
             }
         }
         if let Some(output) = self

@@ -462,22 +462,18 @@ impl Nekoland {
         crate::bridge::process_activity(self);
         crate::bridge::process_pending_ui_actions(self);
         let now = self.clock_now();
-        crate::bridge::refresh_fcitx_availability(self);
-        crate::bridge::sync_fcitx_osk_mode(self);
-        crate::bridge::sync_accelerometer(self);
         let next_present = self.frame_next_present();
         let frame = nekoland_shell::FrameInput { now, next_present };
         self.shell.update(&frame, &mut self.shell_out);
         for key in self.shell.drain_backend_timers(now) {
             self.dispatch_backend_timer(key);
         }
-        if self.ime.password_focus_pending {
-            self.ime.password_focus_pending = false;
-            crate::bridge::focus_network_password(self);
-        }
         crate::runtime::focus(self);
         crate::bridge::log_keyboard_focus(self);
         crate::bridge::apply_update(self);
+        crate::bridge::refresh_fcitx_availability(self);
+        crate::bridge::sync_fcitx_osk_mode(self);
+        crate::bridge::sync_accelerometer(self);
         self.shell_out.clear();
         self.rearm_timer();
         let _ = self.dh.flush_clients();

@@ -13,8 +13,8 @@ use crate::{
 
 use super::StageCmd;
 
+#[allow(clippy::too_many_lines)]
 pub fn apply_stage_commands(
-    mut commands: Commands,
     mut messages: MessageReader<StageCmd>,
     mut stages: Query<&mut OutputStage>,
     mut viewports: Query<&mut CanvasViewport>,
@@ -22,6 +22,7 @@ pub fn apply_stage_commands(
     areas: Query<&WorkArea>,
     hints: Query<&SizeHints>,
     targets: Query<&TargetRect>,
+    mut window_list: ResMut<crate::components::WindowListState>,
     mut transaction: ResMut<crate::ops::PendingTransaction>,
     mut animate: MessageWriter<super::AnimateForeground>,
 ) {
@@ -40,7 +41,7 @@ pub fn apply_stage_commands(
             StageCmd::Snap {
                 output,
                 window,
-                left,
+                side,
             } => {
                 if let (Ok(mut stage), Ok(area)) = (stages.get_mut(*output), areas.get(*output)) {
                     let minimum = |candidate| {
@@ -52,7 +53,7 @@ pub fn apply_stage_commands(
                             }
                         })
                     };
-                    stage.0.snap(*window, *left, area.0, minimum);
+                    stage.0.snap(*window, *side == Side::First, area.0, minimum);
                 }
             }
             StageCmd::Split {
@@ -102,11 +103,13 @@ pub fn apply_stage_commands(
             StageCmd::ShowOverview { output } => {
                 if let Ok(mut stage) = stages.get_mut(*output) {
                     stage.0.show_overview();
+                    window_list.progress = 1.0;
                 }
             }
             StageCmd::ExitOverview { output } => {
                 if let Ok(mut stage) = stages.get_mut(*output) {
                     stage.0.return_from_overview();
+                    window_list.progress = 0.0;
                 }
             }
             StageCmd::Maximize { output, window } => {
@@ -198,17 +201,19 @@ pub fn apply_stage_commands(
                 }
             }
             StageCmd::CenterWindow { output, window } => {
-                if let (Ok(area), Ok(canvas)) = (areas.get(*output), targets.get(*window)) {
-                    if let Ok(mut viewport) = viewports.get_mut(*output) {
-                        let center = Point::new(
-                            canvas.0.x + canvas.0.width * 0.5 - area.0.width * 0.5,
-                            canvas.0.y + canvas.0.height * 0.5 - area.0.height * 0.5,
-                        );
-                        viewport.set_if_neq(CanvasViewport {
-                            x: center.x,
-                            y: center.y,
-                        });
-                    }
+                if let (Ok(area), Ok(canvas), Ok(mut viewport)) = (
+                    areas.get(*output),
+                    targets.get(*window),
+                    viewports.get_mut(*output),
+                ) {
+                    let center = Point::new(
+                        canvas.0.x + canvas.0.width * 0.5 - area.0.width * 0.5,
+                        canvas.0.y + canvas.0.height * 0.5 - area.0.height * 0.5,
+                    );
+                    viewport.set_if_neq(CanvasViewport {
+                        x: center.x,
+                        y: center.y,
+                    });
                 }
             }
             StageCmd::Raise { output: _, window } => {
@@ -217,18 +222,11 @@ pub fn apply_stage_commands(
                     stack.set_if_neq(Stacking(max.saturating_add(1)));
                 }
             }
-            StageCmd::Preview {
-                output: _,
-                window,
-                preview,
-            } => match preview {
-                Some(preview) => {
-                    commands.entity(*window).insert(*preview);
+            StageCmd::MoveToOutput { window, output } => {
+                if let Ok(mut stage) = stages.get_mut(*output) {
+                    stage.0.focus_floating(*window);
                 }
-                None => {
-                    commands.entity(*window).remove::<SnapPreview>();
-                }
-            },
+            }
         }
     }
 }
@@ -364,7 +362,6 @@ pub fn derive_window_states(
             maximized: matches!(&stage.0.mode, StageMode::Single(focused) if *focused == root)
                 && !fullscreen,
             tiled: matches!(&stage.0.mode, StageMode::Split { first, second, .. } if root == *first || root == *second),
-            ..*states
         });
     }
 }

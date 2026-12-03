@@ -833,6 +833,7 @@ pub fn keyboard_rect(screen: Rect, osk: &Osk) -> Rect {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn geometry(screen: Rect, osk: &Osk) -> OskGeometry {
     let keyboard = keyboard_rect(screen, osk);
     let candidate_height = if osk.fcitx_available || osk.alternate.is_some() {

@@ -142,10 +142,26 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::SetBacklight(value) => {
                 set_backlight(state, value.clamp(0.0, 1.0) as f64);
             }
+            nekoland_shell::ops::Op::Dbus(request) => {
+                crate::dbus::send(state, dbus_request(request));
+            }
+            nekoland_shell::ops::Op::ApplyOskOutcome(outcome) => {
+                let output = state.outputs.first().map(|(entity, _)| *entity);
+                if let Some(output) = output {
+                    crate::bridge::apply_osk_outcome(state, output, outcome);
+                }
+            }
+            nekoland_shell::ops::Op::SaveOskState => {
+                if let Err(error) = state.shell.save_osk_state() {
+                    tracing::warn!(%error, "failed to save OSK state");
+                }
+                if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
+                    crate::bridge::refresh_osk_work_area(state, output);
+                }
+            }
             nekoland_shell::ops::Op::SetPower(next) => {
                 crate::power::set_state(state, next);
             }
-            nekoland_shell::ops::Op::PowerTap => toggle_power(state),
             nekoland_shell::ops::Op::StartLocker => start_locker(state),
             nekoland_shell::ops::Op::Screenshot { output, path } => {
                 let output_name = state
@@ -172,8 +188,7 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::Quit => state.loop_signal.stop(),
             nekoland_shell::ops::Op::GestureFinished(_) => {}
             nekoland_shell::ops::Op::GestureProgress(_progress) => {}
-            nekoland_shell::ops::Op::ControlCenterProgress(progress) => {
-                state.shell.set_control_center_progress(progress);
+            nekoland_shell::ops::Op::ControlCenterProgress(_progress) => {
                 state.queue_all_outputs();
             }
             nekoland_shell::ops::Op::PointerMotion { output, dx, dy } => {
@@ -184,6 +199,40 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             }
             _ => {}
         }
+    }
+}
+
+fn dbus_request(request: nekoland_shell::ops::DbusRequest) -> crate::dbus::DbusRequest {
+    use crate::dbus::{DbusRequest, FcitxRequest, SystemRequest};
+    use nekoland_shell::ops::{DbusRequest as Shell, FcitxOp as ShellFcitx};
+
+    match request {
+        Shell::Fcitx(op) => DbusRequest::Fcitx(match op {
+            ShellFcitx::SelectCandidate(index) => FcitxRequest::SelectCandidate(index),
+            ShellFcitx::PreviousPage => FcitxRequest::PreviousPage,
+            ShellFcitx::NextPage => FcitxRequest::NextPage,
+            ShellFcitx::Toggle => FcitxRequest::Toggle,
+            ShellFcitx::SetVirtualKeyboardVisible(visible) => {
+                FcitxRequest::SetVirtualKeyboardVisible(visible)
+            }
+            ShellFcitx::RefreshInputMethods => FcitxRequest::RefreshInputMethods,
+            ShellFcitx::SetInputMethod(name) => FcitxRequest::SetInputMethod(name),
+        }),
+        Shell::SetWifi(enabled) => DbusRequest::System(SystemRequest::SetWifi(enabled)),
+        Shell::SetBluetooth(enabled) => DbusRequest::System(SystemRequest::SetBluetooth(enabled)),
+        Shell::ToggleMute => DbusRequest::System(SystemRequest::ToggleMute),
+        Shell::ScanWifi => DbusRequest::System(SystemRequest::ScanWifi),
+        Shell::ConnectWifi { ssid, password } => {
+            DbusRequest::System(SystemRequest::ConnectWifi { ssid, password })
+        }
+        Shell::SetBrightness(value) => DbusRequest::System(SystemRequest::SetBrightness(value)),
+        Shell::SetVolume(value) => DbusRequest::System(SystemRequest::SetVolume(value)),
+        Shell::Suspend => DbusRequest::System(SystemRequest::Suspend),
+        Shell::Logout => DbusRequest::System(SystemRequest::Logout),
+        Shell::PowerOff => DbusRequest::System(SystemRequest::PowerOff),
+        Shell::Reboot => DbusRequest::System(SystemRequest::Reboot),
+        Shell::NotificationClose { id, reason } => DbusRequest::NotificationClose { id, reason },
+        Shell::NotificationAction { id, action } => DbusRequest::NotificationAction { id, action },
     }
 }
 
