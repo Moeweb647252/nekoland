@@ -622,7 +622,7 @@ accept/read/flush 轮次不算空闲唤醒。
   20 次触摸 move 每轮最大 `loop_iterations=2`、`layout_updates=1`；
   shell 里 `fn ...(world: &mut World)` 为 `0`。
 - 全量验证通过：workspace 测试（m0 16、m2 17、m3 14、m4 8、m5 24、m6 10、
-  shell 88、u0 1）和唤醒测试；`cargo fmt --check`、全量
+  shell 89、u0 1）和唤醒测试；`cargo fmt --check`、全量
   `cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 本轮交叉编译的 stripped 二进制为 `15,160,040` bytes，sha256
   `7f8a4f9893ec56150a5d8518e04fdf46f702ecda4fdd98303d1d4f0e8552e33e`。

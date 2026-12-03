@@ -822,6 +822,49 @@ mod tests {
     }
 
     #[test]
+    fn despawn_moves_windows_to_the_remaining_output() {
+        let mut shell = shell();
+        let output = |name: &str| OutputInfo {
+            name: name.to_owned(),
+            make: String::new(),
+            model: String::new(),
+            size_mm: (0, 0),
+            internal: false,
+        };
+        let mode = OutputMode {
+            size_px: Size::new(800.0, 600.0),
+            refresh_mhz: 60_000,
+            scale: crate::geometry::Scale120::default(),
+            transform: nekoland_config::Transform::Normal,
+        };
+        let left = shell.spawn_output(output("left"), mode, Point::ZERO);
+        let right = shell.spawn_output(
+            output("right"),
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::new(800.0, 0.0),
+        );
+        let window = shell.spawn_window();
+        shell.sync_window(window, Some(left), "", "", None, None, None, false);
+        shell.send(crate::policy::ClientMsg::Mapped(window));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+
+        shell.despawn(left);
+        shell.update(&FrameInput::default(), &mut out);
+
+        assert!(shell.world().get_entity(left).is_err());
+        assert_eq!(
+            shell.world().get::<OnOutput>(window).map(|on| on.0),
+            Some(right)
+        );
+    }
+
+    #[test]
     fn power_hold_opens_menu_through_timer_service() {
         let mut shell = shell();
         shell.send(crate::policy::SystemMsg::power_button(true));
