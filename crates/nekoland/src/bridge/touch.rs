@@ -183,7 +183,7 @@ pub(super) fn finish_ui_touch(
         let left_edge = area.x + area.width * 0.15;
         let right_edge = area.x + area.width * 0.85;
         if end.x <= left_edge || end.x >= right_edge {
-            overview_card_to_split(state, output, area, window, end.x <= left_edge);
+            overview_card_to_split(state, output, window, end.x <= left_edge);
             return;
         }
     }
@@ -222,7 +222,6 @@ pub(super) fn finish_ui_touch(
 fn overview_card_to_split(
     state: &mut Nekoland,
     output: Entity,
-    area: ShellRect,
     dragged: Entity,
     dragged_left: bool,
 ) {
@@ -240,43 +239,20 @@ fn overview_card_to_split(
         perform_ui_action(state, output, ui::UiAction::OpenWindow(dragged));
         return;
     }
-    let vertical = area.height > area.width;
-    let (first_rect, second_rect) =
-        nekoland_shell::stage::split_rects(area, nekoland_shell::stage::Ratio::ONE_HALF, vertical);
-    let minimum = |window| {
-        let hint = state
-            .shell
-            .world()
-            .get::<SizeHints>(window)
-            .map(|hints| {
-                if vertical {
-                    hints.min.height
-                } else {
-                    hints.min.width
-                }
-            })
-            .unwrap_or(0.0);
-        320.0_f64.max(hint)
-    };
-    if (vertical
-        && (first_rect.height < minimum(dragged) || second_rect.height < minimum(foreground)))
-        || (!vertical
-            && (first_rect.width < minimum(dragged) || second_rect.width < minimum(foreground)))
-    {
-        return;
-    }
     let (first, second, focused) = if dragged_left {
         (dragged, foreground, Side::First)
     } else {
         (foreground, dragged, Side::Second)
     };
     crate::transaction::finish(state, "superseded by card split");
-    state.shell.split(
+    if !state.shell.split(
         output,
         first,
         second,
         nekoland_shell::stage::Ratio::ONE_HALF,
-    );
+    ) {
+        return;
+    }
     state.shell.focus_side(output, focused);
     state.shell.relayout();
     crate::transaction::begin(state, output, "card split", None);

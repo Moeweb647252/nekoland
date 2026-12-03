@@ -277,13 +277,37 @@ fn update_snap_preview(state: &mut Nekoland, window: Entity, point: ShellPoint) 
         .map(|area| area.0)
         .unwrap_or_default();
     const EDGE: f64 = 24.0;
-    let preview = if point.x <= area.x + EDGE {
+    let Some(stage) = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputStage>(output)
+    else {
+        state.shell.set_snap_preview(window, None);
+        return;
+    };
+    let minimum = |candidate| {
+        state
+            .shell
+            .world()
+            .get::<SizeHints>(candidate)
+            .map(|hints| {
+                if area.height > area.width {
+                    hints.min.height
+                } else {
+                    hints.min.width
+                }
+            })
+            .unwrap_or(0.0)
+    };
+    let left_fits = stage.0.snap_fits(window, true, area, minimum);
+    let right_fits = stage.0.snap_fits(window, false, area, minimum);
+    let preview = if point.x <= area.x + EDGE && left_fits {
         Some(nekoland_shell::components::SnapPreview {
             window,
             left: true,
             maximized: false,
         })
-    } else if point.x >= area.x + area.width - EDGE {
+    } else if point.x >= area.x + area.width - EDGE && right_fits {
         Some(nekoland_shell::components::SnapPreview {
             window,
             left: false,
@@ -427,68 +451,44 @@ pub(super) fn finish_window_drag(
     }
     if maximized && (left || right) {
         state.shell.restore_window(output, drag.window);
-        if (left || right) && split_window(state, output, drag.window, left) {
-            state.shell.relayout();
-            state.queue_redraw(output);
-            return;
-        }
+    }
+    if (left || right) && split_window(state, output, drag.window, left) {
+        state.shell.relayout();
+        state.queue_redraw(output);
+        return;
+    }
+    if (left || right) && !maximized {
         let viewport = state
             .shell
             .world()
             .get::<nekoland_shell::components::CanvasViewport>(output)
             .copied()
             .unwrap_or_default();
-        let canvas = state
-            .shell
-            .world()
-            .get::<nekoland_shell::components::CanvasRect>(drag.window)
-            .map(|rect| rect.0)
-            .unwrap_or(ShellRect::new(0.0, 0.0, 720.0, 480.0));
-        let x = end.x - viewport.x - canvas.width * 0.5;
-        let y = end.y - viewport.y - 20.0;
+        let original = drag.origin;
         state.shell.set_window_canvas_geometry(
             drag.window,
-            ShellRect::new(viewport.x + x, viewport.y + y, canvas.width, canvas.height),
-            ShellRect::new(x, y, canvas.width, canvas.height),
+            ShellRect::new(
+                viewport.x + original.x,
+                viewport.y + original.y,
+                original.width,
+                original.height,
+            ),
+            original,
         );
-        state.shell.relayout();
-    } else {
-        if (left || right) && split_window(state, output, drag.window, left) {
-            state.shell.relayout();
-            state.queue_redraw(output);
-            return;
-        }
-        state.shell.relayout();
     }
+    state.shell.relayout();
     state.queue_redraw(output);
 }
 
 fn split_window(state: &mut Nekoland, output: Entity, window: Entity, left: bool) -> bool {
-    let world = state.shell.world();
-    let mut windows: Vec<(Entity, u32)> = world
-        .try_query_filtered::<(
-            Entity,
-            &nekoland_shell::components::OnOutput,
-            Option<&Stacking>,
-        ), (
-            With<nekoland_shell::components::Window>,
-            With<nekoland_shell::components::LayoutRect>,
-            Without<nekoland_shell::components::Unmapped>,
-        )>()
-        .map(|mut query| {
-            query
-                .iter(world)
-                .filter(|(_, on, _)| on.0 == output)
-                .map(|(entity, _, stacking)| (entity, stacking.map_or(0, |stack| stack.0)))
-                .collect()
-        })
-        .unwrap_or_default();
-    windows.sort_by_key(|(_, stack)| *stack);
-    let other = windows
-        .into_iter()
-        .map(|(entity, _)| entity)
-        .find(|candidate| *candidate != window);
-    let Some(other) = other else {
+    let Some(stage) = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputStage>(output)
+    else {
+        return false;
+    };
+    let Some(other) = stage.0.next_mru_window(window) else {
         return false;
     };
     let (first, second) = if left {
@@ -501,8 +501,7 @@ fn split_window(state: &mut Nekoland, output: Entity, window: Entity, left: bool
         first,
         second,
         nekoland_shell::stage::Ratio::ONE_HALF,
-    );
-    true
+    )
 }
 
 pub(super) fn apply_osk_drag(state: &mut Nekoland, drag: OskDrag, point: ShellPoint) {

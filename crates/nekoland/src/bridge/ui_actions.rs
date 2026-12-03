@@ -746,7 +746,9 @@ fn perform_window_action(state: &mut Nekoland, _output: Entity, action: &ui::UiA
                 return true;
             };
             crate::transaction::finish(state, "superseded by overview split");
-            state.shell.split(window_output, *first, *second, *ratio);
+            if !state.shell.split(window_output, *first, *second, *ratio) {
+                return true;
+            }
             state.shell.focus_side(window_output, *focused);
             state.shell.relayout();
             crate::transaction::begin(state, window_output, "overview split", None);

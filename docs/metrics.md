@@ -300,3 +300,16 @@ accept/read/flush 轮次不算空闲唤醒。
 - 回归测试：`crates/nekoland/tests/u0.rs` 的
   `twenty_touch_moves_show_repeated_scheduling`；`shell_write_api` 白名单测试在
   `nekoland-shell` 里。
+
+## U0-16 分屏配对和尺寸检查 — 2026-12-03
+
+- `shell_write_api` 白名单长度：`137`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`52`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`150`。
+- 20 个触摸 move：`schedule_runs` 每轮最大 `2`，排版每轮最多 `3` 次。
+- 测试：`m3::left_edge_snap_pairs_the_dragged_window_with_the_next_mru_window`
+  覆盖 A/B/C 三窗口按 MRU 与 B 配对；
+  `m3::left_edge_snap_rejects_a_partner_that_is_too_wide_and_bounces_back`
+  覆盖最小宽度超半屏时拒绝、无预览并弹回。测试客户端新增 `--min-size`。
+- 说明：`m3::overview_matches_golden_and_shows_window_preview` 在 U0-15
+  基线上已有 308 像素 golden 差异（缩略图标题文字），本次提交未改变该结果。

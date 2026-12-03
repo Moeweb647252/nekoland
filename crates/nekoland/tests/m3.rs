@@ -3,7 +3,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{Compositor, assert_golden, ensure_testclient_by_name};
-use nekoland_ipc::{InjectCommand, TouchCommand};
+use nekoland_ipc::{Command, InjectCommand, TouchCommand};
 
 fn pointer(compositor: &Compositor, command: nekoland_ipc::PointerCommand) {
     compositor
@@ -438,7 +438,7 @@ fn title_bar_matches_the_window_rect_while_the_open_animation_settles() {
 
 #[test]
 fn dragging_to_the_left_edge_shows_a_snap_preview() {
-    let compositor = Compositor::start(&[]).unwrap();
+    let compositor = Compositor::start_with_output(&[], "1200x800@60").unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();
     let _client = compositor
         .spawn_client(
@@ -557,6 +557,286 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
         assert_eq!(window.rect.y, work.y);
         assert_eq!(window.rect.height, work.height);
     }
+}
+
+#[test]
+fn left_edge_snap_pairs_the_dragged_window_with_the_next_mru_window() {
+    let compositor = Compositor::start_with_output(&[], "1200x800@60").unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _a = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.mru-a",
+                "--title",
+                "MRU A",
+                "--color",
+                "70,140,90,255",
+            ],
+        )
+        .unwrap();
+    let _b = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.mru-b",
+                "--title",
+                "MRU B",
+                "--color",
+                "140,90,70,255",
+            ],
+        )
+        .unwrap();
+    let _c = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.mru-c",
+                "--title",
+                "MRU C",
+                "--color",
+                "90,70,140,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            ["neko.mru-a", "neko.mru-b", "neko.mru-c"]
+                .into_iter()
+                .all(|app_id| windows.iter().any(|window| window.app_id == app_id))
+        })
+        .unwrap();
+    for app_id in ["neko.mru-a", "neko.mru-b", "neko.mru-c"] {
+        let id = windows
+            .iter()
+            .find(|window| window.app_id == app_id)
+            .unwrap()
+            .id;
+        compositor.msg(Command::Focus { id }).unwrap();
+    }
+    for _ in 0..20 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let c_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.mru-c")
+        .unwrap()
+        .id;
+    compositor.msg(Command::Focus { id: c_id }).unwrap();
+    for _ in 0..5 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let windows = compositor.windows().unwrap();
+    let c = windows
+        .iter()
+        .find(|window| window.app_id == "neko.mru-c")
+        .unwrap();
+    let b = windows
+        .iter()
+        .find(|window| window.app_id == "neko.mru-b")
+        .unwrap();
+    let x = c.rect.x as f64 + c.rect.width as f64 * 0.5;
+    let y = c.rect.y as f64 - 10.0;
+    let c_id = c.id;
+    let b_id = b.id;
+    pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion { x: 6.0, y },
+    );
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .wait_until(
+            |dump| {
+                dump["snap_previews"]
+                    .as_array()
+                    .and_then(|previews| {
+                        previews
+                            .iter()
+                            .find(|preview| preview["window"].as_u64() == Some(c_id))
+                    })
+                    .is_some()
+            },
+            Duration::from_secs(2),
+        )
+        .expect("valid snap did not show a preview");
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    for _ in 0..20 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let outputs = compositor.wait_for_stage("split").unwrap();
+    let work = outputs[0].work_area;
+    let first_width = work.width / 2;
+    let windows = compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.id == c_id && window.rect.x == work.x && window.rect.width == first_width
+            })
+        })
+        .unwrap();
+    let c = windows.iter().find(|window| window.id == c_id).unwrap();
+    let b = windows.iter().find(|window| window.id == b_id).unwrap();
+    assert_eq!(c.rect.x, work.x);
+    assert_eq!(c.rect.width, first_width);
+    assert_eq!(b.rect.x, work.x + first_width + 12);
+    assert_eq!(b.rect.width, work.width - first_width - 12);
+}
+
+#[test]
+fn left_edge_snap_rejects_a_partner_that_is_too_wide_and_bounces_back() {
+    let compositor = Compositor::start_with_output(&[], "1200x800@60").unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _a = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.reject-a",
+                "--title",
+                "Reject A",
+                "--color",
+                "180,80,60,255",
+            ],
+        )
+        .unwrap();
+    let _b = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.reject-b",
+                "--title",
+                "Reject B",
+                "--color",
+                "80,180,60,255",
+                "--min-size",
+                "700x100",
+            ],
+        )
+        .unwrap();
+    let _c = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.reject-c",
+                "--title",
+                "Reject C",
+                "--color",
+                "200,140,40,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            ["neko.reject-a", "neko.reject-b", "neko.reject-c"]
+                .into_iter()
+                .all(|app_id| windows.iter().any(|window| window.app_id == app_id))
+        })
+        .unwrap();
+    for app_id in ["neko.reject-a", "neko.reject-b", "neko.reject-c"] {
+        let id = windows
+            .iter()
+            .find(|window| window.app_id == app_id)
+            .unwrap()
+            .id;
+        compositor.msg(Command::Focus { id }).unwrap();
+    }
+    for _ in 0..20 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let c_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.reject-c")
+        .unwrap()
+        .id;
+    compositor.msg(Command::Focus { id: c_id }).unwrap();
+    for _ in 0..5 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let windows = compositor.windows().unwrap();
+    let c = windows
+        .iter()
+        .find(|window| window.app_id == "neko.reject-c")
+        .unwrap()
+        .clone();
+    let x = c.rect.x as f64 + c.rect.width as f64 * 0.5;
+    let y = c.rect.y as f64 - 10.0;
+    pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion { x: 6.0, y },
+    );
+    compositor.clock_advance(16).unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["windows"]
+                    .as_array()
+                    .and_then(|windows| {
+                        windows
+                            .iter()
+                            .find(|window| window["id"].as_u64() == Some(c.id))
+                    })
+                    .and_then(|window| window["layout"]["x"].as_i64())
+                    .is_some_and(|x| x != c.rect.x as i64)
+            },
+            Duration::from_secs(2),
+        )
+        .expect("drag did not move the window");
+    let previews = dump["snap_previews"].as_array().unwrap();
+    let preview = previews
+        .iter()
+        .find(|preview| preview["window"].as_u64() == Some(c.id))
+        .cloned();
+    assert!(
+        preview.is_none(),
+        "rejected snap still attached a preview: {preview:?}"
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    for _ in 0..20 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let outputs = compositor.outputs().unwrap();
+    assert_eq!(outputs[0].stage, "canvas");
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.id == c.id && window.rect == c.rect)
+        })
+        .unwrap();
+    let c_after = windows.iter().find(|window| window.id == c.id).unwrap();
+    assert_eq!(c_after.rect, c.rect, "rejected snap did not bounce back");
 }
 
 #[test]

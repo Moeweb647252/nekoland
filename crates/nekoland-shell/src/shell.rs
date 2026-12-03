@@ -651,10 +651,39 @@ impl Shell {
     }
 
     pub fn snap_window(&mut self, output: Entity, window: Entity, left: bool) -> bool {
+        let world = self.app.world();
+        let area = world
+            .get::<WorkArea>(output)
+            .map(|area| area.0)
+            .unwrap_or_default();
+        let minima: Vec<(Entity, f64)> = world
+            .try_query::<(Entity, &SizeHints)>()
+            .map(|mut query| {
+                query
+                    .iter(world)
+                    .map(|(entity, hints)| {
+                        (
+                            entity,
+                            if area.height > area.width {
+                                hints.min.height
+                            } else {
+                                hints.min.width
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let minimum = |entity| {
+            minima
+                .iter()
+                .find(|(candidate, _)| *candidate == entity)
+                .map_or(0.0, |(_, min)| *min)
+        };
         let world = self.app.world_mut();
         let changed = world
             .get_mut::<OutputStage>(output)
-            .is_some_and(|mut stage| stage.0.snap(window, left).is_some());
+            .is_some_and(|mut stage| stage.0.snap(window, left, area, minimum).is_some());
         if changed {
             if let Some(mut states) = world.get_mut::<TargetStates>(window) {
                 states.activated = true;
@@ -1417,10 +1446,51 @@ impl Shell {
         first: Entity,
         second: Entity,
         ratio: crate::stage::Ratio,
-    ) {
-        if let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) {
-            stage.0.split(first, second, ratio);
-        }
+    ) -> bool {
+        let world = self.app.world();
+        let area = world
+            .get::<WorkArea>(output)
+            .map(|area| area.0)
+            .unwrap_or_else(|| {
+                world
+                    .get::<OutputMode>(output)
+                    .map(|mode| {
+                        let size = mode.logical_size();
+                        Rect::new(0.0, 0.0, size.width, size.height)
+                    })
+                    .unwrap_or_default()
+            });
+        let minima: Vec<(Entity, f64)> = world
+            .try_query::<(Entity, &SizeHints)>()
+            .map(|mut query| {
+                query
+                    .iter(world)
+                    .map(|(entity, hints)| {
+                        (
+                            entity,
+                            if area.height > area.width {
+                                hints.min.height
+                            } else {
+                                hints.min.width
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let minimum = |entity| {
+            minima
+                .iter()
+                .find(|(candidate, _)| *candidate == entity)
+                .map_or(0.0, |(_, min)| *min)
+        };
+        let Some(mut stage) = self.app.world_mut().get_mut::<OutputStage>(output) else {
+            return false;
+        };
+        stage
+            .0
+            .enter_split(first, second, ratio, true, area, minimum)
+            .is_ok()
     }
 
     pub fn return_from_overview(&mut self, output: Entity) {

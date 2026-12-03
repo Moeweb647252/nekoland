@@ -32,6 +32,7 @@ pub struct ToplevelConfig {
     pub touch_report: Option<std::path::PathBuf>,
     pub ignore_configure: bool,
     pub fixed_size: bool,
+    pub min_size: Option<(i32, i32)>,
     pub dialog: bool,
     pub modal: bool,
     pub dialog_color: [u8; 4],
@@ -58,6 +59,7 @@ impl Default for ToplevelConfig {
             touch_report: None,
             ignore_configure: false,
             fixed_size: false,
+            min_size: None,
             dialog: false,
             modal: false,
             dialog_color: [40, 80, 220, 255],
@@ -442,6 +444,9 @@ impl State {
         let toplevel = xdg_surface.get_toplevel(qh, ());
         toplevel.set_title(self.config.title.clone());
         toplevel.set_app_id(self.config.app_id.clone());
+        if let Some((width, height)) = self.config.min_size {
+            toplevel.set_min_size(width, height);
+        }
         base_surface.commit();
         self.xdg_surface = Some((xdg_surface, toplevel));
     }
@@ -935,6 +940,11 @@ pub fn main() -> anyhow::Result<()> {
                 config.touch_report = Some(args.next().context("--touch-report")?.into());
             }
             "--ignore-configure" => config.ignore_configure = true,
+            "--min-size" => {
+                let size = args.next().context("--min-size")?;
+                let (width, height) = size.split_once('x').context("WxH")?;
+                config.min_size = Some((width.parse()?, height.parse()?));
+            }
             "--dialog" => config.dialog = true,
             "--modal" => config.modal = true,
             "--popup" => config.popup = true,

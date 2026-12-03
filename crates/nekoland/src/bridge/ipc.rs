@@ -371,57 +371,18 @@ impl Nekoland {
             Some(nekoland_ipc::SplitRatio::TwoThirds) => nekoland_shell::stage::Ratio::TWO_THIRDS,
             Some(nekoland_ipc::SplitRatio::Half) | None => nekoland_shell::stage::Ratio::ONE_HALF,
         };
-        let area = self
-            .shell
-            .world()
-            .get::<WorkArea>(output)
-            .map(|area| area.0)
-            .unwrap_or_default();
-        let vertical = area.height > area.width;
-        let (first_rect, second_rect) = nekoland_shell::stage::split_rects(area, ratio, vertical);
-        if !self.split_fits(first, second, first_rect, second_rect, vertical) {
+        if !self.shell.split(output, first, second, ratio) {
             return nekoland_ipc::Response::err(
                 id,
                 "split would make a window smaller than 320 px",
             );
         }
-        self.shell.split(output, first, second, ratio);
         crate::bridge::raise_window(self, first);
         crate::bridge::set_keyboard_focus(self, nekoland_shell::focus::FocusTarget::Window(first));
         self.shell.relayout();
         crate::transaction::begin(self, output, "split", None);
         self.queue_redraw(output);
         nekoland_ipc::Response::empty(id)
-    }
-
-    fn split_fits(
-        &self,
-        first: Entity,
-        second: Entity,
-        first_rect: ShellRect,
-        second_rect: ShellRect,
-        vertical: bool,
-    ) -> bool {
-        let minimum = |entity| {
-            let hint = self
-                .shell
-                .world()
-                .get::<SizeHints>(entity)
-                .map(|hints| {
-                    if vertical {
-                        hints.min.height
-                    } else {
-                        hints.min.width
-                    }
-                })
-                .unwrap_or(0.0);
-            320.0_f64.max(hint)
-        };
-        if vertical {
-            first_rect.height >= minimum(first) && second_rect.height >= minimum(second)
-        } else {
-            first_rect.width >= minimum(first) && second_rect.width >= minimum(second)
-        }
     }
 
     fn dump_world(&mut self) -> serde_json::Value {
@@ -534,13 +495,28 @@ impl Nekoland {
             .get_resource::<nekoland_shell::system::NotificationPanel>()
             .cloned()
             .unwrap_or_default();
-        let (windows, outputs, ui_nodes) = {
+        let (windows, outputs, ui_nodes, snap_previews) = {
             let Nekoland { shell, runtime, .. } = self;
             let world = shell.world();
             (
                 dump_windows(world),
                 dump_outputs(world),
                 dump_ui(world, runtime.ui.widgets()),
+                world
+                    .try_query::<(Entity, &nekoland_shell::components::SnapPreview)>()
+                    .map(|mut query| {
+                        query
+                            .iter(world)
+                            .map(|(entity, preview)| {
+                                serde_json::json!({
+                                    "window": entity.to_bits(),
+                                    "left": preview.left,
+                                    "maximized": preview.maximized,
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
             )
         };
         let launchpad = self
@@ -627,6 +603,7 @@ impl Nekoland {
             }),
         );
         object.insert("windows".to_owned(), serde_json::json!(windows));
+        object.insert("snap_previews".to_owned(), serde_json::json!(snap_previews));
         object.insert("outputs".to_owned(), serde_json::json!(outputs));
         object.insert("ui".to_owned(), serde_json::json!(ui_nodes));
         object.insert("input".to_owned(), input);

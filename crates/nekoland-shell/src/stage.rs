@@ -220,29 +220,66 @@ impl Stage {
 
     /// Splits `entity` against the next MRU item on the side it is dragged to.
     /// `left` is the side of the dragged window. Returns the other window.
-    pub fn snap(&mut self, entity: Entity, left: bool) -> Option<Entity> {
-        let position = self.recents.iter().position(|item| item.contains(entity));
-        let position = match position {
-            Some(position) => position,
-            None => {
-                self.recents.insert(0, RecentItem::Single(entity));
-                0
-            }
-        };
-        if self.recents.len() < 2 {
-            return None;
+    pub fn snap(
+        &mut self,
+        entity: Entity,
+        left: bool,
+        area: crate::geometry::Rect,
+        minimum: impl Fn(Entity) -> f64,
+    ) -> Option<Entity> {
+        if !self.recents.iter().any(|item| item.contains(entity)) {
+            self.recents.insert(0, RecentItem::Single(entity));
         }
-        let next = (position + 1) % self.recents.len();
-        let other = self.recents[next]
-            .windows()
-            .find(|window| *window != entity)?;
+        let other = self.next_mru_window(entity)?;
         let first = if left { entity } else { other };
         let second = if left { other } else { entity };
-        self.split(first, second, Ratio::ONE_HALF);
+        self.split(first, second, Ratio::ONE_HALF, area, minimum)
+            .ok()?;
         if let StageMode::Split { focused, .. } = &mut self.mode {
             *focused = if left { Side::First } else { Side::Second };
         }
         Some(other)
+    }
+
+    pub fn snap_fits(
+        &self,
+        entity: Entity,
+        left: bool,
+        area: crate::geometry::Rect,
+        minimum: impl Fn(Entity) -> f64,
+    ) -> bool {
+        let Some(other) = self.next_mru_window(entity) else {
+            return false;
+        };
+        let ratio = Ratio::ONE_HALF;
+        let vertical = area.height > area.width;
+        let (first_rect, second_rect) = split_rects(area, ratio, vertical);
+        let size = |rect: crate::geometry::Rect| {
+            if vertical { rect.height } else { rect.width }
+        };
+        let required = |window| 320.0_f64.max(minimum(window));
+        let (first, second) = if left {
+            (entity, other)
+        } else {
+            (other, entity)
+        };
+        size(first_rect) >= required(first) && size(second_rect) >= required(second)
+    }
+
+    pub fn split_fits(
+        first: Entity,
+        second: Entity,
+        area: crate::geometry::Rect,
+        ratio: Ratio,
+        minimum: impl Fn(Entity) -> f64,
+    ) -> bool {
+        let vertical = area.height > area.width;
+        let (first_rect, second_rect) = split_rects(area, ratio, vertical);
+        let size = |rect: crate::geometry::Rect| {
+            if vertical { rect.height } else { rect.width }
+        };
+        let required = |window| 320.0_f64.max(minimum(window));
+        size(first_rect) >= required(first) && size(second_rect) >= required(second)
     }
 
     pub fn focus_floating(&mut self, entity: Entity) {
@@ -261,16 +298,15 @@ impl Stage {
         second: Entity,
         ratio: Ratio,
         dragged_first: bool,
+        area: crate::geometry::Rect,
+        minimum: impl Fn(Entity) -> f64,
     ) -> Result<(), SplitError> {
-        if first == second {
-            return Err(SplitError::SameWindow);
-        }
         let focused = if dragged_first {
             Side::First
         } else {
             Side::Second
         };
-        self.split(first, second, ratio);
+        self.split_checked(first, second, ratio, area, minimum)?;
         if let StageMode::Split {
             focused: current, ..
         } = &mut self.mode
@@ -322,7 +358,31 @@ impl Stage {
         };
     }
 
-    pub fn split(&mut self, first: Entity, second: Entity, ratio: Ratio) {
+    pub fn split(
+        &mut self,
+        first: Entity,
+        second: Entity,
+        ratio: Ratio,
+        area: crate::geometry::Rect,
+        minimum: impl Fn(Entity) -> f64,
+    ) -> Result<(), SplitError> {
+        self.split_checked(first, second, ratio, area, minimum)
+    }
+
+    fn split_checked(
+        &mut self,
+        first: Entity,
+        second: Entity,
+        ratio: Ratio,
+        area: crate::geometry::Rect,
+        minimum: impl Fn(Entity) -> f64,
+    ) -> Result<(), SplitError> {
+        if first == second {
+            return Err(SplitError::SameWindow);
+        }
+        if !Self::split_fits(first, second, area, ratio, minimum) {
+            return Err(SplitError::TooSmall(320.0));
+        }
         let first = self.take_recent(first);
         let second = self.take_recent(second);
         let split = RecentItem::Split {
@@ -337,6 +397,16 @@ impl Stage {
             ratio,
             focused: Side::First,
         };
+        Ok(())
+    }
+
+    /// MRU 里 `entity` 后面最近的一个窗口。
+    pub fn next_mru_window(&self, entity: Entity) -> Option<Entity> {
+        let position = self.recents.iter().position(|item| item.contains(entity))?;
+        self.recents[position + 1..]
+            .iter()
+            .flat_map(RecentItem::windows)
+            .find(|window| *window != entity)
     }
 
     fn take_recent(&mut self, entity: Entity) -> Entity {
@@ -522,10 +592,12 @@ impl Stage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum SplitError {
     #[error("cannot split a window with itself")]
     SameWindow,
+    #[error("split would make a window smaller than {0} px")]
+    TooSmall(f64),
 }
 
 pub fn split_rects(
@@ -711,6 +783,10 @@ mod tests {
         world.spawn_empty().id()
     }
 
+    fn fit_area() -> crate::geometry::Rect {
+        crate::geometry::Rect::new(0.0, 0.0, 1000.0, 600.0)
+    }
+
     #[test]
     fn new_window_becomes_single_and_top_of_mru() {
         let mut world = World::new();
@@ -742,7 +818,7 @@ mod tests {
         assert_eq!(stage.mode, StageMode::Canvas);
         assert_eq!(stage.recents.first(), Some(&RecentItem::Single(a)));
 
-        assert_eq!(stage.snap(a, true), Some(c));
+        assert_eq!(stage.snap(a, true, fit_area(), |_| 0.0), Some(c));
         assert!(matches!(
             stage.mode,
             StageMode::Split {
@@ -752,7 +828,57 @@ mod tests {
                 ..
             } if first == a && second == c
         ));
-        assert_eq!(stage.snap(b, false), Some(a));
+        stage.focus_floating(b);
+        assert_eq!(stage.snap(b, false, fit_area(), |_| 0.0), Some(a));
+    }
+
+    #[test]
+    fn snap_uses_the_next_window_in_mru_order() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        assert_eq!(stage.next_mru_window(c), Some(b));
+        assert_eq!(stage.next_mru_window(b), Some(a));
+        assert_eq!(stage.snap(c, true, fit_area(), |_| 0.0), Some(b));
+        assert!(matches!(
+            stage.mode,
+            StageMode::Split {
+                first,
+                second,
+                focused: Side::First,
+                ..
+            } if first == c && second == b
+        ));
+    }
+
+    #[test]
+    fn snap_rejects_a_window_whose_minimum_exceeds_half() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        let area = crate::geometry::Rect::new(0.0, 0.0, 640.0, 480.0);
+        assert!(!stage.snap_fits(a, true, area, |window| {
+            if window == b { 400.0 } else { 0.0 }
+        }));
+        assert_eq!(
+            stage.snap(a, true, area, |window| {
+                if window == b { 400.0 } else { 0.0 }
+            }),
+            None
+        );
+        assert_eq!(stage.mode, StageMode::Single(b));
+        assert_eq!(
+            stage.recents,
+            vec![RecentItem::Single(b), RecentItem::Single(a)]
+        );
     }
 
     #[test]
@@ -851,7 +977,9 @@ mod tests {
         let a = entity(&mut world);
         let b = entity(&mut world);
         let mut stage = Stage::new();
-        stage.split(a, b, Ratio::ONE_HALF);
+        stage
+            .split(a, b, Ratio::ONE_HALF, fit_area(), |_| 0.0)
+            .unwrap();
         stage.show_overview();
         let closed = stage.dismiss_overview_card(a);
         assert_eq!(closed, vec![a, b]);
@@ -867,7 +995,9 @@ mod tests {
         let c = entity(&mut world);
         let mut stage = Stage::new();
         stage.activate_single(c);
-        stage.split(a, b, Ratio::ONE_HALF);
+        stage
+            .split(a, b, Ratio::ONE_HALF, fit_area(), |_| 0.0)
+            .unwrap();
         stage.leave_split(a);
         assert_eq!(stage.mode, StageMode::Single(a));
         assert_eq!(
@@ -886,7 +1016,9 @@ mod tests {
         let a = entity(&mut world);
         let b = entity(&mut world);
         let mut stage = Stage::new();
-        stage.split(a, b, Ratio::TWO_THIRDS);
+        stage
+            .split(a, b, Ratio::TWO_THIRDS, fit_area(), |_| 0.0)
+            .unwrap();
         stage.show_overview();
         stage.return_from_overview();
         assert!(matches!(
