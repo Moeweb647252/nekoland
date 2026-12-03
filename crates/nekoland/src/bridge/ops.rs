@@ -130,9 +130,6 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                 }
                 state.ui.request_redraw(entity);
             }
-            nekoland_shell::ops::Op::KeyRepeat => {
-                crate::bridge::osk_key_repeat(state);
-            }
             nekoland_shell::ops::Op::SetOutputPower(entity, on) => {
                 set_output_power(state, entity, on)
             }

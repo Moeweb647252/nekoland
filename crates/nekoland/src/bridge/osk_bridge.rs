@@ -2,66 +2,27 @@ use super::*;
 
 pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
     let slot = TouchSlot(slot_bits.min(u32::MAX as u64) as u32);
-    let Some(drag) = state.touch_gestures.ui.get(&slot) else {
+    let Some((_, drag)) = state.ui.ui_touch(slot) else {
         return;
     };
     if !drag.valid {
         return;
     }
-    if drag.entity == Entity::PLACEHOLDER {
-        let drag = drag.clone();
-        let dx = drag.last.x - drag.start.x;
-        let dy = drag.last.y - drag.start.y;
-        if (dx * dx + dy * dy).sqrt() <= 10.0 {
-            touch_long_press(state, drag.output, slot.0, drag.last.x, drag.last.y);
-            if let Some(drag) = state.touch_gestures.ui.get_mut(&slot) {
-                drag.valid = false;
-                drag.action = ui::UiAction::Consume;
-            }
-        }
-    }
-}
-
-pub(crate) fn osk_key_repeat(state: &mut Nekoland) {
-    let now = state.clock_now();
-    let repeat = state.touch_gestures.ui.iter().find_map(|(_, drag)| {
-        if !drag.valid {
-            return None;
-        }
-        let ui::UiAction::OskKey(key) = drag.action else {
-            return None;
-        };
-        let osk = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::osk::Osk>()?;
-        matches!(
-            osk.action(key),
-            Some(nekoland_shell::osk::OskKeyAction::Backspace)
-        )
-        .then_some(())
-    });
-    if repeat.is_none() {
-        return;
-    }
-    let delay = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| 1000 / config.0.input.keyboard.repeat_rate.max(1) as u64)
-        .unwrap_or(60);
-    state.timers.arm(
-        nekoland_shell::ops::TimerKey::KeyRepeat,
-        now + Duration::from_millis(delay.max(16)),
-    );
-    let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
+    let Some(surface) = state.ui.surface(drag.entity) else {
         return;
     };
-    apply_osk_outcome(
-        state,
-        output,
-        nekoland_shell::osk::OskOutcome::KeyTap("BackSpace".to_owned()),
-    );
+    if surface.key.kind != ui::SurfaceKind::TopBar {
+        return;
+    }
+    let dx = drag.last.x - drag.start.x;
+    let dy = drag.last.y - drag.start.y;
+    if (dx * dx + dy * dy).sqrt() <= 10.0 {
+        touch_long_press(state, drag.output, slot.0, drag.last.x, drag.last.y);
+        if let Some((_, drag)) = state.ui.ui_touch_mut(slot) {
+            drag.valid = false;
+            drag.action = ui::UiAction::Consume;
+        }
+    }
 }
 
 pub(crate) fn apply_osk_outcome(

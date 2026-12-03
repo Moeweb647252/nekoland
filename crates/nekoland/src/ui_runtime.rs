@@ -1,11 +1,13 @@
 //! Runtime scheduling for compositor-drawn UI surfaces (07 §2.1).
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use bevy_ecs::prelude::Entity;
 use nekoland_shell::{
     UiAction,
     geometry::Rect,
+    gesture::TouchSlot,
     ui::{Density, InputKind, SurfaceKind, UiSurface},
 };
 use smithay::backend::renderer::{
@@ -24,6 +26,20 @@ use crate::{
 pub struct SurfaceKey {
     pub output: Entity,
     pub kind: SurfaceKind,
+}
+
+#[derive(Clone)]
+pub struct UiTouch {
+    pub entity: Entity,
+    pub output: Entity,
+    pub action: UiAction,
+    pub kind: nekoland_shell::ui::HitKind,
+    pub slider_track: Option<Rect>,
+    pub start: nekoland_shell::geometry::Point,
+    pub last: nekoland_shell::geometry::Point,
+    pub start_time: Duration,
+    pub valid: bool,
+    pub popup: bool,
 }
 
 pub struct RenderedSurface {
@@ -147,6 +163,7 @@ pub struct UiRuntime {
     app_names: HashMap<String, String>,
     outputs: HashMap<Entity, OutputUi>,
     surfaces: HashMap<Entity, SurfaceRuntime>,
+    ui_touches: HashMap<Entity, HashMap<TouchSlot, UiTouch>>,
     surface_by_kind: HashMap<(Entity, SurfaceKind), Entity>,
     pending_actions: Vec<(Entity, UiAction)>,
 }
@@ -164,6 +181,7 @@ impl Default for UiRuntime {
             app_names: HashMap::new(),
             outputs: HashMap::new(),
             surfaces: HashMap::new(),
+            ui_touches: HashMap::new(),
             surface_by_kind: HashMap::new(),
             pending_actions: Vec::new(),
         }
@@ -239,6 +257,7 @@ impl UiRuntime {
             .map(|mut query| query.iter(world).map(|(entity, _)| entity).collect())
             .unwrap_or_default();
         self.surfaces.retain(|entity, _| valid.contains(entity));
+        self.ui_touches.retain(|entity, _| valid.contains(entity));
         self.surface_by_kind
             .retain(|_, entity| valid.contains(entity));
     }
@@ -470,12 +489,70 @@ impl UiRuntime {
         self.pending_actions.push((output, action));
     }
 
+    pub fn begin_ui_touch(&mut self, slot: TouchSlot, touch: UiTouch) {
+        self.ui_touches
+            .entry(touch.entity)
+            .or_default()
+            .insert(slot, touch);
+    }
+
+    pub fn ui_touch(&self, slot: TouchSlot) -> Option<(Entity, UiTouch)> {
+        self.ui_touches
+            .iter()
+            .find_map(|(entity, touches)| touches.get(&slot).map(|touch| (*entity, touch.clone())))
+    }
+
+    pub fn ui_touch_mut(&mut self, slot: TouchSlot) -> Option<(Entity, &mut UiTouch)> {
+        for (entity, touches) in &mut self.ui_touches {
+            if let Some(touch) = touches.get_mut(&slot) {
+                return Some((*entity, touch));
+            }
+        }
+        None
+    }
+
+    pub fn take_ui_touch(&mut self, slot: TouchSlot) -> Option<(Entity, UiTouch)> {
+        let entity = self
+            .ui_touches
+            .iter()
+            .find_map(|(entity, touches)| touches.contains_key(&slot).then_some(*entity))?;
+        let touch = self.ui_touches.get_mut(&entity)?.remove(&slot);
+        if self.ui_touches.get(&entity).is_some_and(HashMap::is_empty) {
+            self.ui_touches.remove(&entity);
+        }
+        touch.map(|touch| (entity, touch))
+    }
+
+    pub fn ui_touch_entity(&self, slot: TouchSlot) -> Option<Entity> {
+        self.ui_touch(slot).map(|(entity, _)| entity)
+    }
+
+    pub fn clear_ui_touches(&mut self) {
+        self.ui_touches.clear();
+    }
+
+    pub fn ui_touches(&self) -> impl Iterator<Item = (TouchSlot, Entity, UiTouch)> + '_ {
+        self.ui_touches.iter().flat_map(|(entity, touches)| {
+            touches
+                .iter()
+                .map(move |(slot, touch)| (*slot, *entity, touch.clone()))
+        })
+    }
+
     pub fn take_actions(&mut self) -> Vec<(Entity, UiAction)> {
         std::mem::take(&mut self.pending_actions)
     }
 
     pub fn remove_output(&mut self, output: Entity) {
         self.outputs.remove(&output);
+        let surfaces: Vec<Entity> = self
+            .surfaces
+            .values()
+            .filter(|surface| surface.output == output)
+            .map(|surface| surface.entity)
+            .collect();
+        self.ui_touches
+            .retain(|entity, _| !surfaces.contains(entity));
         self.surfaces.retain(|_, surface| surface.output != output);
         self.surface_by_kind
             .retain(|(surface_output, _), _| *surface_output != output);
@@ -626,4 +703,48 @@ fn desktop_name(app_id: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::prelude::World;
+
+    fn touch(entity: Entity, output: Entity) -> UiTouch {
+        UiTouch {
+            entity,
+            output,
+            action: UiAction::Consume,
+            kind: nekoland_shell::ui::HitKind::Tap,
+            slider_track: None,
+            start: nekoland_shell::geometry::Point::ZERO,
+            last: nekoland_shell::geometry::Point::ZERO,
+            start_time: Duration::ZERO,
+            valid: true,
+            popup: false,
+        }
+    }
+
+    #[test]
+    fn ui_touches_are_scoped_to_the_surface_entity() {
+        let mut world = World::new();
+        let first = world.spawn_empty().id();
+        let second = world.spawn_empty().id();
+        let output = world.spawn_empty().id();
+        let mut ui = UiRuntime::default();
+        ui.begin_ui_touch(TouchSlot(1), touch(first, output));
+        ui.begin_ui_touch(TouchSlot(2), touch(second, output));
+
+        assert_eq!(ui.ui_touch_entity(TouchSlot(1)), Some(first));
+        assert_eq!(ui.ui_touch_entity(TouchSlot(2)), Some(second));
+        assert_eq!(
+            ui.take_ui_touch(TouchSlot(1)).map(|(entity, _)| entity),
+            Some(first)
+        );
+        assert_eq!(ui.ui_touch_entity(TouchSlot(1)), None);
+        assert_eq!(ui.ui_touch_entity(TouchSlot(2)), Some(second));
+
+        ui.clear_ui_touches();
+        assert_eq!(ui.ui_touch_entity(TouchSlot(2)), None);
+    }
 }

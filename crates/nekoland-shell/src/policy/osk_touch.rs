@@ -167,6 +167,7 @@ pub fn update_osk_touches(
             } else {
                 let next = key_at(&osk, screen, touch.pos);
                 if next != state.key {
+                    ops.push(Op::DisarmTimer(TimerKey::KeyRepeat));
                     state.key = next;
                     osk.set_pressed(next);
                     if let Some(key) = next {
@@ -217,9 +218,7 @@ pub fn end_osk_touches(
         } else if let Some(key) = state.key {
             let outcome = osk.release_key(key, touch.time);
             ops.push(Op::Osk(OskOp::Outcome(outcome)));
-            if !is_backspace(&osk, Some(key)) {
-                ops.push(Op::DisarmTimer(TimerKey::KeyRepeat));
-            }
+            ops.push(Op::DisarmTimer(TimerKey::KeyRepeat));
         } else if state.candidate {
             let screen = screen(&modes, touch.output);
             let candidate = geometry(screen, &osk).candidate;

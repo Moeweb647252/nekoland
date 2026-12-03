@@ -102,7 +102,7 @@ pub(crate) use dbus_bridge::{
 pub(crate) use debug_runtime::DebugRuntime;
 use frame::{visible_layers, visible_windows, window_content_offset};
 pub(crate) use gesture::{focus_under, tablet_focus_under};
-use gesture::{note_window_interaction, stage_kind, window_at_point};
+use gesture::{note_window_interaction, window_at_point};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{handle_key_binding, inject, inject_pointer, process_input_event};
@@ -114,7 +114,7 @@ use notification_center::{build_notification_center, dismiss_notification_center
 pub(crate) use ops::apply_update;
 use osd::build_osd;
 use osk::build_osk;
-pub(crate) use osk_bridge::{apply_osk_outcome, osk_key_repeat, osk_long_press};
+pub(crate) use osk_bridge::{apply_osk_outcome, osk_long_press};
 pub(crate) use output_init::{OutputsInit, create_outputs};
 pub(crate) use output_runtime::OutputRuntime;
 use power_bridge::{apply_slider, confirm_lock_after_render, set_backlight};
@@ -171,36 +171,10 @@ pub struct PendingPresentation {
 
 #[derive(Default)]
 pub struct TouchGestures {
-    ui: HashMap<TouchSlot, UiTouchDrag>,
-    popups: HashMap<TouchSlot, Entity>,
-    scroll: Option<UiScrollDrag>,
     ignored: HashSet<TouchSlot>,
     active: HashSet<TouchSlot>,
     multi: HashSet<TouchSlot>,
     forwarded: HashSet<TouchSlot>,
-}
-
-#[derive(Clone)]
-struct UiTouchDrag {
-    entity: Entity,
-    output: Entity,
-    action: ui::UiAction,
-    kind: ui::HitKind,
-    slider_track: Option<ShellRect>,
-    start: ShellPoint,
-    last: ShellPoint,
-    start_time: Duration,
-    valid: bool,
-}
-
-#[derive(Clone, Copy)]
-struct UiScrollDrag {
-    slot: TouchSlot,
-    start: ShellPoint,
-    last: ShellPoint,
-    accumulated: ShellPoint,
-    last_time: Duration,
-    velocity_y: f32,
 }
 
 #[derive(Default)]

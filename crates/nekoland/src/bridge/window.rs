@@ -146,6 +146,7 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
         handle.cancel(state);
     }
     state.touch_gestures = TouchGestures::default();
+    state.ui.clear_ui_touches();
     let output_name = state
         .shell
         .world()

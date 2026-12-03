@@ -213,15 +213,6 @@ pub(super) fn note_window_interaction(
         .send(nekoland_shell::policy::ClientMsg::Focus(entity));
 }
 
-pub(super) fn stage_kind(state: &Nekoland, output: Entity) -> StageKind {
-    state
-        .shell
-        .world()
-        .get::<OutputStage>(output)
-        .map(|stage| stage.0.mode.kind())
-        .unwrap_or(StageKind::Canvas)
-}
-
 pub(crate) fn focus_under(
     state: &Nekoland,
     output: Entity,

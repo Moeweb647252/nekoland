@@ -55,6 +55,7 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
             handle.cancel(state);
         }
         state.touch_gestures = crate::bridge::TouchGestures::default();
+        state.ui.clear_ui_touches();
     }
     state.queue_all_outputs();
     sync_status_subscription(state);

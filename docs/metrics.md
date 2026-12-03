@@ -492,3 +492,22 @@ accept/read/flush 轮次不算空闲唤醒。
   shell 处理。
 - 电源键：`tap` 后 `power.state=Off`，再次 `tap` 恢复 `Active`；
   `/tmp/neko-after-power.png` 仍显示完整顶栏、画布和键盘，不是纯黑。
+
+## U0 UI 触点收尾 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`41`。删掉没有创建方的
+  `UiScrollDrag` 和旧的 UI 触屏滚动路径。
+- 一次触摸 Down 后注入 20 个 Motion：`layout_updates` 每轮最大 `1`，
+  `loop_iterations` 最大 `2`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 内置界面的触点记录从全局 `TouchGestures` 移到 `UiRuntime`，按界面块实体和
+  `TouchSlot` 索引。`touch_cancel`、锁屏、旋转和电源关闭都会清空；
+  长按也只改对应界面块上的记录。窗体顶部栏、弹出层和电源菜单
+  不再使用占位实体来判断。
+- 屏幕键盘抬起退格或把高亮移到别的键时，立即 disarm `KeyRepeat`，
+  不再留下一次多余的 timer 唤醒。
+- 新增 `ui_touches_are_scoped_to_the_surface_entity`，覆盖同一输出两个界面块的
+  触点独立存取和清空。全量测试通过；`cargo fmt --check` 和
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。
