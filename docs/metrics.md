@@ -445,3 +445,15 @@ accept/read/flush 轮次不算空闲唤醒。
 - `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
 - 删掉 `begin_loop_iteration`、shell 的 `schedule_runs` / `max_schedule_runs`；
   `Shell::update` 在开头清零 `last_updates`，所以 `layout_updates` 是每轮最大值。
+
+## U0-21 平板冒烟 — 2026-12-04
+
+- 部署二进制：stripped `15,094,576` bytes，`sha256
+  643f792826db7de604c5e4ba4810ec60bc9ea56fd5f121065fd1fd494be108d8`；
+  旧版本备份在 `/opt/nekoland/bin/nekoland.bak-u0`。
+- `DSI-1` 正常出图，顶部栏、电量、日期和时钟可见；`dmesg` 无 DSI 超时。
+- 通过 IPC 注入一次底边上滑（1200×2000，slot 0，y 1990 → 1400），
+  Launchpad 打开并显示应用图标，说明按输出手势和 `UiActionMsg` 路径在真机上工作。
+- `stats`：RSS `127,560 KiB`；`DSI-1` 11 帧渲染、2 帧跳过，
+  `cpu_us_avg` `16,170`、`cpu_us_max` `135,758`；`armed_timers` 为空；
+  `layout_updates` `1`。
