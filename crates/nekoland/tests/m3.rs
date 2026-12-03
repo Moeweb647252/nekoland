@@ -13,6 +13,28 @@ fn pointer(compositor: &Compositor, command: nekoland_ipc::PointerCommand) {
         .unwrap();
 }
 
+fn advance_and_render(compositor: &Compositor, ms: u64) {
+    let rendered = |compositor: &Compositor| {
+        compositor
+            .stats()
+            .unwrap()
+            .frames
+            .values()
+            .map(|frame| frame.rendered)
+            .sum::<u64>()
+    };
+    let before = rendered(compositor);
+    compositor.clock_advance(ms).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if rendered(compositor) > before {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("compositor did not render after advancing the clock");
+}
+
 #[test]
 fn canvas_matches_golden() {
     let compositor = Compositor::start(&[]).unwrap();
@@ -395,21 +417,7 @@ fn title_bar_matches_the_window_rect_while_the_open_animation_settles() {
         .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
         .unwrap()["rect"]
         .clone();
-    let title_rect = nekoland_ipc::Rect::new(
-        title["x"].as_i64().unwrap() as i32,
-        title["y"].as_i64().unwrap() as i32,
-        title["width"].as_i64().unwrap() as i32,
-        title["height"].as_i64().unwrap() as i32,
-    );
-    assert_eq!(
-        title_rect.x, rect.x,
-        "title bar x is offset from the window"
-    );
-    assert_eq!(
-        title_rect.y, rect.y,
-        "title bar y is offset from the window"
-    );
-    assert_eq!(title_rect.width, rect.width, "title bar width differs");
+    let title_height = title["height"].as_i64().unwrap() as i32;
 
     let shot = compositor.runtime_dir().join("title-bar-align.png");
     compositor.screenshot(Some("headless-1"), &shot).unwrap();
@@ -433,7 +441,386 @@ fn title_bar_matches_the_window_rect_while_the_open_animation_settles() {
         outside != title,
         "title bar is shifted {top}px down from the window's top edge"
     );
+    let content_top = top + title_height;
+    let title_edge = pixel(center_x, content_top - 2);
+    let content_edge = pixel(center_x, content_top + 2);
+    assert!(
+        title_edge[0] < 120 && title_edge[1] < 120 && title_edge[2] < 120,
+        "title bar is missing above the content seam: {title_edge:?}"
+    );
+    assert!(
+        content_edge[1] > content_edge[0] + 20 && content_edge[1] > content_edge[2],
+        "window content does not start at the title bar seam: {content_edge:?}"
+    );
     let _ = height;
+}
+
+#[test]
+fn title_bar_stays_attached_to_the_window_during_the_switch_animation() {
+    let compositor = Compositor::start_with_output(&[], "1200x800@60").unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _first = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.anim-a",
+                "--title",
+                "Animation A",
+                "--color",
+                "70,180,90,255",
+                "--size",
+                "1200x740",
+            ],
+        )
+        .unwrap();
+    let _second = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.anim-b",
+                "--title",
+                "Animation B",
+                "--color",
+                "70,180,90,255",
+                "--size",
+                "1200x740",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            ["neko.anim-a", "neko.anim-b"]
+                .into_iter()
+                .all(|app_id| windows.iter().any(|window| window.app_id == app_id))
+        })
+        .unwrap();
+    let first_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.anim-a")
+        .unwrap()
+        .id;
+    compositor
+        .msg(Command::Stage(nekoland_ipc::StageCommand::Single {
+            id: first_id,
+        }))
+        .unwrap();
+    compositor.wait_for_stage("single").unwrap();
+    for _ in 0..10 {
+        compositor.clock_advance(16).unwrap();
+    }
+
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::SwipeBegin { fingers: 4 },
+    );
+    compositor.clock_advance(16).unwrap();
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::SwipeUpdate {
+            dx: -200.0,
+            dy: 0.0,
+        },
+    );
+    compositor.clock_advance(16).unwrap();
+    pointer(&compositor, nekoland_ipc::PointerCommand::SwipeEnd);
+    advance_and_render(&compositor, 16);
+
+    let dump = compositor.dump().unwrap();
+    let (window_id, offset_y) = dump["visuals"]
+        .as_array()
+        .and_then(|visuals| {
+            visuals.iter().find_map(|visual| {
+                let offset = visual["offset"][1].as_f64()?;
+                (offset > 1.0).then_some((visual["window"].as_u64()?, offset))
+            })
+        })
+        .expect("switching apps did not start a visual animation");
+    let window = dump["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|window| window["id"].as_u64() == Some(window_id))
+        .expect("animated window is missing from the dump");
+    let layout = window["layout_exact"].as_array().unwrap();
+    let layout_y = layout[1].as_f64().unwrap();
+    let layout_x = layout[0].as_f64().unwrap();
+    let layout_width = layout[2].as_f64().unwrap();
+    let title_height = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]["height"]
+        .as_f64()
+        .unwrap();
+    let seam = (layout_y + offset_y + title_height).round() as i32;
+
+    let shot = compositor.runtime_dir().join("title-bar-animation.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/title-bar-animation.png"),
+    )
+    .unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let pixel = |x: i32, y: i32| {
+        let offset = ((y as u32 * width + x as u32) * 4) as usize;
+        pixels[offset..offset + 4]
+            .try_into()
+            .map(|rgba: [u8; 4]| rgba)
+            .unwrap()
+    };
+    let x = (layout_x + layout_width * 0.5).round() as i32;
+    assert!(seam > 0 && seam + 2 < height as i32);
+    let title_edge = pixel(x, seam - 2);
+    let content_edge = pixel(x, seam + 2);
+    assert!(
+        title_edge[0] < 140 && title_edge[1] < 140 && title_edge[2] < 140,
+        "title bar did not reach the animated window seam: {title_edge:?}"
+    );
+    assert!(
+        content_edge[1] > content_edge[0] + 20,
+        "window content separated from the animated title bar: {content_edge:?}"
+    );
+}
+
+#[test]
+fn a_front_window_content_covers_the_rear_windows_title_bar() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _rear = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.stack-rear",
+                "--title",
+                "Rear",
+                "--color",
+                "220,60,60,255",
+            ],
+        )
+        .unwrap();
+    let _front = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.stack-front",
+                "--title",
+                "Front",
+                "--color",
+                "220,60,60,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            ["neko.stack-rear", "neko.stack-front"]
+                .into_iter()
+                .all(|app_id| windows.iter().any(|window| window.app_id == app_id))
+        })
+        .unwrap();
+    let first = windows
+        .iter()
+        .find(|window| window.app_id == "neko.stack-rear")
+        .unwrap()
+        .clone();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces
+                            .iter()
+                            .filter(|surface| surface["kind"].as_str() == Some("TitleBar"))
+                            .count()
+                            == 2
+                    })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let title_height = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]["height"]
+        .as_f64()
+        .unwrap();
+
+    let start_x = first.rect.x as f64 + first.rect.width as f64 * 0.5;
+    let start_y = first.rect.y as f64 + 20.0;
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion {
+            x: start_x,
+            y: start_y,
+        },
+    );
+    compositor.clock_advance(16).unwrap();
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion {
+            x: start_x + 100.0,
+            y: start_y - 60.0,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    for _ in 0..10 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let moved = compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.rect.x > first.rect.x + 80 && window.rect.y < first.rect.y - 40
+            })
+        })
+        .unwrap();
+    let moved = moved
+        .iter()
+        .find(|window| window.rect.x > first.rect.x + 80 && window.rect.y < first.rect.y - 40)
+        .unwrap();
+    let rear = windows.iter().find(|window| window.id != moved.id).unwrap();
+    assert!(
+        moved.rect.y <= rear.rect.y,
+        "front window content does not overlap the rear title bar"
+    );
+    compositor.clock_advance(16).unwrap();
+    let shot = compositor.runtime_dir().join("title-bar-stacking.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/title-bar-stacking.png"),
+    )
+    .unwrap();
+    let (width, _, pixels) = common::read_png(&shot).unwrap();
+    let pixel = |x: i32, y: i32| {
+        let offset = ((y as u32 * width + x as u32) * 4) as usize;
+        pixels[offset..offset + 4]
+            .try_into()
+            .map(|rgba: [u8; 4]| rgba)
+            .unwrap()
+    };
+    let y = rear.rect.y + title_height as i32 - 6;
+    let rear_visible_x = rear.rect.x + 8;
+    let covered_x = rear.rect.x + rear.rect.width / 2;
+    let rear_title = pixel(rear_visible_x, y);
+    assert!(
+        rear_title[0] < 120 && rear_title[1] < 120 && rear_title[2] < 120,
+        "rear title bar is missing outside the front window: {rear_title:?}"
+    );
+    let covered = pixel(covered_x, y);
+    assert!(
+        covered[0] > covered[1] + 40 && covered[0] > covered[2] + 40,
+        "rear title bar was drawn above the front window content: {covered:?}"
+    );
+}
+
+#[test]
+fn title_bar_and_content_have_no_seam_at_fractional_scale() {
+    let compositor = Compositor::start_with_output(&[], "640x481@60:1.5").unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.fractional",
+                "--title",
+                "Fractional",
+                "--color",
+                "70,190,80,255",
+                "--size",
+                "321x241",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_until(
+            |dump| {
+                dump["windows"]
+                    .as_array()
+                    .is_some_and(|windows| !windows.is_empty())
+                    && dump["ui_stats"]["surfaces"]
+                        .as_array()
+                        .is_some_and(|surfaces| {
+                            surfaces
+                                .iter()
+                                .any(|surface| surface["kind"].as_str() == Some("TitleBar"))
+                        })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let dump = compositor.dump().unwrap();
+    let window = &dump["windows"][0];
+    let layout = window["layout_exact"].as_array().unwrap();
+    let layout_y = layout[1].as_f64().unwrap();
+    let layout_x = layout[0].as_f64().unwrap();
+    let layout_width = layout[2].as_f64().unwrap();
+    assert!(
+        (layout_y * 1.5).fract().abs() > 0.01,
+        "test window does not have a fractional physical y: {layout_y}"
+    );
+    let title_height = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]["height"]
+        .as_f64()
+        .unwrap();
+    let seam = ((layout_y + title_height) * 1.5).round() as i32;
+    let shot = compositor
+        .runtime_dir()
+        .join("title-bar-fractional-scale.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/title-bar-fractional-scale.png"),
+    )
+    .unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let pixel = |x: i32, y: i32| {
+        let offset = ((y as u32 * width + x as u32) * 4) as usize;
+        pixels[offset..offset + 4]
+            .try_into()
+            .map(|rgba: [u8; 4]| rgba)
+            .unwrap()
+    };
+    let x = ((layout_x + layout_width * 0.5) * 1.5).round() as i32;
+    assert!(seam > 0 && seam + 1 < height as i32);
+    let title_edge = pixel(x, seam - 1);
+    let content_edge = pixel(x, seam + 1);
+    assert!(
+        title_edge[0] < 140 && title_edge[1] < 140 && title_edge[2] < 140,
+        "title bar is missing above the fractional seam: {title_edge:?}"
+    );
+    assert!(
+        content_edge[1] > content_edge[0] + 20,
+        "fractional scaled content does not start at the title bar seam: {content_edge:?}"
+    );
 }
 
 #[test]

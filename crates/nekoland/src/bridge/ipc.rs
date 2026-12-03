@@ -495,7 +495,7 @@ impl Nekoland {
             .get_resource::<nekoland_shell::system::NotificationPanel>()
             .cloned()
             .unwrap_or_default();
-        let (windows, outputs, ui_nodes, snap_previews) = {
+        let (windows, outputs, ui_nodes, snap_previews, visuals) = {
             let Nekoland { shell, runtime, .. } = self;
             let world = shell.world();
             (
@@ -512,6 +512,22 @@ impl Nekoland {
                                     "window": entity.to_bits(),
                                     "left": preview.left,
                                     "maximized": preview.maximized,
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                world
+                    .try_query::<(Entity, &nekoland_shell::components::Visual)>()
+                    .map(|mut query| {
+                        query
+                            .iter(world)
+                            .map(|(entity, visual)| {
+                                serde_json::json!({
+                                    "window": entity.to_bits(),
+                                    "offset": [visual.offset.x, visual.offset.y],
+                                    "scale": visual.scale,
+                                    "alpha": visual.alpha,
                                 })
                             })
                             .collect::<Vec<_>>()
@@ -604,6 +620,7 @@ impl Nekoland {
         );
         object.insert("windows".to_owned(), serde_json::json!(windows));
         object.insert("snap_previews".to_owned(), serde_json::json!(snap_previews));
+        object.insert("visuals".to_owned(), serde_json::json!(visuals));
         object.insert("outputs".to_owned(), serde_json::json!(outputs));
         object.insert("ui".to_owned(), serde_json::json!(ui_nodes));
         object.insert("input".to_owned(), input);
@@ -982,6 +999,12 @@ fn dump_windows(world: &bevy_ecs::prelude::World) -> Vec<serde_json::Value> {
                             rect.0.width as i32,
                             rect.0.height as i32,
                         )),
+                        "layout_exact": layout.map(|rect| [
+                            rect.0.x,
+                            rect.0.y,
+                            rect.0.width,
+                            rect.0.height,
+                        ]),
                         "states": state_list(*states),
                     })
                 })

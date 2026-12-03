@@ -1,3 +1,4 @@
+use super::title_bar::TitleBarFrame;
 use super::*;
 
 pub(crate) fn render_output(
@@ -72,7 +73,7 @@ enum LayerGroup {
 fn build_frame_elements(
     state: &mut Nekoland,
     visuals: &FrameVisuals,
-    chrome: Vec<NekoElement>,
+    title_bars: Vec<TitleBarFrame>,
     top_bar: Vec<NekoElement>,
     control_center: Vec<NekoElement>,
     notification_center: Vec<NekoElement>,
@@ -100,7 +101,7 @@ fn build_frame_elements(
             LayerGroup::Background,
         );
         push_snap_preview(elements, state, visuals);
-        push_scene_windows(elements, state, visuals, chrome, top_bar);
+        push_scene_windows(elements, state, visuals, title_bars, top_bar);
         if !launchpad.is_empty() || !window_list.is_empty() {
             elements.extend(blurred_wallpaper_element(
                 state,
@@ -353,7 +354,7 @@ fn push_scene_windows(
     elements: &mut Vec<NekoElement>,
     state: &mut Nekoland,
     visuals: &FrameVisuals,
-    chrome: Vec<NekoElement>,
+    title_bars: Vec<TitleBarFrame>,
     top_bar: Vec<NekoElement>,
 ) {
     let touchscreen = state
@@ -381,6 +382,11 @@ fn push_scene_windows(
     let renderer = backend.renderer();
     let scale = visuals.scale;
     let mut modal_dim_drawn = false;
+    let mut title_bars: std::collections::HashMap<Entity, TextureRenderElement<GlesTexture>> =
+        title_bars
+            .into_iter()
+            .map(|frame| (frame.window, frame.element))
+            .collect();
     for (window_entity, window, rect, offset, visual) in &visuals.windows {
         if visuals.has_modal
             && !modal_dim_drawn
@@ -399,22 +405,28 @@ fn push_scene_windows(
             modal_dim_drawn = true;
         }
         let content_offset = window_content_offset(shell.world(), *window_entity, *rect);
+        let outer_x = rect.x + offset.x + visual.offset.x;
+        let outer_y = rect.y + offset.y + visual.offset.y;
         let location = Point::<i32, Physical>::from((
-            ((rect.x + offset.x + visual.offset.x + content_offset.x) * scale) as i32,
-            ((rect.y + offset.y + visual.offset.y + content_offset.y) * scale) as i32,
+            (outer_x * scale).round() as i32,
+            (outer_y * scale).round() as i32,
+        ));
+        let content_location = Point::<i32, Physical>::from((
+            ((outer_x + content_offset.x) * scale).round() as i32,
+            ((outer_y + content_offset.y) * scale).round() as i32,
         ));
         let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
-            location,
+            content_location,
             scale.into(),
             visual.alpha.clamp(0.0, 1.0) as f32,
         );
         rendered.reverse();
+        let origin = Point::<i32, Physical>::from((
+            ((outer_x + rect.width * 0.5) * scale).round() as i32,
+            ((outer_y + rect.height * 0.5) * scale).round() as i32,
+        ));
         if (visual.scale - 1.0).abs() > f64::EPSILON {
-            let origin = Point::<i32, Physical>::from((
-                (location.x as f64 + rect.width * scale * 0.5) as i32,
-                (location.y as f64 + rect.height * scale * 0.5) as i32,
-            ));
             elements.extend(rendered.into_iter().map(|element| {
                 NekoElement::from(RescaleRenderElement::from_element(
                     element,
@@ -425,9 +437,20 @@ fn push_scene_windows(
         } else {
             elements.extend(rendered.into_iter().map(NekoElement::from));
         }
+        if let Some(title) = title_bars.remove(window_entity) {
+            let relocated = RelocateRenderElement::from_element(
+                title,
+                location,
+                smithay::backend::renderer::element::utils::Relocate::Absolute,
+            );
+            elements.push(NekoElement::Title(RescaleRenderElement::from_element(
+                relocated,
+                origin,
+                visual.scale,
+            )));
+        }
     }
     elements.extend(grips);
-    elements.extend(chrome);
     elements.extend(top_bar);
 }
 
@@ -676,10 +699,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
         .unwrap_or_default();
     let lock_surface = state.lock.surfaces.get(&entity).cloned();
     resize_lock_buffer(state, display_size, locked, lock_surface.is_some());
-    let mut chrome = Vec::new();
-    for frame in build_title_bars(state, entity, display_size, ui_scale) {
-        chrome.extend(frame.elements);
-    }
+    let title_bars = build_title_bars(state, entity, display_size, ui_scale);
     let has_modal = resize_frame_buffers(state, &windows, display_size);
     let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
     let time = frame_clock_now(state, entity);
@@ -704,7 +724,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     build_frame_elements(
         state,
         &visuals,
-        chrome,
+        title_bars,
         top_bar.elements,
         control_center,
         notification_center,

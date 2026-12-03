@@ -3,7 +3,8 @@ use nekoland_ui::TitleBarView;
 use std::hash::{Hash, Hasher};
 
 pub(super) struct TitleBarFrame {
-    pub(super) elements: Vec<NekoElement>,
+    pub(super) window: Entity,
+    pub(super) element: TextureRenderElement<GlesTexture>,
 }
 
 struct TitleBarInput {
@@ -127,10 +128,8 @@ pub(super) fn build_title_bars(
             theme,
         };
         refresh_title_bar(state, output, entity, &input);
-        if let Some(element) = title_bar_element(state, entity, scale) {
-            frames.push(TitleBarFrame {
-                elements: vec![element],
-            });
+        if let Some(element) = title_bar_element(state, entity, window) {
+            frames.push(TitleBarFrame { window, element });
         }
     }
     frames
@@ -211,28 +210,36 @@ fn refresh_title_bar(state: &mut Nekoland, output: Entity, entity: Entity, input
     }
 }
 
-fn title_bar_element(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<NekoElement> {
+fn title_bar_element(
+    state: &mut Nekoland,
+    entity: Entity,
+    window: Entity,
+) -> Option<TextureRenderElement<GlesTexture>> {
     let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
     let rect = surface.rect;
+    let alpha = state
+        .shell
+        .world()
+        .get::<Visual>(window)
+        .map(|visual| visual.alpha.clamp(0.0, 1.0) as f32)
+        .unwrap_or(1.0);
     let logical_size = Size::<i32, Logical>::from((
         rect.width.round().max(1.0) as i32,
         rect.height.round().max(1.0) as i32,
     ));
-    Some(NekoElement::Texture(
-        TextureRenderElement::from_static_texture(
-            surface.element_id.clone(),
-            context_id,
-            Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
-            texture,
-            1,
-            Transform::Flipped180,
-            None,
-            None,
-            Some(logical_size),
-            None,
-            smithay::backend::renderer::element::Kind::Unspecified,
-        ),
+    Some(TextureRenderElement::from_static_texture(
+        surface.element_id.clone(),
+        context_id,
+        Point::<f64, Physical>::from((0.0, 0.0)),
+        texture,
+        1,
+        Transform::Flipped180,
+        Some(alpha),
+        None,
+        Some(logical_size),
+        None,
+        smithay::backend::renderer::element::Kind::Unspecified,
     ))
 }

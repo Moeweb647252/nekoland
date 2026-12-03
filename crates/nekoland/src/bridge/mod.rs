@@ -169,6 +169,7 @@ smithay::backend::renderer::element::render_elements! {
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
     Scaled = RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     Texture = TextureRenderElement<GlesTexture>,
+    Title = RescaleRenderElement<RelocateRenderElement<TextureRenderElement<GlesTexture>>>,
     TextureClipped = CropRenderElement<TextureRenderElement<GlesTexture>>,
     Preview = CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
     Solid = SolidColorRenderElement,

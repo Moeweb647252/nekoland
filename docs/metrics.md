@@ -313,3 +313,21 @@ accept/read/flush 轮次不算空闲唤醒。
   覆盖最小宽度超半屏时拒绝、无预览并弹回。测试客户端新增 `--min-size`。
 - 说明：`m3::overview_matches_golden_and_shows_window_preview` 在 U0-15
   基线上已有 308 像素 golden 差异（缩略图标题文字），本次提交未改变该结果。
+
+## U0-17 标题栏跟随窗口变换 — 2026-12-03
+
+- `shell_write_api` 白名单长度：`137`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`52`。
+- `grep -rn "queue_redraw" crates/nekoland/src | wc -l`：`150`。
+- 20 个触摸 move：`schedule_runs` 每轮最大 `2`，排版每轮最多 `2` 次。
+- 标题栏和窗口内容现在在同一处生成，使用同一个 `Visual.offset`、缩放原点、
+  `alpha` 和 `round()`；标题栏紧跟在自己窗口的内容之后入列，不再统一画在所有窗口之上。
+- 新增回归测试：
+  - `m3::title_bar_stays_attached_to_the_window_during_the_switch_animation`
+    在四指切换应用的动画中途检查标题栏下沿和内容上沿；
+  - `m3::a_front_window_content_covers_the_rear_windows_title_bar`
+    检查重叠窗口的层叠顺序；
+  - `m3::title_bar_and_content_have_no_seam_at_fractional_scale`
+    在 1.5 倍输出、分数坐标下检查接缝。
+- 截图：`target/test-artifacts/title-bar-animation.png`、
+  `title-bar-stacking.png`、`title-bar-fractional-scale.png`。

@@ -74,6 +74,7 @@ fn twenty_touch_moves_show_repeated_scheduling() {
     let stats = compositor.stats().unwrap();
     max_schedule = max_schedule.max(stats.schedule_runs);
     max_layout = max_layout.max(stats.layout_updates);
+    eprintln!("20 touch moves: max schedule_runs={max_schedule}, max layout_updates={max_layout}");
     assert!(
         max_schedule > 1,
         "schedule_runs stayed at {max_schedule}; the counter misses nested schedules"
