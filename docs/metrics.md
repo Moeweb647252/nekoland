@@ -655,6 +655,18 @@ accept/read/flush 轮次不算空闲唤醒。
   `nekoland-shell` 全部单元测试通过；`cargo fmt --check` 和
   `cargo clippy -p nekoland -p nekoland-shell --all-targets -- -D warnings` 通过。
 
+## U0-27 估算 VBlank timer — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`15`（U0-25 之前）。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- tty 和 headless 都在渲染后按同一套状态转换注册 `EstimatedVBlank`；离屏、
+  熄屏、VT 切走和输出移除时取消。新增
+  `offscreen_animated_client_gets_estimated_frame_callbacks`，
+  覆盖视口外客户端反复提交相同 buffer 仍能收到帧回调，停止提交后静止无唤醒。
+
 ## U0-25 归属和按键只报事实 — 2026-12-04
 
 - `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
