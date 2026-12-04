@@ -709,5 +709,9 @@ accept/read/flush 轮次不算空闲唤醒。
   过期 serial 被忽略和窗口菜单请求。
 - `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
   通过；`cargo test --workspace` 连续两次通过。
+- aarch64 release 交叉编译通过；stripped 二进制 `15,225,576` bytes，
+  sha256 `23fe7e292766bae73e48d92a3c69b1fdd7b3ca84da6679599599f2bcc865a5e3`。
+  `nekoland-shell`、`nekoland-config`、`nekoland-ipc` 在 qemu-aarch64 下通过
+  （shell 113 个）。
 - 说明：07 §3.4 的圆角着色器仍未实现，按同一节的“着色器做好之前先用直角”先保留
   直角；这需要单独做 04 §9 的纹理 shader，不在 U0-28 的协议路径里。
