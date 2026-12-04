@@ -126,6 +126,8 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
     state.touch_owners.clear();
     state.touch_positions.clear();
     state.touch_outputs.clear();
+    state.client_touch_handover.clear();
+    state.client_pointer_handover = false;
     state.ui.clear_ui_touches();
     let output_name = state
         .shell

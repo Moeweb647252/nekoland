@@ -169,6 +169,7 @@ pub struct TargetStates {
 pub struct LastConfigured {
     pub rect: Rect,
     pub states: TargetStates,
+    pub decoration: Decoration,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -199,6 +200,22 @@ impl Default for Visual {
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WantsFullscreen(pub bool);
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WantsDecoration {
+    #[default]
+    NoObject,
+    NoPreference,
+    Client,
+    Server,
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Decoration {
+    #[default]
+    Client,
+    Server,
+}
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActivationToken(pub u64);

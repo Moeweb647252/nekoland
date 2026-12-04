@@ -1,5 +1,9 @@
 //! Runtime state grouped by subsystem, kept off the `Nekoland` handle list.
 
+use std::collections::HashSet;
+
+use bevy_ecs::prelude::Entity;
+
 use crate::{
     bridge::{
         DebugRuntime, ImeRuntime, InputState, LockRuntime, OutputRuntime, PowerState,
@@ -21,6 +25,7 @@ pub struct RuntimeState {
     pub paths: RuntimePaths,
     pub power: PowerState,
     pub input: InputState,
+    pub decorations: DecorationRuntime,
     pub transaction: TransactionRuntime,
     pub session: SessionRuntime,
     pub services: ServiceHandles,
@@ -28,6 +33,11 @@ pub struct RuntimeState {
     pub ime: ImeRuntime,
     pub lock: LockRuntime,
     pub system: SystemRuntime,
+}
+
+#[derive(Default)]
+pub struct DecorationRuntime {
+    pub xdg: HashSet<Entity>,
 }
 
 impl std::ops::Deref for RuntimeState {

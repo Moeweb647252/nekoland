@@ -195,6 +195,7 @@ fn add_update_systems(app: &mut App) {
         bevy_app::Update,
         (
             (
+                policy::derive_decorations,
                 policy::apply_layout_commands,
                 policy::layout_work_areas,
                 policy::layout_windows.run_if(policy::window_layout_changed),
@@ -206,15 +207,15 @@ fn add_update_systems(app: &mut App) {
                 .chain()
                 .in_set(PolicySet::Layout),
             policy::apply_stage_commands.in_set(PolicySet::Stage),
-        ),
-    )
-    .add_systems(
-        bevy_app::Update,
-        (
             (focus::update_focus, focus::suspend_background)
                 .chain()
                 .in_set(PolicySet::Focus),
-            animation::advance_visual_animations.in_set(PolicySet::Animate),
+            (
+                animation::advance_visual_animations,
+                policy::begin_foreground_animations,
+            )
+                .chain()
+                .in_set(PolicySet::Animate),
         ),
     )
     .add_systems(
@@ -286,10 +287,6 @@ fn add_update_systems(app: &mut App) {
         )
             .chain()
             .in_set(PolicySet::System),
-    )
-    .add_systems(
-        bevy_app::Update,
-        policy::begin_foreground_animations.in_set(PolicySet::Animate),
     );
 }
 

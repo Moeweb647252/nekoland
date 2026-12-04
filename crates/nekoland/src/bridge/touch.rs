@@ -353,6 +353,22 @@ fn touch_up(
         | nekoland_shell::TouchOwner::Gesture
         | nekoland_shell::TouchOwner::Stage
         | nekoland_shell::TouchOwner::TakeOver => {
+            if owner == nekoland_shell::TouchOwner::Gesture
+                && state.client_touch_handover.remove(&slot.0)
+            {
+                let serial = smithay::utils::Serial::from(state.next_serial);
+                state.next_serial += 1;
+                state.last_input_serial = Some(serial);
+                handle.up(
+                    state,
+                    &UpEvent {
+                        slot: Some(slot.0).into(),
+                        serial,
+                        time: input_time,
+                    },
+                );
+                handle.frame(state);
+            }
             send_owned_touch(state, slot, TouchPhase::Up, point, output, now, owner)
         }
         nekoland_shell::TouchOwner::Dismiss(_) => {}
@@ -395,15 +411,36 @@ fn touch_cancel(
             nekoland_shell::TouchOwner::Osk
             | nekoland_shell::TouchOwner::Gesture
             | nekoland_shell::TouchOwner::Stage
-            | nekoland_shell::TouchOwner::TakeOver => send_owned_touch(
-                state,
-                TouchSlot(slot),
-                TouchPhase::Cancel,
-                pos,
-                output,
-                now,
-                owner,
-            ),
+            | nekoland_shell::TouchOwner::TakeOver => {
+                if owner == nekoland_shell::TouchOwner::Gesture
+                    && state.client_touch_handover.remove(&slot)
+                {
+                    let serial = smithay::utils::Serial::from(state.next_serial);
+                    state.next_serial += 1;
+                    state.last_input_serial = Some(serial);
+                    let time = smithay::backend::input::InputTime::from_millis(millis_u32(
+                        state.clock_now(),
+                    ));
+                    handle.up(
+                        state,
+                        &UpEvent {
+                            slot: Some(slot).into(),
+                            serial,
+                            time,
+                        },
+                    );
+                    handle.frame(state);
+                }
+                send_owned_touch(
+                    state,
+                    TouchSlot(slot),
+                    TouchPhase::Cancel,
+                    pos,
+                    output,
+                    now,
+                    owner,
+                )
+            }
             nekoland_shell::TouchOwner::Client
             | nekoland_shell::TouchOwner::LockSurface
             | nekoland_shell::TouchOwner::Dismiss(_) => {}

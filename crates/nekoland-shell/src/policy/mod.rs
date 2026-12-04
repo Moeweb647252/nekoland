@@ -1,5 +1,6 @@
 //! Input-driven shell policy that does not depend on smithay (R-CRATE-1).
 
+mod decorations;
 mod ingest;
 mod input;
 mod key;
@@ -11,6 +12,7 @@ mod system;
 mod top_edge;
 mod ui_input;
 
+pub use decorations::*;
 pub use ingest::*;
 pub use input::*;
 pub use key::*;
@@ -147,7 +149,7 @@ pub enum OskCmd {
     ScrollCandidates(i32),
 }
 
-#[derive(Message, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq)]
 pub enum ClientMsg {
     Mapped(Entity),
     Unmapped(Entity),
@@ -160,6 +162,20 @@ pub enum ClientMsg {
     Modal(Entity, bool),
     TransactionFinished,
     InteractedWith(Entity),
+    MaximizeRequest(Entity, bool),
+    MoveRequest {
+        window: Entity,
+        source: GestureSource,
+    },
+    ResizeRequest {
+        window: Entity,
+        source: GestureSource,
+        edges: ResizeEdges,
+    },
+    WindowMenuRequest {
+        window: Entity,
+        pos: ShellPoint,
+    },
 }
 
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +213,7 @@ pub enum OwnedPointer {
 pub struct OutputGesture {
     pub active: Vec<OwnedTouch>,
     pub kind: OutputGestureKind,
+    pub pending: Option<PendingClientGesture>,
 }
 
 impl OutputGesture {
@@ -273,6 +290,20 @@ pub struct PointerGestures {
     pub swipe: Option<crate::gesture::FourFingerGesture>,
     pub swipe_pos: ShellPoint,
     pub swipe_output: Option<Entity>,
+    pub pending_client_gesture: Option<PendingClientGesture>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingClientGesture {
+    pub window: Entity,
+    pub source: GestureSource,
+    pub kind: ClientGestureKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientGestureKind {
+    Move,
+    Resize(ResizeEdges),
 }
 
 #[derive(Message, Debug, Clone, PartialEq)]
@@ -627,6 +658,7 @@ mod tests {
                     slot: TouchSlot(7),
                     gesture,
                 }),
+                pending: None,
             })
             .id();
         app.world_mut()

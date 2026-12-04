@@ -447,6 +447,7 @@ impl Nekoland {
                 },
                 power: crate::bridge::PowerState::default(),
                 input: crate::bridge::InputState::default(),
+                decorations: crate::state::runtime_state::DecorationRuntime::default(),
                 transaction: crate::bridge::TransactionRuntime::default(),
                 session: crate::bridge::SessionRuntime::default(),
                 services: crate::services::ServiceHandles::default(),

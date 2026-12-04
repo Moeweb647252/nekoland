@@ -12,6 +12,7 @@ use smithay::{
     wayland::{
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
         output::OutputHandler,
+        seat::WaylandFocus,
         shell::{
             wlr_layer::{
                 LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
@@ -323,7 +324,7 @@ impl XdgShellHandler for Nekoland {
         self.handles.windows.insert(entity, window);
         self.handles.toplevels.insert(entity, surface.clone());
         self.shell
-            .sync_window(entity, Some(output), "", "", None, None, None, false);
+            .sync_window(entity, Some(output), "", "", None, None, None, None, false);
         runtime::set_surface_entity(surface.wl_surface(), entity);
         smithay::wayland::compositor::add_pre_commit_hook::<Nekoland, _>(
             surface.wl_surface(),
@@ -386,28 +387,76 @@ impl XdgShellHandler for Nekoland {
         }
     }
 
-    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
-        let _ = (surface, seat, serial);
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(entity) = runtime::entity_for_toplevel(self, &surface) {
+            self.shell
+                .send(nekoland_shell::policy::ClientMsg::MaximizeRequest(
+                    entity, true,
+                ));
+        }
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(entity) = runtime::entity_for_toplevel(self, &surface) {
+            self.shell
+                .send(nekoland_shell::policy::ClientMsg::MaximizeRequest(
+                    entity, false,
+                ));
+        }
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        let Some(entity) = runtime::entity_for_toplevel(self, &surface) else {
+            return;
+        };
+        let Some(source) = begin_client_gesture(self, &surface, serial) else {
+            return;
+        };
+        self.shell
+            .send(nekoland_shell::policy::ClientMsg::MoveRequest {
+                window: entity,
+                source,
+            });
     }
 
     fn resize_request(
         &mut self,
         surface: ToplevelSurface,
-        seat: wl_seat::WlSeat,
+        _seat: wl_seat::WlSeat,
         serial: Serial,
         edges: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
     ) {
-        let _ = (surface, seat, serial, edges);
+        let Some(entity) = runtime::entity_for_toplevel(self, &surface) else {
+            return;
+        };
+        let Some(edges) = resize_edges(edges) else {
+            return;
+        };
+        let Some(source) = begin_client_gesture(self, &surface, serial) else {
+            return;
+        };
+        self.shell
+            .send(nekoland_shell::policy::ClientMsg::ResizeRequest {
+                window: entity,
+                source,
+                edges,
+            });
     }
 
     fn show_window_menu(
         &mut self,
         surface: ToplevelSurface,
-        seat: wl_seat::WlSeat,
-        serial: Serial,
+        _seat: wl_seat::WlSeat,
+        _serial: Serial,
         location: Point<i32, Logical>,
     ) {
-        let _ = (surface, seat, serial, location);
+        if let Some(entity) = runtime::entity_for_toplevel(self, &surface) {
+            self.shell
+                .send(nekoland_shell::policy::ClientMsg::WindowMenuRequest {
+                    window: entity,
+                    pos: nekoland_shell::geometry::Point::new(location.x as f64, location.y as f64),
+                });
+        }
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -449,6 +498,89 @@ impl XdgShellHandler for Nekoland {
     }
 }
 
+fn begin_client_gesture(
+    state: &mut Nekoland,
+    surface: &ToplevelSurface,
+    serial: Serial,
+) -> Option<nekoland_shell::policy::GestureSource> {
+    if let Some(touch) = state.seat.get_touch()
+        && touch.has_grab(serial)
+        && let Some(start) = touch.grab_start_data()
+    {
+        let slot = u32::try_from(i32::from(start.slot)).ok()?;
+        if !state.touch_positions.contains_key(&slot) {
+            return None;
+        }
+        if !start
+            .focus
+            .as_ref()
+            .is_some_and(|(focus, _)| focus.same_client_as(&surface.wl_surface().id()))
+        {
+            return None;
+        }
+        let pos = state.touch_positions[&slot];
+        let output = state.touch_outputs[&slot];
+        state
+            .touch_owners
+            .insert(slot, nekoland_shell::TouchOwner::Gesture);
+        state
+            .touch_gestures
+            .forget(nekoland_shell::gesture::TouchSlot(slot));
+        state.client_touch_handover.insert(slot);
+        state.shell.send(nekoland_shell::policy::OwnedTouch {
+            slot: nekoland_shell::gesture::TouchSlot(slot),
+            phase: nekoland_shell::gesture::TouchPhase::Down,
+            pos,
+            output,
+            time: state.clock_now(),
+            owner: nekoland_shell::TouchOwner::Gesture,
+        });
+        return Some(nekoland_shell::policy::GestureSource::Touch(
+            nekoland_shell::gesture::TouchSlot(slot),
+        ));
+    }
+
+    let pointer = state.seat.get_pointer()?;
+    if !pointer.has_grab(serial) || state.pointer_owner_down.is_none() {
+        return None;
+    }
+    let start = pointer.grab_start_data()?;
+    if !start
+        .focus
+        .as_ref()
+        .is_some_and(|(focus, _)| focus.same_client_as(&surface.wl_surface().id()))
+    {
+        return None;
+    }
+    let output = state.outputs.first()?.0;
+    let pos = nekoland_shell::geometry::Point::new(start.location.x, start.location.y);
+    state.pointer_owner_down = Some(nekoland_shell::TouchOwner::Gesture);
+    state.client_pointer_handover = true;
+    state
+        .shell
+        .send(nekoland_shell::policy::OwnedPointer::Move { output, pos });
+    Some(nekoland_shell::policy::GestureSource::Pointer)
+}
+
+fn resize_edges(
+    edge: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+) -> Option<nekoland_shell::policy::ResizeEdges> {
+    use nekoland_shell::policy::ResizeEdges;
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
+    Some(match edge {
+        ResizeEdge::None => return None,
+        ResizeEdge::Top => ResizeEdges::Top,
+        ResizeEdge::Bottom => ResizeEdges::Bottom,
+        ResizeEdge::Left => ResizeEdges::Left,
+        ResizeEdge::TopLeft => ResizeEdges::TopLeft,
+        ResizeEdge::BottomLeft => ResizeEdges::BottomLeft,
+        ResizeEdge::Right => ResizeEdges::Right,
+        ResizeEdge::TopRight => ResizeEdges::TopRight,
+        ResizeEdge::BottomRight => ResizeEdges::BottomRight,
+        _ => return None,
+    })
+}
+
 fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
     use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{
         State, WmCapabilities,
@@ -475,12 +607,19 @@ fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
             nekoland_shell::geometry::Point::new(112.0, 52.0),
         ));
     let client_size = size;
+    let decoration = entity
+        .and_then(|entity| {
+            state
+                .shell
+                .world()
+                .get::<nekoland_shell::components::Decoration>(entity)
+        })
+        .copied()
+        .unwrap_or_default();
     surface.with_pending_state(|pending| {
         pending.size = Some(client_size);
         pending.bounds = Some(bounds);
-        pending.decoration_mode = Some(
-            smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ServerSide,
-        );
+        pending.decoration_mode = Some(crate::bridge::decoration_mode(decoration));
         pending.states.set(State::Activated);
     });
     surface.send_configure();

@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     CanvasPan, DividerDrag, EdgeGesture, GestureSource, MultiFingerDrag, OutputGesture,
-    OutputGestureKind, OwnedPointer, OwnedTouch, PointerGestures, StageCmd, SwipeMsg,
+    OutputGestureKind, OwnedPointer, OwnedTouch, PointerGestures, ResizeEdges, StageCmd, SwipeMsg,
     ThumbnailDrag, TouchpadState, WindowDrag, WindowDragKind, recognizer,
 };
 
@@ -254,6 +254,16 @@ fn begin_touch(
     let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
         return;
     };
+    if begin_pending_client_drag(
+        touch,
+        &mut output_gesture,
+        pointer,
+        windows,
+        stage_cmds,
+        layout_cmds,
+    ) {
+        return;
+    }
     let display = touch_display(modes, touch.output, fallback);
     let active_len = output_gesture.active.len();
     if active_len >= 4 {
@@ -270,13 +280,7 @@ fn begin_touch(
     if active_len >= 2 {
         return;
     }
-    if let Some(window) = thumbnail_at(thumbnails, touch.output, touch.pos) {
-        output_gesture.kind = OutputGestureKind::Thumbnail(ThumbnailDrag {
-            slot: touch.slot,
-            window,
-            start: touch.pos,
-            started: touch.time,
-        });
+    if begin_thumbnail_drag(&mut output_gesture, touch, thumbnails) {
         pointer.touchpad = None;
         return;
     }
@@ -309,17 +313,7 @@ fn begin_touch(
             .any(|mapped| *mapped == touch.output),
         false,
     ));
-    let stage = stages.get(touch.output).ok().map(|stage| &stage.0.mode);
-    let area = areas.get(touch.output).map(|area| area.0).ok();
-    if let (Some(stage), Some(area)) = (stage, area)
-        && let Some(divider) = recognizer::divider_begin(stage, area, touch.pos)
-    {
-        output_gesture.kind = OutputGestureKind::Divider(DividerDrag {
-            source: GestureSource::Touch(touch.slot),
-            output: touch.output,
-            vertical: divider.vertical,
-            position: touch.pos,
-        });
+    if begin_divider_drag(&mut output_gesture, touch, stages, areas) {
         pointer.touchpad = None;
         return;
     }
@@ -347,6 +341,88 @@ fn begin_touch(
             moved: false,
         });
     }
+}
+
+fn begin_thumbnail_drag(
+    output_gesture: &mut OutputGesture,
+    touch: &OwnedTouch,
+    thumbnails: &Query<(Entity, &crate::components::ThumbnailRect, &OnOutput)>,
+) -> bool {
+    let Some(window) = thumbnail_at(thumbnails, touch.output, touch.pos) else {
+        return false;
+    };
+    output_gesture.kind = OutputGestureKind::Thumbnail(ThumbnailDrag {
+        slot: touch.slot,
+        window,
+        start: touch.pos,
+        started: touch.time,
+    });
+    true
+}
+
+fn begin_divider_drag(
+    output_gesture: &mut OutputGesture,
+    touch: &OwnedTouch,
+    stages: &Query<&OutputStage>,
+    areas: &Query<&WorkArea>,
+) -> bool {
+    let stage = stages.get(touch.output).ok().map(|stage| &stage.0.mode);
+    let area = areas.get(touch.output).map(|area| area.0).ok();
+    let Some(divider) = stage
+        .zip(area)
+        .and_then(|(stage, area)| recognizer::divider_begin(stage, area, touch.pos))
+    else {
+        return false;
+    };
+    output_gesture.kind = OutputGestureKind::Divider(DividerDrag {
+        source: GestureSource::Touch(touch.slot),
+        output: touch.output,
+        vertical: divider.vertical,
+        position: touch.pos,
+    });
+    true
+}
+
+fn begin_pending_client_drag(
+    touch: &OwnedTouch,
+    output_gesture: &mut OutputGesture,
+    pointer: &mut PointerGestures,
+    windows: &Query<(
+        Entity,
+        &LayoutRect,
+        Option<&OnOutput>,
+        Option<&TargetStates>,
+        Option<&SizeHints>,
+    )>,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+    layout_cmds: &mut MessageWriter<LayoutCmd>,
+) -> bool {
+    let Some(pending) = output_gesture.pending else {
+        return false;
+    };
+    if pending.source != GestureSource::Touch(touch.slot) {
+        return false;
+    }
+    let Ok((_, rect, _, _, _)) = windows.get(pending.window) else {
+        return false;
+    };
+    let kind = match pending.kind {
+        super::ClientGestureKind::Move => WindowDragKind::Move,
+        super::ClientGestureKind::Resize(edges) => resize_drag_kind(edges),
+    };
+    let drag = WindowDrag {
+        source: GestureSource::Touch(touch.slot),
+        output: touch.output,
+        window: pending.window,
+        start: touch.pos,
+        origin: rect.0,
+        kind,
+    };
+    output_gesture.pending = None;
+    output_gesture.kind = OutputGestureKind::WindowDrag(drag);
+    pointer.touchpad = None;
+    begin_window_drag(drag, stage_cmds, layout_cmds);
+    true
 }
 
 fn thumbnail_at(
@@ -1226,6 +1302,27 @@ fn handle_pointer(
     match pointer {
         OwnedPointer::Move { output, pos } => {
             gestures.pointer = Some((*output, *pos));
+            if let Some(pending) = gestures.pending_client_gesture.take()
+                && pending.source == GestureSource::Pointer
+                && let Ok((_, rect, on, _, _)) = windows.get(pending.window)
+                && on.is_some_and(|on| on.0 == *output)
+            {
+                let kind = match pending.kind {
+                    super::ClientGestureKind::Move => WindowDragKind::Move,
+                    super::ClientGestureKind::Resize(edges) => resize_drag_kind(edges),
+                };
+                let drag = WindowDrag {
+                    source: GestureSource::Pointer,
+                    output: *output,
+                    window: pending.window,
+                    start: *pos,
+                    origin: rect.0,
+                    kind,
+                };
+                gestures.window_drag = Some(drag);
+                begin_window_drag(drag, stage_cmds, layout_cmds);
+                return;
+            }
             if let Some(drag) = gestures
                 .window_drag
                 .filter(|drag| drag.source == GestureSource::Pointer)
@@ -1271,6 +1368,19 @@ fn handle_pointer(
             });
             input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(0)));
         }
+    }
+}
+
+fn resize_drag_kind(edges: ResizeEdges) -> WindowDragKind {
+    match edges {
+        ResizeEdges::Left => WindowDragKind::ResizeLeft,
+        ResizeEdges::Right => WindowDragKind::ResizeRight,
+        ResizeEdges::Top => WindowDragKind::ResizeTop,
+        ResizeEdges::Bottom => WindowDragKind::ResizeBottom,
+        ResizeEdges::TopLeft => WindowDragKind::ResizeTopLeft,
+        ResizeEdges::TopRight => WindowDragKind::ResizeTopRight,
+        ResizeEdges::BottomLeft => WindowDragKind::ResizeBottomLeft,
+        ResizeEdges::BottomRight => WindowDragKind::ResizeBottomRight,
     }
 }
 

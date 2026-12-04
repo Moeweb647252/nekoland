@@ -672,3 +672,30 @@ accept/read/flush 轮次不算空闲唤醒。
 - 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
   通过；`cargo test --workspace` 连续两次通过，m2 的 layer 渲染测试改成
   带超时的像素轮询以后不再受并行负载影响。
+
+## U0-28 装饰协商 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表；没有加新的写方法。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`
+  （与 U0-25 相同）。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 装饰由 `Changed<WantsDecoration>` 驱动的 `derive_decorations` 推出 `Decoration`，
+  configure 的尺寸、标题栏界面块和客户端内容偏移都读同一个组件。
+  `XdgDecorationHandler` 和 KDE handler 都只写 `WantsDecoration`，不当场发 configure。
+- `ClientMsg` 增加 `MaximizeRequest`、`MoveRequest`、`ResizeRequest`、
+  `WindowMenuRequest`；`move`/`resize` 的 serial 用 smithay grab 校验，并且要求触点或
+  指针还按着。交接后由现有 `WindowDrag` / 分屏 / 最大化识别器处理。
+- testclient 增加 `--decoration none|client|server|unset`、
+  `--decoration-after-map`、`--move`、`--move-after-up`、`--resize`、
+  `--window-menu`、`--set-maximized`；`--decoration-report` 每行记录
+  `宽x高 模式`。
+- 测试：`nekoland-shell` 113、m2 22、m3 20、m5 24、m6 10、u0 4。
+  m3 覆盖 server/client/unset/无对象、映射后 server→client、销毁后回到 client；
+  m2 覆盖客户端自绘装饰的 move 到左边缘分屏、resize、maximize、
+  过期 serial 被忽略和窗口菜单请求。
+- `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  通过；`cargo test --workspace` 连续两次通过。
+- 说明：07 §3.4 的圆角着色器仍未实现，按同一节的“着色器做好之前先用直角”先保留
+  直角；这需要单独做 04 §9 的纹理 shader，不在 U0-28 的协议路径里。

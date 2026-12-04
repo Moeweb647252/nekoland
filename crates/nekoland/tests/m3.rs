@@ -423,7 +423,10 @@ fn decoration_created_before_first_commit_gets_a_sized_initial_configure() {
         );
         std::thread::sleep(Duration::from_millis(10));
     };
-    let (width, height) = first.split_once('x').unwrap();
+    let mut parts = first.split_whitespace();
+    let size = parts.next().unwrap();
+    assert_eq!(parts.next(), Some("server"));
+    let (width, height) = size.split_once('x').unwrap();
     let width: i32 = width.parse().unwrap();
     let height: i32 = height.parse().unwrap();
     let dump = compositor
@@ -453,6 +456,295 @@ fn decoration_created_before_first_commit_gets_a_sized_initial_configure() {
         (window.rect.width, window.rect.height - title_height),
         "the first configure after creating a decoration did not use the initial layout size"
     );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn decoration_configures(path: &std::path::Path, expected: usize) -> Vec<(i32, i32, String)> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let lines: Vec<(i32, i32, String)> = text
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let size = parts.next()?;
+                let mode = parts.next().unwrap_or("none");
+                let (width, height) = size.split_once('x')?;
+                Some((width.parse().ok()?, height.parse().ok()?, mode.to_owned()))
+            })
+            .collect();
+        if lines.len() >= expected {
+            return lines;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected} decoration configures; got {lines:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn title_bar_height(dump: &serde_json::Value) -> Option<i64> {
+    dump["ui_stats"]["surfaces"]
+        .as_array()?
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .map(|surface| surface["rect"]["height"].as_i64().unwrap())
+}
+
+fn spawn_decoration_client(
+    compositor: &Compositor,
+    app_id: &str,
+    args: &[&str],
+) -> (common::TestChild, std::path::PathBuf) {
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let report = compositor
+        .runtime_dir()
+        .join(format!("{app_id}-decoration.txt"));
+    let mut full = vec![
+        "--app-id".to_owned(),
+        app_id.to_owned(),
+        "--decoration-report".to_owned(),
+        report.to_str().unwrap().to_owned(),
+    ];
+    full.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let child = compositor
+        .spawn_client(
+            &client,
+            &full.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .unwrap();
+    (child, report)
+}
+
+#[test]
+fn decoration_server_before_map_deducts_the_title_bar() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.server",
+        &["--decoration", "server"],
+    );
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.server")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration.server")
+        .unwrap();
+    let configures = decoration_configures(&report, 1);
+    assert_eq!(configures[0].2, "server");
+    let dump = compositor
+        .wait_until(
+            |dump| title_bar_height(dump).is_some(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let title = title_bar_height(&dump).unwrap();
+    assert_eq!(configures[0].0, window.rect.width);
+    assert_eq!(configures[0].1 + title as i32, window.rect.height);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn decoration_client_before_map_keeps_the_full_frame() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.client",
+        &["--decoration", "client"],
+    );
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.client")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration.client")
+        .unwrap();
+    let configures = decoration_configures(&report, 1);
+    assert_eq!(configures[0].2, "client");
+    assert_eq!(
+        (configures[0].0, configures[0].1),
+        (window.rect.width, window.rect.height)
+    );
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| !surfaces.is_empty())
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert!(title_bar_height(&dump).is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn decoration_unset_before_map_defaults_to_server() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.unset",
+        &["--decoration", "unset"],
+    );
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.unset")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration.unset")
+        .unwrap();
+    let configures = decoration_configures(&report, 1);
+    assert_eq!(configures[0].2, "server");
+    let dump = compositor
+        .wait_until(
+            |dump| title_bar_height(dump).is_some(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let title = title_bar_height(&dump).unwrap();
+    assert_eq!(configures[0].1 + title as i32, window.rect.height);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn no_decoration_object_uses_client_decoration() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.none",
+        &["--decoration", "none"],
+    );
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.none")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration.none")
+        .unwrap();
+    let configures = decoration_configures(&report, 1);
+    assert_eq!(configures[0].2, "none");
+    assert_eq!(
+        (configures[0].0, configures[0].1),
+        (window.rect.width, window.rect.height)
+    );
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| !surfaces.is_empty())
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert!(title_bar_height(&dump).is_none());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn decoration_switches_from_server_to_client_after_map() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.switch",
+        &["--decoration", "server", "--decoration-after-map", "client"],
+    );
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.switch")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration.switch")
+        .unwrap();
+    let configures = decoration_configures(&report, 2);
+    let server = configures
+        .iter()
+        .find(|configure| configure.2 == "server")
+        .expect("missing server configure");
+    let client = configures
+        .iter()
+        .rev()
+        .find(|configure| configure.2 == "client")
+        .expect("missing client configure");
+    let dump = compositor
+        .wait_until(
+            |dump| title_bar_height(dump).is_none(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert!(title_bar_height(&dump).is_none());
+    assert_eq!(client.0, server.0);
+    assert_eq!(client.1, window.rect.height);
+    assert!(client.1 > server.1);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn destroying_the_decoration_after_map_falls_back_to_client() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.destroy",
+        &["--decoration", "server", "--decoration-after-map", "none"],
+    );
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.destroy")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration.destroy")
+        .unwrap();
+    let configures = decoration_configures(&report, 2);
+    let server = configures
+        .iter()
+        .find(|configure| configure.2 == "server")
+        .expect("missing server configure");
+    let client = configures
+        .iter()
+        .rev()
+        .find(|configure| configure.2 == "none")
+        .expect("missing post-destroy configure");
+    assert_eq!(client.1, window.rect.height);
+    assert!(client.1 > server.1);
+    compositor
+        .wait_until(
+            |dump| title_bar_height(dump).is_none(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
     let _ = child.kill();
     let _ = child.wait();
 }

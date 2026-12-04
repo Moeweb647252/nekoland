@@ -19,6 +19,8 @@ pub struct InputState {
     pub pointer_owner_down: Option<TouchOwner>,
     pub next_serial: u32,
     pub last_input_serial: Option<Serial>,
+    pub client_touch_handover: std::collections::HashSet<u32>,
+    pub client_pointer_handover: bool,
     pub idle_inhibitors: std::collections::HashSet<
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
     >,
@@ -47,6 +49,8 @@ impl Default for InputState {
             pointer_owner_down: None,
             next_serial: 1,
             last_input_serial: None,
+            client_touch_handover: std::collections::HashSet::new(),
+            client_pointer_handover: false,
             idle_inhibitors: std::collections::HashSet::new(),
             shortcuts_inhibited: false,
             swipe_fingers: 0,

@@ -21,6 +21,7 @@ pub struct Configure {
     pub entity: Entity,
     pub size: Size,
     pub states: TargetStates,
+    pub decoration: Decoration,
     pub bounds: Size,
 }
 
@@ -183,6 +184,8 @@ impl Shell {
                 TargetStates::default(),
                 Stacking::default(),
                 Visual::default(),
+                WantsDecoration::default(),
+                Decoration::default(),
             ))
             .id()
     }
@@ -256,6 +259,7 @@ impl Shell {
         size: Option<Size>,
         hints: Option<SizeHints>,
         parent: Option<Option<Entity>>,
+        wants_decoration: Option<WantsDecoration>,
         commit: bool,
     ) {
         let world = self.app.world_mut();
@@ -301,6 +305,13 @@ impl Shell {
                     world.entity_mut(entity).remove::<ParentWindow>();
                 }
             }
+        }
+        if let Some(wants_decoration) = wants_decoration
+            && world
+                .get::<WantsDecoration>(entity)
+                .is_none_or(|current| *current != wants_decoration)
+        {
+            world.entity_mut(entity).insert(wants_decoration);
         }
     }
 
@@ -405,7 +416,17 @@ impl Shell {
             (area.width * 0.72).clamp(320.0, (area.width - 48.0).max(320.0)),
             (area.height * 0.62).clamp(240.0, (area.height - 48.0).max(240.0)),
         );
-        let title_height = {
+        let decoration = {
+            let world = self.app.world();
+            let wants = world
+                .get::<WantsDecoration>(entity)
+                .copied()
+                .unwrap_or_default();
+            crate::policy::decoration_for(wants)
+        };
+        let title_height = if decoration != Decoration::Server {
+            0.0
+        } else {
             let world = self.app.world();
             let output = world.get::<OnOutput>(entity).map(|on| on.0);
             let touchscreen = output.is_some_and(|output| {
@@ -438,9 +459,11 @@ impl Shell {
             CanvasRect(crate::geometry::Rect::from_size(size, at)),
             TargetRect(crate::geometry::Rect::from_size(size, at)),
             LayoutRect(crate::geometry::Rect::from_size(size, at)),
+            decoration,
             LastConfigured {
                 rect: crate::geometry::Rect::from_size(size, at),
                 states,
+                decoration,
             },
         ));
         Some((
@@ -1778,7 +1801,17 @@ mod tests {
         let window = shell.spawn_window();
         shell.despawn(window);
         assert!(shell.world().get_entity(window).is_err());
-        shell.sync_window(window, Some(output), "app", "title", None, None, None, true);
+        shell.sync_window(
+            window,
+            Some(output),
+            "app",
+            "title",
+            None,
+            None,
+            None,
+            None,
+            true,
+        );
     }
 
     #[test]
@@ -1809,7 +1842,7 @@ mod tests {
             Point::new(800.0, 0.0),
         );
         let window = shell.spawn_window();
-        shell.sync_window(window, Some(left), "", "", None, None, None, false);
+        shell.sync_window(window, Some(left), "", "", None, None, None, None, false);
         shell.send(crate::policy::ClientMsg::Mapped(window));
         let mut out = UpdateOutput::default();
         shell.update(&FrameInput::default(), &mut out);

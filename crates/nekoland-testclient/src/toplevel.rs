@@ -22,6 +22,14 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecorationRequest {
+    None,
+    Client,
+    Server,
+    Unset,
+}
+
 #[derive(Debug, Clone)]
 pub struct ToplevelConfig {
     pub app_id: String,
@@ -47,6 +55,13 @@ pub struct ToplevelConfig {
     pub text_input_report: Option<std::path::PathBuf>,
     pub tablet_report: Option<std::path::PathBuf>,
     pub decoration_report: Option<std::path::PathBuf>,
+    pub decoration: DecorationRequest,
+    pub decoration_after_map: Option<DecorationRequest>,
+    pub move_on_touch: bool,
+    pub move_after_up: bool,
+    pub resize_on_touch: Option<xdg_toplevel::ResizeEdge>,
+    pub window_menu_on_touch: bool,
+    pub set_maximized_after_map: bool,
 }
 
 impl Default for ToplevelConfig {
@@ -75,6 +90,13 @@ impl Default for ToplevelConfig {
             text_input_report: None,
             tablet_report: None,
             decoration_report: None,
+            decoration: DecorationRequest::Server,
+            decoration_after_map: None,
+            move_on_touch: false,
+            move_after_up: false,
+            resize_on_touch: None,
+            window_menu_on_touch: false,
+            set_maximized_after_map: false,
         }
     }
 }
@@ -145,12 +167,16 @@ struct State {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+    decoration_mode: Option<String>,
+    decoration_after_map_done: bool,
     initial_commit_sent: bool,
     wm_dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     xdg_surface: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
     seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     touch: Option<wl_touch::WlTouch>,
+    last_touch_serial: Option<u32>,
+    set_maximized_sent: bool,
     pressed_keys: Vec<u32>,
     globals: Vec<String>,
     idle: bool,
@@ -196,12 +222,16 @@ impl ToplevelClient {
             wm_base: None,
             decoration_manager: None,
             decoration: None,
+            decoration_mode: None,
+            decoration_after_map_done: false,
             initial_commit_sent: false,
             wm_dialog: None,
             xdg_surface: None,
             seat: None,
             keyboard: None,
             touch: None,
+            last_touch_serial: None,
+            set_maximized_sent: false,
             pressed_keys: Vec::new(),
             globals: Vec::new(),
             idle: config.idle,
@@ -347,7 +377,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         Some(registry.bind::<xdg_wm_base::XdgWmBase, _, _>(name, 1, qh, ()));
                     state.init_xdg_surface(qh);
                 }
-                "zxdg_decoration_manager_v1" if state.config.decoration_report.is_some() => {
+                "zxdg_decoration_manager_v1"
+                    if state.config.decoration != DecorationRequest::None =>
+                {
                     state.decoration_manager = Some(
                         registry.bind::<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, _, _>(
                             name,
@@ -470,7 +502,7 @@ impl State {
             toplevel.set_min_size(width, height);
         }
         self.xdg_surface = Some((xdg_surface, toplevel));
-        if self.config.decoration_report.is_some() {
+        if self.config.decoration != DecorationRequest::None {
             self.init_decoration(qh);
         } else {
             self.commit_initial_surface();
@@ -487,7 +519,30 @@ impl State {
             return;
         };
         self.decoration = Some(manager.get_toplevel_decoration(toplevel, qh, ()));
+        if self.config.decoration_after_map.is_none() {
+            self.apply_decoration_request(self.config.decoration);
+        }
         self.commit_initial_surface();
+    }
+
+    fn apply_decoration_request(&mut self, request: DecorationRequest) {
+        let Some(decoration) = self.decoration.as_ref() else {
+            return;
+        };
+        match request {
+            DecorationRequest::None => {
+                decoration.destroy();
+                self.decoration = None;
+                self.decoration_mode = Some("none".to_owned());
+            }
+            DecorationRequest::Client => {
+                decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
+            }
+            DecorationRequest::Server => {
+                decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+            }
+            DecorationRequest::Unset => decoration.unset_mode(),
+        }
     }
 
     fn commit_initial_surface(&mut self) {
@@ -644,6 +699,18 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     surface.attach(Some(buffer), 0, 0);
                     surface.commit();
                 }
+                if !state.decoration_after_map_done
+                    && let Some(request) = state.config.decoration_after_map
+                {
+                    state.decoration_after_map_done = true;
+                    state.apply_decoration_request(request);
+                }
+                if state.config.set_maximized_after_map && !state.set_maximized_sent {
+                    state.set_maximized_sent = true;
+                    if let Some((_, toplevel)) = &state.xdg_surface {
+                        toplevel.set_maximized();
+                    }
+                }
             }
         }
     }
@@ -692,12 +759,13 @@ impl State {
         let Some(path) = &self.config.decoration_report else {
             return;
         };
+        let mode = self.decoration_mode.as_deref().unwrap_or("none");
         use std::io::Write;
         let _ = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-            .and_then(|mut file| writeln!(file, "{width}x{height}"));
+            .and_then(|mut file| writeln!(file, "{width}x{height} {mode}"));
     }
 }
 
@@ -921,9 +989,36 @@ impl Dispatch<wl_touch::WlTouch, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         let (kind, x, y) = match event {
-            wl_touch::Event::Down { x, y, .. } => ("down", x, y),
+            wl_touch::Event::Down { serial, x, y, .. } => {
+                state.last_touch_serial = Some(serial);
+                if let (Some(seat), Some((_, toplevel))) =
+                    (state.seat.as_ref(), state.xdg_surface.as_ref())
+                {
+                    if state.config.move_on_touch {
+                        toplevel._move(seat, serial);
+                    }
+                    if let Some(edge) = state.config.resize_on_touch {
+                        toplevel.resize(seat, serial, edge);
+                    }
+                    if state.config.window_menu_on_touch {
+                        toplevel.show_window_menu(seat, serial, x as i32, y as i32);
+                    }
+                }
+                ("down", x, y)
+            }
             wl_touch::Event::Motion { x, y, .. } => ("motion", x, y),
-            wl_touch::Event::Up { .. } => ("up", 0.0, 0.0),
+            wl_touch::Event::Up { .. } => {
+                if state.config.move_after_up
+                    && let (Some(serial), Some(seat), Some((_, toplevel))) = (
+                        state.last_touch_serial,
+                        state.seat.as_ref(),
+                        state.xdg_surface.as_ref(),
+                    )
+                {
+                    toplevel._move(seat, serial);
+                }
+                ("up", 0.0, 0.0)
+            }
             wl_touch::Event::Cancel => ("cancel", 0.0, 0.0),
             _ => return,
         };
@@ -947,7 +1042,30 @@ wayland_client::delegate_noop!(State: ignore xdg_wm_dialog_v1::XdgWmDialogV1);
 wayland_client::delegate_noop!(State: ignore xdg_dialog_v1::XdgDialogV1);
 wayland_client::delegate_noop!(State: ignore xdg_positioner::XdgPositioner);
 wayland_client::delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
-wayland_client::delegate_noop!(State: ignore zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1);
+
+impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _decoration: &zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+        event: zxdg_toplevel_decoration_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event
+            && let WEnum::Value(mode) = mode
+        {
+            state.decoration_mode = Some(
+                match mode {
+                    zxdg_toplevel_decoration_v1::Mode::ClientSide => "client",
+                    zxdg_toplevel_decoration_v1::Mode::ServerSide => "server",
+                    _ => "unknown",
+                }
+                .to_owned(),
+            );
+        }
+    }
+}
 
 impl Dispatch<wl_callback::WlCallback, ()> for State {
     fn event(
@@ -973,6 +1091,30 @@ impl Dispatch<wl_callback::WlCallback, ()> for State {
                 .and_then(|mut file| writeln!(file, "{} {}", frame.frames, interval.as_micros()));
         }
     }
+}
+
+fn parse_decoration(value: &str) -> anyhow::Result<DecorationRequest> {
+    Ok(match value {
+        "none" => DecorationRequest::None,
+        "client" => DecorationRequest::Client,
+        "server" => DecorationRequest::Server,
+        "unset" => DecorationRequest::Unset,
+        other => anyhow::bail!("unknown decoration mode {other}"),
+    })
+}
+
+fn parse_resize_edge(value: &str) -> anyhow::Result<xdg_toplevel::ResizeEdge> {
+    Ok(match value {
+        "top" => xdg_toplevel::ResizeEdge::Top,
+        "bottom" => xdg_toplevel::ResizeEdge::Bottom,
+        "left" => xdg_toplevel::ResizeEdge::Left,
+        "top-left" => xdg_toplevel::ResizeEdge::TopLeft,
+        "bottom-left" => xdg_toplevel::ResizeEdge::BottomLeft,
+        "right" => xdg_toplevel::ResizeEdge::Right,
+        "top-right" => xdg_toplevel::ResizeEdge::TopRight,
+        "bottom-right" => xdg_toplevel::ResizeEdge::BottomRight,
+        other => anyhow::bail!("unknown resize edge {other}"),
+    })
 }
 
 pub fn main() -> anyhow::Result<()> {
@@ -1046,6 +1188,22 @@ pub fn main() -> anyhow::Result<()> {
             "--decoration-report" => {
                 config.decoration_report = Some(args.next().context("--decoration-report")?.into());
             }
+            "--decoration" => {
+                config.decoration = parse_decoration(&args.next().context("--decoration")?)?;
+            }
+            "--decoration-after-map" => {
+                config.decoration_after_map = Some(parse_decoration(
+                    &args.next().context("--decoration-after-map")?,
+                )?);
+            }
+            "--move" => config.move_on_touch = true,
+            "--move-after-up" => config.move_after_up = true,
+            "--resize" => {
+                config.resize_on_touch =
+                    Some(parse_resize_edge(&args.next().context("--resize")?)?);
+            }
+            "--window-menu" => config.window_menu_on_touch = true,
+            "--set-maximized" => config.set_maximized_after_map = true,
             other => anyhow::bail!("unknown argument {other}"),
         }
     }

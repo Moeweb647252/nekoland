@@ -5,8 +5,8 @@ use bevy_ecs::system::SystemParam;
 
 use crate::{
     components::{
-        LastConfigured, LayoutRect, OnOutput, OutputMode, ParentWindow, TargetRect, TargetStates,
-        Unmapped, Visual, Window, WorkArea,
+        Decoration, LastConfigured, LayoutRect, OnOutput, OutputMode, ParentWindow, TargetRect,
+        TargetStates, Unmapped, Visual, Window, WorkArea,
     },
     geometry::Size,
     ops::{PendingConfigures, PendingOutputChanges, RedrawRequest},
@@ -26,6 +26,7 @@ pub fn export_configures(
             Option<&LastConfigured>,
             Option<&OnOutput>,
             Option<&ParentWindow>,
+            Option<&Decoration>,
         ),
         (With<Window>, Without<Unmapped>),
     >,
@@ -34,17 +35,24 @@ pub fn export_configures(
     devices: Res<crate::components::InputDevices>,
     mut pending: ResMut<PendingConfigures>,
 ) {
-    for (entity, target, states, configured, output, parent) in &windows {
+    for (entity, target, states, configured, output, parent, decoration) in &windows {
         let rect = target.0;
         let states = *states;
-        if configured.copied() == Some(LastConfigured { rect, states }) {
+        let decoration = decoration.copied().unwrap_or_default();
+        if configured.copied()
+            == Some(LastConfigured {
+                rect,
+                states,
+                decoration,
+            })
+        {
             continue;
         }
         let bounds = output
             .and_then(|output| areas.get(output.0).ok())
             .map(|area| Size::new(area.0.width.max(1.0), area.0.height.max(1.0)))
             .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
-        let title = if states.fullscreen || parent.is_some() {
+        let title = if states.fullscreen || parent.is_some() || decoration != Decoration::Server {
             0.0
         } else {
             window_title_height(output.map(|output| output.0), &config, &devices)
@@ -53,6 +61,7 @@ pub fn export_configures(
             entity,
             size: Size::new(rect.width.max(1.0), (rect.height - title).max(1.0)),
             states,
+            decoration,
             bounds,
         });
     }
@@ -81,8 +90,13 @@ pub fn mark_configured(
     rect: crate::geometry::Rect,
     states: TargetStates,
 ) {
+    let decoration = world.get::<Decoration>(entity).copied().unwrap_or_default();
     if let Ok(mut entity) = world.get_entity_mut(entity) {
-        entity.insert(LastConfigured { rect, states });
+        entity.insert(LastConfigured {
+            rect,
+            states,
+            decoration,
+        });
     }
 }
 

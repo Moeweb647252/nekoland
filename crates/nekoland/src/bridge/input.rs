@@ -671,6 +671,10 @@ fn inject_pointer_button(
     if matches!(action, nekoland_ipc::ButtonAction::Tap) || !pressed {
         state.pointer_owner_down = None;
     }
+    if !pressed && state.client_pointer_handover {
+        state.client_pointer_handover = false;
+        forward_pointer_button(state, pointer, button, nekoland_ipc::ButtonAction::Release)?;
+    }
     Ok(())
 }
 

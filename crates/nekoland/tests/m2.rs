@@ -1067,6 +1067,304 @@ fn layer_shell_exclusive_zone_shrinks_work_area_and_renders() {
 }
 
 #[test]
+fn client_side_decoration_move_to_the_left_edge_enters_split() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut background = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.csd.background",
+                "--color",
+                "40,80,220,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.csd.background")
+        })
+        .unwrap();
+    let mut moving = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.csd.move",
+                "--color",
+                "220,40,40,255",
+                "--decoration",
+                "client",
+                "--move",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.csd.move")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.csd.move")
+        .unwrap();
+    let start_x = window.rect.x as f64 + window.rect.width as f64 * 0.5;
+    let start_y = window.rect.y as f64 + window.rect.height as f64 * 0.5;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: start_x,
+            y: start_y,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 2.0,
+            y: start_y,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let outputs = compositor
+        .wait_for_outputs(|outputs| outputs[0].stage == "split")
+        .unwrap();
+    assert_eq!(outputs[0].stage, "split");
+    let _ = background.kill();
+    let _ = background.wait();
+    let _ = moving.kill();
+    let _ = moving.wait();
+}
+
+#[test]
+fn client_side_decoration_resize_request_grows_the_window() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.csd.resize",
+                "--decoration",
+                "client",
+                "--resize",
+                "bottom-right",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.csd.resize")
+        })
+        .unwrap();
+    let before = windows
+        .iter()
+        .find(|window| window.app_id == "neko.csd.resize")
+        .unwrap()
+        .rect;
+    let start_x = before.x as f64 + before.width as f64 * 0.5;
+    let start_y = before.y as f64 + before.height as f64 * 0.5;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: start_x,
+            y: start_y,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: start_x + 60.0,
+            y: start_y + 40.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.app_id == "neko.csd.resize")
+                .is_some_and(|window| {
+                    window.rect.width > before.width && window.rect.height > before.height
+                })
+        })
+        .unwrap();
+    let after = windows
+        .iter()
+        .find(|window| window.app_id == "neko.csd.resize")
+        .unwrap()
+        .rect;
+    assert!(after.width > before.width);
+    assert!(after.height > before.height);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn client_side_decoration_maximize_request_fills_the_output() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.csd.maximize",
+                "--decoration",
+                "client",
+                "--set-maximized",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.csd.maximize")
+        })
+        .unwrap();
+    let outputs = compositor
+        .wait_for_outputs(|outputs| outputs[0].stage == "single")
+        .unwrap();
+    assert_eq!(outputs[0].stage, "single");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn stale_move_request_after_the_touch_ended_is_ignored() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut background = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.csd.stale-bg", "--color", "40,80,220,255"],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.csd.stale-bg")
+        })
+        .unwrap();
+    let mut moving = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.csd.stale",
+                "--decoration",
+                "client",
+                "--move-after-up",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.csd.stale")
+        })
+        .unwrap();
+    let before = windows
+        .iter()
+        .find(|window| window.app_id == "neko.csd.stale")
+        .unwrap()
+        .rect;
+    let x = before.x as f64 + before.width as f64 * 0.5;
+    let y = before.y as f64 + before.height as f64 * 0.5;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 0, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion { slot: 0, x: 2.0, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["outputs"][0]["stage"].as_str(), Some("canvas"));
+    let after = compositor
+        .windows()
+        .unwrap()
+        .into_iter()
+        .find(|window| window.app_id == "neko.csd.stale")
+        .unwrap()
+        .rect;
+    assert_eq!(after, before);
+    let _ = background.kill();
+    let _ = background.wait();
+    let _ = moving.kill();
+    let _ = moving.wait();
+}
+
+#[test]
+fn window_menu_request_opens_the_window_menu() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.csd.menu",
+                "--decoration",
+                "client",
+                "--window-menu",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.csd.menu")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.csd.menu")
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: window.rect.x as f64 + window.rect.width as f64 * 0.5,
+            y: window.rect.y as f64 + window.rect.height as f64 * 0.5,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor
+        .wait_until(
+            |dump| dump["top_bar_menu"]["open"].as_str() == Some("Window"),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn parented_dialog_is_centered_and_rendered_above_parent() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let client = common::ensure_testclient().unwrap();

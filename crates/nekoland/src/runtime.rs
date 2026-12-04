@@ -71,6 +71,7 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
         None,
         None,
         parent_entity.map(Some),
+        None,
         false,
     );
     crate::bridge::update_foreign_toplevel(state, entity);
@@ -129,6 +130,7 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         None,
         hints,
         None,
+        None,
         false,
     );
     crate::bridge::update_foreign_toplevel(state, entity);
@@ -166,6 +168,7 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         &title,
         size,
         hints,
+        None,
         None,
         true,
     );

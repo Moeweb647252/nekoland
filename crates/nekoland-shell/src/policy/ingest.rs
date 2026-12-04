@@ -463,6 +463,7 @@ pub fn ingest_client_messages(
     mut commands: Commands,
     mut stage_cmds: MessageWriter<StageCmd>,
     mut transaction: ResMut<crate::ops::PendingTransaction>,
+    mut menu: ResMut<crate::ui::TopBarMenu>,
 ) {
     for message in messages.read() {
         ingest_client_message(
@@ -475,6 +476,7 @@ pub fn ingest_client_messages(
             &mut commands,
             &mut stage_cmds,
             &mut transaction,
+            &mut menu,
         );
     }
 }
@@ -494,6 +496,7 @@ fn ingest_client_message(
     commands: &mut Commands,
     stage_cmds: &mut MessageWriter<StageCmd>,
     transaction: &mut ResMut<crate::ops::PendingTransaction>,
+    menu: &mut ResMut<crate::ui::TopBarMenu>,
 ) {
     match message {
         ClientMsg::Mapped(entity) => mapped(entity, stages, windows, stacking, commands),
@@ -515,7 +518,83 @@ fn ingest_client_message(
             transaction.set_if_neq(crate::ops::PendingTransaction::default());
         }
         ClientMsg::InteractedWith(entity) => interacted_with(entity, stages, windows, stacking),
+        ClientMsg::MaximizeRequest(entity, maximize) => {
+            if let Ok((_, _, Some(output))) = windows.get(entity) {
+                stage_cmds.write(if maximize {
+                    StageCmd::Maximize {
+                        output: output.0,
+                        window: entity,
+                    }
+                } else {
+                    StageCmd::Restore {
+                        output: output.0,
+                        window: entity,
+                    }
+                });
+            }
+        }
+        ClientMsg::MoveRequest { window, source } => {
+            queue_client_gesture(
+                window,
+                source,
+                super::ClientGestureKind::Move,
+                windows,
+                gestures,
+                pointer,
+            );
+        }
+        ClientMsg::ResizeRequest {
+            window,
+            source,
+            edges,
+        } => {
+            queue_client_gesture(
+                window,
+                source,
+                super::ClientGestureKind::Resize(edges),
+                windows,
+                gestures,
+                pointer,
+            );
+        }
+        ClientMsg::WindowMenuRequest { window, pos: _ } => {
+            raise(window, stacking);
+            focus_command(window, windows, stage_cmds);
+            menu.set(
+                Some(crate::ui::TopBarMenuKind::Window),
+                crate::ui::InputKind::Pointer,
+            );
+        }
         ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
+    }
+}
+
+fn queue_client_gesture(
+    window: Entity,
+    source: super::GestureSource,
+    kind: super::ClientGestureKind,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    gestures: &mut Query<&mut super::OutputGesture>,
+    pointer: &mut super::PointerGestures,
+) {
+    let pending = super::PendingClientGesture {
+        window,
+        source,
+        kind,
+    };
+    match source {
+        super::GestureSource::Pointer => pointer.pending_client_gesture = Some(pending),
+        super::GestureSource::Touch(_) => {
+            if let Ok((_, _, Some(output))) = windows.get(window)
+                && let Ok(mut gesture) = gestures.get_mut(output.0)
+            {
+                gesture.pending = Some(pending);
+            }
+        }
     }
 }
 

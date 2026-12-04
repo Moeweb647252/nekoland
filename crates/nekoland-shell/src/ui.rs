@@ -459,6 +459,7 @@ pub fn sync_ui_surfaces(
             &LayoutRect,
             Option<&ParentWindow>,
             &TargetStates,
+            Option<&crate::components::Decoration>,
         ),
         (With<crate::components::Window>, Without<Unmapped>),
     >,
@@ -536,19 +537,23 @@ fn collect_title_windows(
             &LayoutRect,
             Option<&ParentWindow>,
             &TargetStates,
+            Option<&crate::components::Decoration>,
         ),
         (With<crate::components::Window>, Without<Unmapped>),
     >,
 ) -> Vec<TitleWindowInfo> {
     title_windows
         .iter()
-        .map(|(window, on, rect, parent, states)| TitleWindowInfo {
-            window,
-            output: on.0,
-            rect: rect.0,
-            has_parent: parent.is_some(),
-            fullscreen: states.fullscreen,
-        })
+        .map(
+            |(window, on, rect, parent, states, decoration)| TitleWindowInfo {
+                window,
+                output: on.0,
+                rect: rect.0,
+                has_parent: parent.is_some(),
+                fullscreen: states.fullscreen,
+                decoration: decoration.copied().unwrap_or_default(),
+            },
+        )
         .collect()
 }
 
@@ -649,6 +654,7 @@ struct TitleWindowInfo {
     rect: Rect,
     has_parent: bool,
     fullscreen: bool,
+    decoration: crate::components::Decoration,
 }
 
 type SurfaceSpec = (Entity, SurfaceKind, Rect, Density, InputKind);
@@ -741,7 +747,11 @@ fn push_title_bars(
     }
     let metrics = UiMetrics::of(ctx.bar_density);
     for window in state.title_windows {
-        if window.output != ctx.output || window.has_parent || window.fullscreen {
+        if window.output != ctx.output
+            || window.has_parent
+            || window.fullscreen
+            || window.decoration != crate::components::Decoration::Server
+        {
             continue;
         }
         if window.rect.width <= 1.0 {

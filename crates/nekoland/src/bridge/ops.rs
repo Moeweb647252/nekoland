@@ -34,9 +34,7 @@ fn apply_configures(state: &mut Nekoland) {
         ));
         toplevel.with_pending_state(|pending| {
             pending.size = Some(size);
-            pending.decoration_mode = Some(
-                smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ServerSide,
-            );
+            pending.decoration_mode = Some(super::decoration_mode(configure.decoration));
             if configure.states.activated {
                 pending.states.set(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated);
             } else {

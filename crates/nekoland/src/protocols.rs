@@ -87,7 +87,9 @@ use smithay::{
     },
 };
 
-use crate::Nekoland;
+use bevy_ecs::prelude::Entity;
+
+use crate::{Nekoland, runtime};
 
 impl SessionLockHandler for Nekoland {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
@@ -104,6 +106,8 @@ impl SessionLockHandler for Nekoland {
         self.touch_owners.clear();
         self.touch_positions.clear();
         self.touch_outputs.clear();
+        self.client_touch_handover.clear();
+        self.client_pointer_handover = false;
         self.ui.clear_ui_touches();
         crate::runtime::sync_keyboard_focus(self);
         self.queue_all_outputs();
@@ -614,33 +618,172 @@ impl PrimarySelectionHandler for Nekoland {
 
 impl XdgDecorationHandler for Nekoland {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ServerSide);
-        });
+        if let Some(entity) = runtime::entity_for_toplevel(self, &toplevel) {
+            self.decorations.xdg.insert(entity);
+            sync_decoration(
+                self,
+                entity,
+                nekoland_shell::components::WantsDecoration::NoPreference,
+            );
+        }
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: Mode) {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ServerSide);
-        });
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: Mode) {
+        if let Some(entity) = runtime::entity_for_toplevel(self, &toplevel) {
+            let wants = match mode {
+                Mode::ClientSide => nekoland_shell::components::WantsDecoration::Client,
+                Mode::ServerSide => nekoland_shell::components::WantsDecoration::Server,
+                _ => return,
+            };
+            sync_decoration(self, entity, wants);
+        }
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ServerSide);
-        });
+        if let Some(entity) = runtime::entity_for_toplevel(self, &toplevel) {
+            sync_decoration(
+                self,
+                entity,
+                nekoland_shell::components::WantsDecoration::NoPreference,
+            );
+        }
     }
 
     fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ServerSide);
-        });
+        if let Some(entity) = runtime::entity_for_toplevel(self, &toplevel) {
+            self.decorations.xdg.remove(&entity);
+            sync_decoration(
+                self,
+                entity,
+                nekoland_shell::components::WantsDecoration::NoObject,
+            );
+        }
+    }
+}
+
+fn sync_decoration(
+    state: &mut Nekoland,
+    entity: Entity,
+    wants: nekoland_shell::components::WantsDecoration,
+) {
+    let (app_id, title) = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::AppInfo>(entity)
+        .map(|info| (info.app_id.clone(), info.title.clone()))
+        .unwrap_or_default();
+    state.shell.sync_window(
+        entity,
+        None,
+        &app_id,
+        &title,
+        None,
+        None,
+        None,
+        Some(wants),
+        false,
+    );
+}
+
+fn kde_decoration_mode(
+    state: &Nekoland,
+    entity: Entity,
+) -> smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode
+{
+    use smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode as KdeMode;
+    let wants = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::WantsDecoration>(entity)
+        .copied()
+        .unwrap_or_default();
+    match nekoland_shell::policy::decoration_for(wants) {
+        nekoland_shell::components::Decoration::Client => KdeMode::Client,
+        nekoland_shell::components::Decoration::Server => KdeMode::Server,
     }
 }
 
 impl KdeDecorationHandler for Nekoland {
     fn kde_decoration_state(&self) -> &KdeDecorationState {
         &self.proto.kde_decoration
+    }
+
+    fn new_decoration(
+        &mut self,
+        surface: &WlSurface,
+        decoration: &smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
+    ) {
+        use smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode as KdeMode;
+        let Some(entity) = runtime::surface_entity(surface) else {
+            return;
+        };
+        if self.decorations.xdg.contains(&entity) {
+            decoration.mode(kde_decoration_mode(self, entity));
+            return;
+        }
+        decoration.mode(KdeMode::Server);
+        sync_decoration(
+            self,
+            entity,
+            nekoland_shell::components::WantsDecoration::NoPreference,
+        );
+    }
+
+    fn request_mode(
+        &mut self,
+        surface: &WlSurface,
+        decoration: &smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
+        mode: smithay::reexports::wayland_server::WEnum<
+            smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode,
+        >,
+    ) {
+        use smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode as KdeMode;
+        let Some(entity) = runtime::surface_entity(surface) else {
+            return;
+        };
+        if self.decorations.xdg.contains(&entity) {
+            decoration.mode(kde_decoration_mode(self, entity));
+            return;
+        }
+        let smithay::reexports::wayland_server::WEnum::Value(mode) = mode else {
+            return;
+        };
+        match mode {
+            KdeMode::Client => {
+                decoration.mode(KdeMode::Client);
+                sync_decoration(
+                    self,
+                    entity,
+                    nekoland_shell::components::WantsDecoration::Client,
+                );
+            }
+            KdeMode::Server => {
+                decoration.mode(KdeMode::Server);
+                sync_decoration(
+                    self,
+                    entity,
+                    nekoland_shell::components::WantsDecoration::Server,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn release(
+        &mut self,
+        _decoration: &smithay::reexports::wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
+        surface: &WlSurface,
+    ) {
+        let Some(entity) = runtime::surface_entity(surface) else {
+            return;
+        };
+        if !self.decorations.xdg.contains(&entity) {
+            sync_decoration(
+                self,
+                entity,
+                nekoland_shell::components::WantsDecoration::NoObject,
+            );
+        }
     }
 }
 

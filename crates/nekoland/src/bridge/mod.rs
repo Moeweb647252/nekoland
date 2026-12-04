@@ -45,6 +45,17 @@ use nekoland_shell::{
     ui,
 };
 
+pub(crate) fn decoration_mode(
+    decoration: Decoration,
+) -> smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode
+{
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+    match decoration {
+        Decoration::Client => Mode::ClientSide,
+        Decoration::Server => Mode::ServerSide,
+    }
+}
+
 use crate::state::Nekoland;
 
 mod app;
@@ -165,6 +176,12 @@ pub struct PendingPresentation {
 #[derive(Default)]
 pub struct TouchGestures {
     forwarded: HashSet<TouchSlot>,
+}
+
+impl TouchGestures {
+    pub(crate) fn forget(&mut self, slot: TouchSlot) {
+        self.forwarded.remove(&slot);
+    }
 }
 
 #[derive(Default)]

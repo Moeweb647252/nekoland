@@ -143,27 +143,34 @@ pub(super) fn window_content_offset(
     if size.width <= 0.0 || size.height <= 0.0 {
         return ShellPoint::ZERO;
     }
-    let title_height = world
-        .get::<OnOutput>(entity)
-        .and_then(|on| {
-            world
-                .get_resource::<nekoland_shell::ShellConfig>()
-                .map(|config| (on.0, config))
-        })
-        .map(|(output, config)| {
-            let touchscreen = world
-                .get_resource::<nekoland_shell::components::InputDevices>()
-                .is_some_and(|devices| {
-                    devices
-                        .touchscreens
-                        .values()
-                        .any(|mapped| *mapped == output)
-                });
-            let density = nekoland_shell::ui::Density::resolve(&config.0, touchscreen, false);
-            nekoland_shell::ui::UiMetrics::of(density).title_bar_height as f64
-        })
-        .unwrap_or(36.0)
-        .min(rect.height);
+    let decorated = world
+        .get::<nekoland_shell::components::Decoration>(entity)
+        .is_some_and(|decoration| *decoration == nekoland_shell::components::Decoration::Server);
+    let title_height = if !decorated {
+        0.0
+    } else {
+        world
+            .get::<OnOutput>(entity)
+            .and_then(|on| {
+                world
+                    .get_resource::<nekoland_shell::ShellConfig>()
+                    .map(|config| (on.0, config))
+            })
+            .map(|(output, config)| {
+                let touchscreen = world
+                    .get_resource::<nekoland_shell::components::InputDevices>()
+                    .is_some_and(|devices| {
+                        devices
+                            .touchscreens
+                            .values()
+                            .any(|mapped| *mapped == output)
+                    });
+                let density = nekoland_shell::ui::Density::resolve(&config.0, touchscreen, false);
+                nekoland_shell::ui::UiMetrics::of(density).title_bar_height as f64
+            })
+            .unwrap_or(36.0)
+            .min(rect.height)
+    };
     let content_height = (rect.height - title_height).max(0.0);
     ShellPoint::new(
         if size.width < rect.width {
