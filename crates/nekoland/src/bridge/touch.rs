@@ -1,39 +1,6 @@
 use super::*;
 use crate::ui_runtime::UiTouch;
 
-fn runtime_hit(state: &Nekoland, output: Entity, point: ShellPoint) -> Option<ui::UiHitResult> {
-    let entity = state.ui.surface_at(output, point.x, point.y)?;
-    let surface = state.ui.surface(entity)?;
-    let action = state.ui.widget_at(entity, point.x, point.y)?;
-    let local = ShellPoint::new(point.x - surface.rect.x, point.y - surface.rect.y);
-    Some(ui::UiHitResult {
-        entity,
-        action,
-        kind: ui::HitKind::Tap,
-        local,
-    })
-}
-
-fn osk_contains(state: &Nekoland, output: Entity, point: ShellPoint) -> bool {
-    let osk = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::osk::Osk>();
-    let Some(osk) = osk.filter(|osk| osk.visible) else {
-        return false;
-    };
-    let display = state
-        .shell
-        .world()
-        .get::<OutputMode>(output)
-        .map(|mode| {
-            let size = mode.logical_size();
-            ShellRect::new(0.0, 0.0, size.width, size.height)
-        })
-        .unwrap_or_default();
-    nekoland_shell::osk::keyboard_rect(display, osk).contains(point)
-}
-
 pub(super) fn output_is_fullscreen(state: &mut Nekoland, output: Entity) -> bool {
     state
         .shell
@@ -50,154 +17,6 @@ pub(super) fn output_is_fullscreen(state: &mut Nekoland, output: Entity) -> bool
         })
 }
 
-pub(super) fn finish_ui_touch(
-    state: &mut Nekoland,
-    output: Entity,
-    slot: TouchSlot,
-    drag: UiTouch,
-    end: ShellPoint,
-    now: Duration,
-) {
-    if state
-        .ui
-        .surface(drag.entity)
-        .is_some_and(|surface| surface.key.kind == ui::SurfaceKind::TopBar)
-    {
-        state
-            .timers
-            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
-        if drag.valid {
-            touch_event(state, output, slot.0, end.x, end.y, egui::TouchPhase::End);
-        }
-        return;
-    }
-    if drag.kind == ui::HitKind::Slider {
-        return;
-    }
-    if let Some(surface) = state.ui.surface(drag.entity)
-        && surface.key.kind == ui::SurfaceKind::Banner
-    {
-        let dx = end.x - drag.start.x;
-        if dx > surface.rect.width * 0.3 {
-            perform_ui_action(state, output, ui::UiAction::DismissBanner);
-            return;
-        }
-    }
-    let dx = end.x - drag.start.x;
-    let dy = end.y - drag.start.y;
-    let distance = (dx * dx + dy * dy).sqrt();
-    if let Some(surface) = state.ui.surface(drag.entity)
-        && surface.key.kind == ui::SurfaceKind::WindowList
-    {
-        let origin = surface.rect;
-        let inner = egui::pos2((end.x - origin.x) as f32, (end.y - origin.y) as f32);
-        let widget = surface
-            .rendered
-            .widgets
-            .iter()
-            .find(|widget| widget.rect.contains(inner));
-        if let Some(widget) = widget {
-            match &widget.action {
-                ui::UiAction::OpenWindow(window) if dy < -widget.rect.height() as f64 * 0.3 => {
-                    perform_ui_action(state, output, ui::UiAction::CloseWindow(*window));
-                    return;
-                }
-                ui::UiAction::OpenWindow(window) if distance <= 10.0 => {
-                    perform_ui_action(state, output, ui::UiAction::OpenWindow(*window));
-                    return;
-                }
-                _ => {}
-            }
-        }
-    }
-    if drag.kind == ui::HitKind::DragY
-        && dx.abs() > dy.abs()
-        && let ui::UiAction::OpenWindow(window) = drag.action
-    {
-        let area = state
-            .shell
-            .world()
-            .get::<WorkArea>(output)
-            .map(|area| area.0)
-            .unwrap_or_default();
-        let left_edge = area.x + area.width * 0.15;
-        let right_edge = area.x + area.width * 0.85;
-        if end.x <= left_edge || end.x >= right_edge {
-            overview_card_to_split(state, output, window, end.x <= left_edge);
-            return;
-        }
-    }
-    if drag.kind == ui::HitKind::DragY
-        && dy < -24.0
-        && matches!(
-            drag.action,
-            ui::UiAction::OpenWindow(_) | ui::UiAction::RestoreSplit { .. }
-        )
-    {
-        let elapsed = now.saturating_sub(drag.start_time).as_secs_f64().max(0.001);
-        let velocity = dy / elapsed;
-        let height = state
-            .ui
-            .surface(drag.entity)
-            .map(|surface| surface.rect.height)
-            .unwrap_or(100.0);
-        if dy < -height * 0.3 || velocity < -1000.0 {
-            match drag.action {
-                ui::UiAction::OpenWindow(window) => {
-                    perform_ui_action(state, output, ui::UiAction::CloseWindow(window))
-                }
-                ui::UiAction::RestoreSplit { first, second, .. } => {
-                    perform_ui_action(state, output, ui::UiAction::CloseWindow(first));
-                    perform_ui_action(state, output, ui::UiAction::CloseWindow(second));
-                }
-                _ => {}
-            }
-            return;
-        }
-    }
-    if distance <= 10.0 || drag.kind != ui::HitKind::Tap {
-        perform_ui_action(state, output, drag.action);
-    }
-}
-
-fn overview_card_to_split(
-    state: &mut Nekoland,
-    output: Entity,
-    dragged: Entity,
-    dragged_left: bool,
-) {
-    let Some(stage) = state.shell.world().get::<OutputStage>(output) else {
-        return;
-    };
-    let StageMode::Overview { from, .. } = &stage.0.mode else {
-        return;
-    };
-    let Some(foreground) = from.focused() else {
-        perform_ui_action(state, output, ui::UiAction::OpenWindow(dragged));
-        return;
-    };
-    if foreground == dragged {
-        perform_ui_action(state, output, ui::UiAction::OpenWindow(dragged));
-        return;
-    }
-    let (first, second, focused) = if dragged_left {
-        (dragged, foreground, Side::First)
-    } else {
-        (foreground, dragged, Side::Second)
-    };
-    crate::transaction::finish(state, "superseded by card split");
-    perform_ui_action(
-        state,
-        output,
-        ui::UiAction::RestoreSplit {
-            first,
-            second,
-            ratio: nekoland_shell::stage::Ratio::ONE_HALF,
-            focused,
-        },
-    );
-}
-
 pub(super) fn inject_touch(
     state: &mut Nekoland,
     command: nekoland_ipc::TouchCommand,
@@ -209,138 +28,51 @@ pub(super) fn inject_touch(
     let input_time = smithay::backend::input::InputTime::from_millis(millis_u32(now));
     let output = state.outputs.first().ok_or("no outputs")?.0;
     match command {
-        nekoland_ipc::TouchCommand::Down { slot, x, y } => {
-            return touch_down(
-                state,
-                &handle,
-                DownArgs {
-                    output,
-                    slot,
-                    x,
-                    y,
-                    now,
-                    input_time,
-                },
-            );
-        }
-        nekoland_ipc::TouchCommand::Up { slot } => {
-            return touch_up(state, &handle, output, slot, now, input_time);
-        }
-        nekoland_ipc::TouchCommand::Frame => handle.frame(state),
-        nekoland_ipc::TouchCommand::Cancel => {
-            touch_cancel(state, &handle, output);
-        }
-        nekoland_ipc::TouchCommand::Motion { slot, x, y } => {
-            return touch_motion(
-                state,
-                &handle,
-                MotionArgs {
-                    output,
-                    slot,
-                    x,
-                    y,
-                    now,
-                    input_time,
-                },
-            );
-        }
-    }
-    Ok(())
-}
-
-fn touch_motion(
-    state: &mut Nekoland,
-    handle: &smithay::input::touch::TouchHandle<Nekoland>,
-    args: MotionArgs,
-) -> Result<(), String> {
-    let MotionArgs {
-        output,
-        slot,
-        x,
-        y,
-        now,
-        input_time,
-    } = args;
-    let slot = TouchSlot(slot);
-    state.touch_positions.insert(slot.0, ShellPoint::new(x, y));
-    let shell_owned = state
-        .shell
-        .world()
-        .get::<nekoland_shell::policy::OutputGesture>(output)
-        .is_some_and(|gestures| gestures.active.iter().any(|entry| entry.slot == slot))
-        || state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::osk::Osk>()
-            .is_some_and(|osk| osk.touch_active(slot.0));
-    if shell_owned {
-        state.shell.send(nekoland_shell::policy::OwnedTouch {
-            slot,
-            phase: TouchPhase::Motion,
-            pos: ShellPoint::new(x, y),
-            output,
-            time: now,
-            owner: nekoland_shell::TouchOwner::Compositor,
-        });
-        return Ok(());
-    }
-    if let Some((entity, touch)) = state.ui.ui_touch(slot) {
-        if touch.popup {
-            if let Some((_, drag)) = state.ui.ui_touch_mut(slot) {
-                drag.last = ShellPoint::new(x, y);
-            }
-            super::ui_surface::touch_event(
-                state,
+        nekoland_ipc::TouchCommand::Down { slot, x, y } => touch_down(
+            state,
+            &handle,
+            DownArgs {
                 output,
-                entity,
-                slot.0,
+                slot,
                 x,
                 y,
-                egui::TouchPhase::Move,
-                nekoland_shell::ui::InputKind::Touch,
-            );
-            return Ok(());
+                now,
+                input_time,
+            },
+        ),
+        nekoland_ipc::TouchCommand::Up { slot } => {
+            touch_up(state, &handle, output, slot, now, input_time)
         }
-        if state
-            .ui
-            .surface(entity)
-            .is_some_and(|surface| surface.key.kind == ui::SurfaceKind::TopBar)
-        {
-            if state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::osk::Osk>()
-                .is_some_and(|osk| osk.form != nekoland_shell::osk::OskForm::Floating)
-            {
-                return Ok(());
-            }
-            if let Some((_, drag)) = state.ui.ui_touch_mut(slot) {
-                drag.last = ShellPoint::new(x, y);
-            }
-            touch_event(state, output, slot.0, x, y, egui::TouchPhase::Move);
-            return Ok(());
+        nekoland_ipc::TouchCommand::Frame => {
+            handle.frame(state);
+            Ok(())
         }
+        nekoland_ipc::TouchCommand::Cancel => {
+            touch_cancel(state, &handle, output);
+            Ok(())
+        }
+        nekoland_ipc::TouchCommand::Motion { slot, x, y } => touch_motion(
+            state,
+            &handle,
+            MotionArgs {
+                output,
+                slot,
+                x,
+                y,
+                now,
+                input_time,
+            },
+        ),
     }
-    if update_slider_motion(state, output, slot, x) {
-        return Ok(());
-    }
-    if state.ui.ui_touch(slot).is_some() {
-        return Ok(());
-    }
-    if state.touch_gestures.ignored.contains(&slot) {
-        return Ok(());
-    }
-    handle.motion(
-        state,
-        None,
-        &TouchMotionEvent {
-            slot: Some(slot.0).into(),
-            location: Point::<f64, Logical>::from((x, y)),
-            time: input_time,
-        },
-    );
-    handle.frame(state);
-    Ok(())
+}
+
+struct DownArgs {
+    output: Entity,
+    slot: u32,
+    x: f64,
+    y: f64,
+    now: Duration,
+    input_time: smithay::backend::input::InputTime,
 }
 
 struct MotionArgs {
@@ -352,236 +84,20 @@ struct MotionArgs {
     input_time: smithay::backend::input::InputTime,
 }
 
-fn touch_cancel(
-    state: &mut Nekoland,
-    handle: &smithay::input::touch::TouchHandle<Nekoland>,
-    output: Entity,
-) {
-    let active: Vec<(TouchSlot, ShellPoint)> = state
-        .touch_positions
-        .iter()
-        .map(|(slot, pos)| (TouchSlot(*slot), *pos))
-        .collect();
-    for (slot, pos) in active {
-        state.shell.send(nekoland_shell::policy::OwnedTouch {
-            slot,
-            phase: TouchPhase::Cancel,
-            pos,
-            output,
-            time: state.clock_now(),
-            owner: nekoland_shell::TouchOwner::Compositor,
-        });
-    }
-    let touches: Vec<(TouchSlot, Entity, UiTouch)> = state.ui.ui_touches().collect();
-    for (slot, entity, drag) in touches {
-        state
-            .timers
-            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
-        if drag.popup
-            || state
-                .ui
-                .surface(entity)
-                .is_some_and(|surface| surface.key.kind == ui::SurfaceKind::TopBar)
-        {
-            super::ui_surface::touch_event(
-                state,
-                output,
-                entity,
-                slot.0,
-                drag.last.x,
-                drag.last.y,
-                egui::TouchPhase::Cancel,
-                nekoland_shell::ui::InputKind::Touch,
-            );
-        }
-    }
-    state.ui.clear_ui_touches();
-    state
-        .timers
-        .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
-    state.touch_gestures.ignored.clear();
-    state.touch_gestures.active.clear();
-    state.touch_gestures.multi.clear();
-    handle.cancel(state);
-    finish_pending_rotation(state);
-}
-
-fn touch_up(
-    state: &mut Nekoland,
-    handle: &smithay::input::touch::TouchHandle<Nekoland>,
-    output: Entity,
-    slot: u32,
-    now: Duration,
-    input_time: smithay::backend::input::InputTime,
-) -> Result<(), String> {
-    let slot = TouchSlot(slot);
-    let end = state.touch_positions.remove(&slot.0).unwrap_or_default();
-    let shell_owned = state
-        .shell
-        .world()
-        .get::<nekoland_shell::policy::OutputGesture>(output)
-        .is_some_and(|gestures| gestures.active.iter().any(|entry| entry.slot == slot))
-        || state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::osk::Osk>()
-            .is_some_and(|osk| osk.touch_active(slot.0));
-    state.touch_gestures.multi.remove(&slot);
-    if shell_owned {
-        state.shell.send(nekoland_shell::policy::OwnedTouch {
-            slot,
-            phase: TouchPhase::Up,
-            pos: end,
-            output,
-            time: now,
-            owner: nekoland_shell::TouchOwner::Compositor,
-        });
-        state.touch_gestures.active.remove(&slot);
-        state.touch_gestures.ignored.remove(&slot);
-        return Ok(());
-    }
-    if state.ui.ui_touch(slot).is_some_and(|(_, drag)| drag.popup)
-        && let Some((entity, drag)) = state.ui.take_ui_touch(slot)
-    {
-        finish_popup_touch(state, output, slot, entity, drag, now);
-        return Ok(());
-    }
-    let consumed =
-        finish_ui_on_up(state, output, slot, now) || state.touch_gestures.ignored.remove(&slot);
-    if !consumed {
-        handle.up(
-            state,
-            &UpEvent {
-                slot: Some(slot.0).into(),
-                serial: Serial::from(state.next_serial),
-                time: input_time,
-            },
-        );
-        state.next_serial += 1;
-        state.last_input_serial = Some(Serial::from(state.next_serial - 1));
-        handle.frame(state);
-    }
-    state.after_dispatch();
-    state.touch_gestures.active.remove(&slot);
-    state.touch_gestures.ignored.remove(&slot);
-    state.touch_gestures.multi.remove(&slot);
-    finish_pending_rotation(state);
-    Ok(())
-}
-
-fn finish_popup_touch(
-    state: &mut Nekoland,
-    output: Entity,
-    slot: TouchSlot,
-    entity: Entity,
-    drag: UiTouch,
-    now: Duration,
-) {
-    let end = drag.last;
-    let control_center = state
-        .ui
-        .control_center(output)
-        .map(|surface| surface.entity);
-    if control_center == Some(entity) {
-        let start = drag.start;
-        let dx = (end.x - start.x).abs();
-        let dy = start.y - end.y;
-        if dy > 80.0 && dx < dy * 0.7 {
-            super::ui_surface::touch_event(
-                state,
-                output,
-                entity,
-                slot.0,
-                end.x,
-                end.y,
-                egui::TouchPhase::Cancel,
-                nekoland_shell::ui::InputKind::Touch,
-            );
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by: nekoland_shell::ui::InputKind::Touch,
-                action: nekoland_shell::ui::UiAction::CloseControlCenter,
-            });
-            state.touch_gestures.active.remove(&slot);
-            state.touch_gestures.ignored.remove(&slot);
-            return;
-        }
-    }
-    super::ui_surface::touch_event(
-        state,
-        output,
-        entity,
-        slot.0,
-        end.x,
-        end.y,
-        egui::TouchPhase::End,
-        nekoland_shell::ui::InputKind::Touch,
-    );
-    if state
-        .ui
-        .surface(entity)
-        .is_some_and(|surface| surface.key.kind == ui::SurfaceKind::WindowList)
-    {
-        finish_ui_touch(state, output, slot, drag, end, now);
-    }
-    state.after_dispatch();
-    state.touch_gestures.ignored.remove(&slot);
-    state.touch_gestures.active.remove(&slot);
-}
-
-fn touch_down_multi(
-    state: &mut Nekoland,
-    handle: &smithay::input::touch::TouchHandle<Nekoland>,
+struct DownForward {
     output: Entity,
     slot: TouchSlot,
     x: f64,
     y: f64,
-    now: Duration,
-) -> bool {
-    let promote_multi =
-        state.touch_gestures.active.len() >= 3 && !state.touch_gestures.multi.contains(&slot);
-    if !promote_multi && !state.touch_gestures.multi.contains(&slot) {
-        return false;
-    }
-    if promote_multi {
-        handle.cancel(state);
-        state.touch_gestures.forwarded.clear();
-        let previous: Vec<(TouchSlot, ShellPoint)> = state
-            .touch_gestures
-            .active
-            .iter()
-            .filter_map(|active| {
-                state
-                    .touch_positions
-                    .get(&active.0)
-                    .map(|position| (*active, *position))
-            })
-            .collect();
-        for (previous_slot, position) in previous {
-            state.shell.send(nekoland_shell::policy::OwnedTouch {
-                slot: previous_slot,
-                phase: TouchPhase::Down,
-                pos: position,
-                output,
-                time: now,
-                owner: nekoland_shell::TouchOwner::Compositor,
-            });
-            state.touch_gestures.multi.insert(previous_slot);
-        }
-    }
-    state.touch_positions.insert(slot.0, ShellPoint::new(x, y));
-    state.touch_gestures.active.insert(slot);
-    state.touch_gestures.multi.insert(slot);
-    state.shell.send(nekoland_shell::policy::OwnedTouch {
-        slot,
-        phase: TouchPhase::Down,
-        pos: ShellPoint::new(x, y),
-        output,
-        time: now,
-        owner: nekoland_shell::TouchOwner::Compositor,
-    });
-    true
+    input_time: smithay::backend::input::InputTime,
+}
+
+struct LockedArgs {
+    output: Entity,
+    slot: TouchSlot,
+    x: f64,
+    y: f64,
+    input_time: smithay::backend::input::InputTime,
 }
 
 fn touch_down(
@@ -598,41 +114,18 @@ fn touch_down(
         input_time,
     } = args;
     let slot = TouchSlot(slot);
-    state.touch_positions.insert(slot.0, ShellPoint::new(x, y));
-    state.touch_gestures.active.insert(slot);
-    if touch_down_multi(state, handle, output, slot, x, y, now) {
-        return Ok(());
-    }
     let point = ShellPoint::new(x, y);
-    let owner = state.shell.touch_owner(output, point);
-    if touch_down_power_menu(state, output, slot, point, now) {
-        return Ok(());
-    }
-    let locked = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SessionLock>()
-        .is_some_and(|lock| lock.state != nekoland_shell::system::LockState::Unlocked);
-    if locked {
-        return touch_down_locked(
-            state,
-            handle,
-            LockedArgs {
-                output,
-                slot,
-                x,
-                y,
-                now,
-                input_time,
-            },
-        );
-    }
-    if !in_system_gesture_zone(state, output, x, y) && touch_down_ui(state, output, slot, x, y, now)
-    {
-        return Ok(());
-    }
-    if owner == nekoland_shell::TouchOwner::Client {
-        touch_down_forward(
+    let pressed = state
+        .touch_outputs
+        .values()
+        .filter(|candidate| **candidate == output)
+        .count();
+    state.touch_positions.insert(slot.0, point);
+    state.touch_outputs.insert(slot.0, output);
+    let owner = state.shell.touch_owner(output, point, pressed);
+    state.touch_owners.insert(slot.0, owner);
+    match owner {
+        nekoland_shell::TouchOwner::Client => touch_down_forward(
             state,
             handle,
             DownForward {
@@ -642,132 +135,330 @@ fn touch_down(
                 y,
                 input_time,
             },
-        );
-        return Ok(());
+        ),
+        nekoland_shell::TouchOwner::LockSurface => touch_down_locked(
+            state,
+            handle,
+            LockedArgs {
+                output,
+                slot,
+                x,
+                y,
+                input_time,
+            },
+        )?,
+        nekoland_shell::TouchOwner::Ui(entity) => {
+            ui_touch_down(state, output, slot, entity, point, now)
+        }
+        nekoland_shell::TouchOwner::Dismiss(entity) => {
+            state.shell.send(nekoland_shell::policy::Dismiss {
+                output,
+                surface: entity,
+                opened_by: state.ui.last_input(output),
+            });
+        }
+        nekoland_shell::TouchOwner::TakeOver => take_over(state, output, slot, point, now),
+        nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::Gesture
+        | nekoland_shell::TouchOwner::Stage => {
+            send_owned_touch(state, slot, TouchPhase::Down, point, output, now, owner)
+        }
     }
-    state.shell.send(nekoland_shell::policy::OwnedTouch {
-        slot,
-        phase: TouchPhase::Down,
-        pos: point,
-        output,
-        time: now,
-        owner,
-    });
-    state.touch_positions.insert(slot.0, point);
-    state.touch_gestures.active.insert(slot);
     Ok(())
 }
 
-fn touch_down_ui(
+fn take_over(
     state: &mut Nekoland,
     output: Entity,
     slot: TouchSlot,
-    x: f64,
-    y: f64,
+    point: ShellPoint,
     now: Duration,
-) -> bool {
-    let point = ShellPoint::new(x, y);
-    let inside_ui = state.ui.contains(output, x, y);
-    let ui_action = inside_ui
-        .then(|| state.ui.widget_at(output, x, y))
-        .flatten();
-    let runtime_surface = state.ui.surface_at(output, x, y);
-    let runtime_is_top_bar = runtime_surface.is_some_and(|entity| {
-        state
-            .ui
-            .surface(entity)
-            .is_some_and(|surface| surface.key.kind == ui::SurfaceKind::TopBar)
-    });
-    let runtime_action = runtime_surface.and_then(|entity| state.ui.widget_at(entity, x, y));
-    let over_osk = osk_contains(state, output, ShellPoint::new(x, y));
-    if runtime_surface.is_some_and(|entity| {
-        state
-            .ui
-            .surface(entity)
-            .is_some_and(|surface| matches!(surface.key.kind, ui::SurfaceKind::TitleBar(_)))
-    }) {
-        if let Some(action @ (ui::UiAction::CloseWindow(_) | ui::UiAction::MaximizeWindow(_))) =
-            runtime_action
-        {
-            let entity = runtime_surface.expect("title bar surface");
-            state.ui.begin_ui_touch(
-                slot,
-                UiTouch {
-                    entity,
-                    output,
-                    action,
-                    kind: ui::HitKind::Tap,
-                    slider_track: None,
-                    start: point,
-                    last: point,
-                    start_time: now,
-                    valid: true,
-                    popup: false,
-                },
-            );
-            return true;
-        }
-        return false;
+) {
+    if let Some(handle) = state.seat.get_touch() {
+        handle.cancel(state);
     }
-    if !over_osk
-        && !runtime_is_top_bar
-        && let Some(entity) = runtime_surface
-    {
-        return begin_popup_touch(
+    state.touch_gestures.forwarded.clear();
+    cancel_ui_touches_on_output(state, output);
+    let previous: Vec<(u32, ShellPoint)> = state
+        .touch_outputs
+        .iter()
+        .filter(|(candidate, candidate_output)| {
+            **candidate_output == output && **candidate != slot.0
+        })
+        .filter_map(|(candidate, _)| {
+            state
+                .touch_positions
+                .get(candidate)
+                .map(|position| (*candidate, *position))
+        })
+        .collect();
+    for (candidate, position) in previous {
+        state
+            .touch_owners
+            .insert(candidate, nekoland_shell::TouchOwner::Gesture);
+        send_owned_touch(
             state,
+            TouchSlot(candidate),
+            TouchPhase::Down,
+            position,
             output,
-            slot,
-            x,
-            y,
             now,
-            point,
-            entity,
-            runtime_action,
+            nekoland_shell::TouchOwner::TakeOver,
         );
     }
-    if inside_ui && !over_osk {
-        return begin_ui_touch(
-            state,
-            output,
-            slot,
-            x,
-            y,
-            now,
-            point,
-            runtime_surface,
-            ui_action,
-        );
-    }
-    if dismiss_top_bar_menu(state, output) {
-        state.touch_gestures.ignored.insert(slot);
-        return true;
-    }
-    if dismiss_notification_center_at(state, output, x, y) {
-        state.touch_gestures.ignored.insert(slot);
-        return true;
-    }
-    false
+    state
+        .touch_owners
+        .insert(slot.0, nekoland_shell::TouchOwner::Gesture);
+    send_owned_touch(
+        state,
+        slot,
+        TouchPhase::Down,
+        point,
+        output,
+        now,
+        nekoland_shell::TouchOwner::TakeOver,
+    );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn begin_popup_touch(
+fn send_owned_touch(
+    state: &mut Nekoland,
+    slot: TouchSlot,
+    phase: TouchPhase,
+    pos: ShellPoint,
+    output: Entity,
+    time: Duration,
+    owner: nekoland_shell::TouchOwner,
+) {
+    state.shell.send(nekoland_shell::policy::OwnedTouch {
+        slot,
+        phase,
+        pos,
+        output,
+        time,
+        owner,
+    });
+}
+
+fn touch_motion(
+    state: &mut Nekoland,
+    handle: &smithay::input::touch::TouchHandle<Nekoland>,
+    args: MotionArgs,
+) -> Result<(), String> {
+    let MotionArgs {
+        output,
+        slot,
+        x,
+        y,
+        now,
+        input_time,
+    } = args;
+    let slot = TouchSlot(slot);
+    let point = ShellPoint::new(x, y);
+    state.touch_positions.insert(slot.0, point);
+    let owner = state
+        .touch_owners
+        .get(&slot.0)
+        .copied()
+        .unwrap_or(nekoland_shell::TouchOwner::Stage);
+    match owner {
+        nekoland_shell::TouchOwner::Client | nekoland_shell::TouchOwner::LockSurface => {
+            if state.touch_gestures.forwarded.contains(&slot) {
+                handle.motion(
+                    state,
+                    None,
+                    &TouchMotionEvent {
+                        slot: Some(slot.0).into(),
+                        location: Point::<f64, Logical>::from((x, y)),
+                        time: input_time,
+                    },
+                );
+                handle.frame(state);
+            }
+        }
+        nekoland_shell::TouchOwner::Ui(entity) => {
+            if let Some((_, drag)) = state.ui.ui_touch_mut(slot) {
+                drag.last = point;
+            }
+            super::ui_surface::touch_event(
+                state,
+                output,
+                entity,
+                slot.0,
+                x,
+                y,
+                egui::TouchPhase::Move,
+                nekoland_shell::ui::InputKind::Touch,
+            );
+        }
+        nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::Gesture
+        | nekoland_shell::TouchOwner::Stage
+        | nekoland_shell::TouchOwner::TakeOver => {
+            send_owned_touch(state, slot, TouchPhase::Motion, point, output, now, owner)
+        }
+        nekoland_shell::TouchOwner::Dismiss(_) => {}
+    }
+    Ok(())
+}
+
+fn touch_up(
+    state: &mut Nekoland,
+    handle: &smithay::input::touch::TouchHandle<Nekoland>,
+    output: Entity,
+    slot: u32,
+    now: Duration,
+    input_time: smithay::backend::input::InputTime,
+) -> Result<(), String> {
+    let slot = TouchSlot(slot);
+    let point = state.touch_positions.remove(&slot.0).unwrap_or_default();
+    let owner = state
+        .touch_owners
+        .remove(&slot.0)
+        .unwrap_or(nekoland_shell::TouchOwner::Stage);
+    state.touch_outputs.remove(&slot.0);
+    match owner {
+        nekoland_shell::TouchOwner::Client | nekoland_shell::TouchOwner::LockSurface => {
+            if state.touch_gestures.forwarded.remove(&slot) {
+                handle.up(
+                    state,
+                    &UpEvent {
+                        slot: Some(slot.0).into(),
+                        serial: Serial::from(state.next_serial),
+                        time: input_time,
+                    },
+                );
+                state.next_serial += 1;
+                state.last_input_serial = Some(Serial::from(state.next_serial - 1));
+                handle.frame(state);
+            }
+        }
+        nekoland_shell::TouchOwner::Ui(entity) => {
+            state
+                .timers
+                .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
+            if let Some((_, drag)) = state.ui.take_ui_touch(slot) {
+                super::ui_surface::touch_event(
+                    state,
+                    output,
+                    entity,
+                    slot.0,
+                    drag.last.x,
+                    drag.last.y,
+                    egui::TouchPhase::End,
+                    nekoland_shell::ui::InputKind::Touch,
+                );
+            }
+        }
+        nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::Gesture
+        | nekoland_shell::TouchOwner::Stage
+        | nekoland_shell::TouchOwner::TakeOver => {
+            send_owned_touch(state, slot, TouchPhase::Up, point, output, now, owner)
+        }
+        nekoland_shell::TouchOwner::Dismiss(_) => {}
+    }
+    finish_pending_rotation(state);
+    Ok(())
+}
+
+fn touch_cancel(
+    state: &mut Nekoland,
+    handle: &smithay::input::touch::TouchHandle<Nekoland>,
+    output: Entity,
+) {
+    let now = state.clock_now();
+    let active: Vec<(u32, ShellPoint, nekoland_shell::TouchOwner)> = state
+        .touch_owners
+        .iter()
+        .filter(|(slot, _)| state.touch_positions.contains_key(slot))
+        .map(|(slot, owner)| (*slot, state.touch_positions[slot], *owner))
+        .collect();
+    for (slot, pos, owner) in active {
+        match owner {
+            nekoland_shell::TouchOwner::Ui(entity) => {
+                state
+                    .timers
+                    .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot as u64));
+                if let Some((_, drag)) = state.ui.take_ui_touch(TouchSlot(slot)) {
+                    super::ui_surface::touch_event(
+                        state,
+                        output,
+                        entity,
+                        slot,
+                        drag.last.x,
+                        drag.last.y,
+                        egui::TouchPhase::Cancel,
+                        nekoland_shell::ui::InputKind::Touch,
+                    );
+                }
+            }
+            nekoland_shell::TouchOwner::Osk
+            | nekoland_shell::TouchOwner::Gesture
+            | nekoland_shell::TouchOwner::Stage
+            | nekoland_shell::TouchOwner::TakeOver => send_owned_touch(
+                state,
+                TouchSlot(slot),
+                TouchPhase::Cancel,
+                pos,
+                output,
+                now,
+                owner,
+            ),
+            nekoland_shell::TouchOwner::Client
+            | nekoland_shell::TouchOwner::LockSurface
+            | nekoland_shell::TouchOwner::Dismiss(_) => {}
+        }
+    }
+    state.ui.clear_ui_touches();
+    state.touch_owners.clear();
+    state.touch_positions.clear();
+    state.touch_outputs.clear();
+    state.touch_gestures.forwarded.clear();
+    state
+        .timers
+        .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
+    handle.cancel(state);
+    finish_pending_rotation(state);
+}
+
+fn cancel_ui_touches_on_output(state: &mut Nekoland, output: Entity) {
+    let touches: Vec<(TouchSlot, Entity, UiTouch)> = state
+        .ui
+        .ui_touches()
+        .filter(|(_, _, drag)| drag.output == output)
+        .collect();
+    for (slot, entity, drag) in touches {
+        state
+            .timers
+            .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64));
+        state.ui.take_ui_touch(slot);
+        super::ui_surface::touch_event(
+            state,
+            output,
+            entity,
+            slot.0,
+            drag.last.x,
+            drag.last.y,
+            egui::TouchPhase::Cancel,
+            nekoland_shell::ui::InputKind::Touch,
+        );
+    }
+}
+
+fn ui_touch_down(
     state: &mut Nekoland,
     output: Entity,
     slot: TouchSlot,
-    x: f64,
-    y: f64,
-    now: Duration,
-    point: ShellPoint,
     entity: Entity,
-    runtime_action: Option<ui::UiAction>,
-) -> bool {
-    let action = runtime_action.unwrap_or(ui::UiAction::Consume);
+    point: ShellPoint,
+    now: Duration,
+) {
     state.ui.begin_ui_touch(
         slot,
         UiTouch {
             entity,
             output,
-            action,
+            action: ui::UiAction::Consume,
             kind: ui::HitKind::Tap,
             slider_track: None,
             start: point,
@@ -775,49 +466,6 @@ fn begin_popup_touch(
             start_time: now,
             valid: true,
             popup: true,
-        },
-    );
-    super::ui_surface::touch_event(
-        state,
-        output,
-        entity,
-        slot.0,
-        x,
-        y,
-        egui::TouchPhase::Start,
-        nekoland_shell::ui::InputKind::Touch,
-    );
-    state.after_dispatch();
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-fn begin_ui_touch(
-    state: &mut Nekoland,
-    output: Entity,
-    slot: TouchSlot,
-    x: f64,
-    y: f64,
-    now: Duration,
-    point: ShellPoint,
-    runtime_surface: Option<Entity>,
-    ui_action: Option<ui::UiAction>,
-) -> bool {
-    let action = ui_action.unwrap_or(ui::UiAction::Consume);
-    let entity = runtime_surface.unwrap_or(Entity::PLACEHOLDER);
-    state.ui.begin_ui_touch(
-        slot,
-        UiTouch {
-            entity,
-            output,
-            action,
-            kind: ui::HitKind::Tap,
-            slider_track: None,
-            start: point,
-            last: point,
-            start_time: now,
-            valid: true,
-            popup: false,
         },
     );
     let long_press_ms = state
@@ -830,90 +478,16 @@ fn begin_ui_touch(
         nekoland_shell::ops::TimerKey::LongPress(slot.0 as u64),
         now + Duration::from_millis(long_press_ms),
     );
-    touch_event(state, output, slot.0, x, y, egui::TouchPhase::Start);
-    true
-}
-
-fn in_system_gesture_zone(state: &Nekoland, output: Entity, x: f64, y: f64) -> bool {
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.gestures.clone())
-        .unwrap_or_default();
-    let display = output_logical_size(state, output);
-    y < config.top_edge as f64
-        || y >= display.height - config.bottom_edge as f64
-        || x >= display.width - config.right_edge as f64
-}
-
-struct DownArgs {
-    output: Entity,
-    slot: u32,
-    x: f64,
-    y: f64,
-    now: Duration,
-    input_time: smithay::backend::input::InputTime,
-}
-
-fn output_logical_size(state: &Nekoland, output: Entity) -> ShellSize {
-    state
-        .shell
-        .world()
-        .get::<OutputMode>(output)
-        .map(|mode| mode.logical_size())
-        .unwrap_or_else(|| ShellSize::new(800.0, 600.0))
-}
-
-struct DownForward {
-    output: Entity,
-    slot: TouchSlot,
-    x: f64,
-    y: f64,
-    input_time: smithay::backend::input::InputTime,
-}
-
-fn touch_down_power_menu(
-    state: &mut Nekoland,
-    output: Entity,
-    slot: TouchSlot,
-    point: ShellPoint,
-    now: Duration,
-) -> bool {
-    let power_menu_open = state
-        .shell
-        .world()
-        .get_resource::<ui::PowerMenu>()
-        .is_some_and(|menu| menu.open);
-    if !power_menu_open {
-        return false;
-    }
-    if let Some(hit) = runtime_hit(state, output, point) {
-        state.ui.begin_ui_touch(
-            slot,
-            UiTouch {
-                entity: hit.entity,
-                output,
-                action: hit.action,
-                kind: hit.kind,
-                slider_track: None,
-                start: point,
-                last: point,
-                start_time: now,
-                valid: true,
-                popup: false,
-            },
-        );
-    } else {
-        state.shell.send(nekoland_shell::policy::UiActionMsg {
-            output,
-            surface: None,
-            opened_by: nekoland_shell::ui::InputKind::Touch,
-            action: nekoland_shell::ui::UiAction::ClosePowerMenu,
-        });
-        state.touch_gestures.ignored.insert(slot);
-    }
-    true
+    super::ui_surface::touch_event(
+        state,
+        output,
+        entity,
+        slot.0,
+        point.x,
+        point.y,
+        egui::TouchPhase::Start,
+        nekoland_shell::ui::InputKind::Touch,
+    );
 }
 
 fn touch_down_locked(
@@ -926,21 +500,8 @@ fn touch_down_locked(
         slot,
         x,
         y,
-        now,
         input_time,
     } = args;
-    let point = ShellPoint::new(x, y);
-    if osk_contains(state, output, point) {
-        state.shell.send(nekoland_shell::policy::OwnedTouch {
-            slot,
-            phase: TouchPhase::Down,
-            pos: point,
-            output,
-            time: now,
-            owner: nekoland_shell::TouchOwner::Compositor,
-        });
-        return Ok(());
-    }
     let surface = state
         .lock
         .surfaces
@@ -948,16 +509,14 @@ fn touch_down_locked(
         .or_else(|| state.lock.surfaces.values().next())
         .map(|surface| surface.wl_surface().clone());
     let Some(surface) = surface else {
-        state.touch_gestures.ignored.insert(slot);
         return Ok(());
     };
-    let location = Point::<f64, Logical>::from((x, y));
     handle.down(
         state,
         Some((surface, Point::<f64, Logical>::from((0.0, 0.0)))),
         &DownEvent {
             slot: Some(slot.0).into(),
-            location,
+            location: Point::<f64, Logical>::from((x, y)),
             serial: Serial::from(state.next_serial),
             time: input_time,
         },
@@ -967,15 +526,6 @@ fn touch_down_locked(
     state.touch_gestures.forwarded.insert(slot);
     handle.frame(state);
     Ok(())
-}
-
-struct LockedArgs {
-    output: Entity,
-    slot: TouchSlot,
-    x: f64,
-    y: f64,
-    now: Duration,
-    input_time: smithay::backend::input::InputTime,
 }
 
 fn touch_down_forward(
@@ -990,10 +540,7 @@ fn touch_down_forward(
         y,
         input_time,
     } = args;
-    let location = Point::<f64, Logical>::from((x, y));
-    let focus = focus_under(state, output, x, y);
-    let Some(focus) = focus else {
-        state.touch_gestures.ignored.insert(slot);
+    let Some(focus) = focus_under(state, output, x, y) else {
         return;
     };
     note_window_interaction(state, output, x, y, &focus.0);
@@ -1002,7 +549,7 @@ fn touch_down_forward(
         Some(focus),
         &DownEvent {
             slot: Some(slot.0).into(),
-            location,
+            location: Point::<f64, Logical>::from((x, y)),
             serial: Serial::from(state.next_serial),
             time: input_time,
         },
@@ -1012,30 +559,4 @@ fn touch_down_forward(
     state.touch_gestures.forwarded.insert(slot);
     handle.frame(state);
     crate::runtime::sync_keyboard_focus(state);
-}
-
-fn finish_ui_on_up(state: &mut Nekoland, output: Entity, slot: TouchSlot, now: Duration) -> bool {
-    let Some((_, drag)) = state.ui.take_ui_touch(slot) else {
-        return false;
-    };
-    let end = drag.last;
-    finish_ui_touch(state, output, slot, drag, end, now);
-    true
-}
-
-fn update_slider_motion(state: &mut Nekoland, output: Entity, slot: TouchSlot, x: f64) -> bool {
-    let slider = state
-        .ui
-        .ui_touch(slot)
-        .and_then(|(_, drag)| match drag.action {
-            ui::UiAction::SliderBrightness => drag.slider_track.map(|track| (true, track)),
-            ui::UiAction::SliderVolume => drag.slider_track.map(|track| (false, track)),
-            _ => None,
-        });
-    let Some((brightness, track)) = slider else {
-        return false;
-    };
-    let value = ((x - track.x) / track.width.max(1.0)).clamp(0.0, 1.0);
-    apply_slider(state, output, brightness, value);
-    true
 }

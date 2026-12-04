@@ -108,7 +108,7 @@ pub(crate) fn request_rotation(
     {
         return;
     }
-    if !state.touch_gestures.active.is_empty() {
+    if !state.touch_owners.is_empty() {
         state.transaction.pending_rotation = Some(PendingRotation {
             output: entity,
             transform,
@@ -123,6 +123,9 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
         handle.cancel(state);
     }
     state.touch_gestures = TouchGestures::default();
+    state.touch_owners.clear();
+    state.touch_positions.clear();
+    state.touch_outputs.clear();
     state.ui.clear_ui_touches();
     let output_name = state
         .shell
@@ -146,7 +149,7 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
 }
 
 pub(crate) fn finish_pending_rotation(state: &mut Nekoland) {
-    if !state.touch_gestures.active.is_empty() {
+    if !state.touch_owners.is_empty() {
         return;
     }
     if let Some(pending) = state.transaction.pending_rotation.take() {

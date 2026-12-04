@@ -212,12 +212,10 @@ impl Nekoland {
                     .first()
                     .map(|(entity, _)| *entity)
                     .unwrap_or(Entity::PLACEHOLDER);
-                self.shell.send(nekoland_shell::policy::UiActionMsg {
+                self.ui.push_action(
                     output,
-                    surface: None,
-                    opened_by: nekoland_shell::ui::InputKind::Pointer,
-                    action: nekoland_shell::ui::UiAction::SetRotationLock(rotation.locked),
-                });
+                    nekoland_shell::ui::UiAction::SetRotationLock(rotation.locked),
+                );
                 nekoland_ipc::Response::empty(id)
             }
             Command::Dump => nekoland_ipc::Response::ok(id, self.dump_world()),
@@ -399,12 +397,7 @@ impl Nekoland {
         };
         let outputs: Vec<Entity> = self.outputs.iter().map(|(entity, _)| *entity).collect();
         for output in outputs {
-            self.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by: nekoland_shell::ui::InputKind::Keyboard,
-                action: action.clone(),
-            });
+            self.ui.push_action(output, action.clone());
         }
     }
 

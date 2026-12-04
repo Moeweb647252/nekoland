@@ -1,4 +1,6 @@
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align2, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use nekoland_shell::{
     UiAction,
     ui::{MenuDetail, MenuModel, TopBarMenuKind, WifiMenuState},
@@ -13,6 +15,15 @@ pub fn paint_menu(
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
 ) {
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        clicked.push(UiAction::CloseTopBarMenu);
+    }
+    if ui.input(|input| input.key_pressed(Key::ArrowRight)) {
+        clicked.push(UiAction::SwitchTopBarMenu(1));
+    }
+    if ui.input(|input| input.key_pressed(Key::ArrowLeft)) {
+        clicked.push(UiAction::SwitchTopBarMenu(-1));
+    }
     let metrics = Metrics::of(model.density);
     let panel = Rect::from_min_size(
         Pos2::ZERO,

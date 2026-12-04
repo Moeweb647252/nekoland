@@ -450,7 +450,7 @@ impl Shell {
         ))
     }
 
-    pub fn touch_owner(&self, output: Entity, point: Point) -> TouchOwner {
+    pub fn touch_owner(&self, output: Entity, point: Point, pressed: usize) -> TouchOwner {
         let world = self.app.world();
         let Some(mode) = world.get::<OutputMode>(output) else {
             return TouchOwner::Client;
@@ -459,20 +459,44 @@ impl Shell {
         if point.x < 0.0 || point.y < 0.0 || point.x >= display.width || point.y >= display.height {
             return TouchOwner::Client;
         }
-        if touch_is_locked_or_off(world) {
-            return TouchOwner::Compositor;
+        if touch_is_locked(world) {
+            if let Some(entity) = touch_on_power_dialog(world, output, point) {
+                return entity;
+            }
+            if touch_on_osk(world, display, point) {
+                return TouchOwner::Osk;
+            }
+            return TouchOwner::LockSurface;
+        }
+        if let Some(entity) = touch_on_power_dialog(world, output, point) {
+            return entity;
         }
         if touch_is_shell_busy(world, output) {
-            return TouchOwner::Compositor;
-        }
-        if touch_in_shell_zone(world, display, point) {
-            return TouchOwner::Compositor;
+            return TouchOwner::Gesture;
         }
         if touch_on_osk(world, display, point) {
-            return TouchOwner::Compositor;
+            return TouchOwner::Osk;
         }
-        if touch_on_ui_surface(world, output, point) {
-            return TouchOwner::Compositor;
+        if pressed >= 2 {
+            return TouchOwner::TakeOver;
+        }
+        if touch_in_shell_zone(world, display, point) {
+            return TouchOwner::Gesture;
+        }
+        if let Some(entity) = touch_on_popup(world, output, point) {
+            return entity;
+        }
+        if let Some(entity) = touch_on_launchpad(world, output, point) {
+            return entity;
+        }
+        if touch_on_thumbnail(world, output, point).is_some() {
+            return TouchOwner::Stage;
+        }
+        if let Some(entity) = touch_on_title_bar(world, output, point) {
+            return entity;
+        }
+        if let Some(entity) = touch_on_ui_surface(world, output, point) {
+            return TouchOwner::Ui(entity);
         }
         if let Some(owner) = touch_on_window(world, output, point) {
             return owner;
@@ -481,9 +505,81 @@ impl Shell {
             return TouchOwner::Client;
         }
         if touch_on_divider(world, output, point) {
-            return TouchOwner::Compositor;
+            return TouchOwner::Stage;
         }
-        TouchOwner::Compositor
+        TouchOwner::Stage
+    }
+
+    pub fn pointer_owner(&self, output: Entity, point: Point) -> TouchOwner {
+        let world = self.app.world();
+        let Some(mode) = world.get::<OutputMode>(output) else {
+            return TouchOwner::Client;
+        };
+        let display = mode.logical_size();
+        if point.x < 0.0 || point.y < 0.0 || point.x >= display.width || point.y >= display.height {
+            return TouchOwner::Client;
+        }
+        if touch_is_locked(world) {
+            if let Some(entity) = touch_on_power_dialog(world, output, point) {
+                return entity;
+            }
+            if touch_on_osk(world, display, point) {
+                return TouchOwner::Osk;
+            }
+            return TouchOwner::LockSurface;
+        }
+        if let Some(entity) = touch_on_power_dialog(world, output, point) {
+            return entity;
+        }
+        if touch_on_osk(world, display, point) {
+            return TouchOwner::Osk;
+        }
+        if let Some(entity) = touch_on_popup(world, output, point) {
+            return entity;
+        }
+        if let Some(entity) = touch_on_launchpad(world, output, point) {
+            return entity;
+        }
+        if touch_on_thumbnail(world, output, point).is_some() {
+            return TouchOwner::Stage;
+        }
+        if let Some(entity) = touch_on_title_bar(world, output, point) {
+            return entity;
+        }
+        if let Some(entity) = touch_on_ui_surface(world, output, point) {
+            return TouchOwner::Ui(entity);
+        }
+        if let Some(owner) = touch_on_window(world, output, point) {
+            return owner;
+        }
+        if touch_on_divider(world, output, point) {
+            return TouchOwner::Stage;
+        }
+        TouchOwner::Stage
+    }
+
+    pub fn key_owner(&self, keysym: u32, mods: KeyModifiers) -> KeyOwner {
+        let world = self.app.world();
+        if touch_is_locked(world) {
+            return KeyOwner::LockSurface;
+        }
+        let switcher = world
+            .get_resource::<crate::switcher::Switcher>()
+            .is_some_and(|switcher| switcher.active);
+        if switcher && switcher_owns(keysym, mods) {
+            return KeyOwner::Switcher;
+        }
+        if keysym == 0xff09 && (mods.alt || mods.logo) {
+            return KeyOwner::Switcher;
+        }
+        if world
+            .get_resource::<crate::focus::KeyboardFocus>()
+            .is_some_and(|focus| focus.0 == crate::focus::FocusTarget::Internal)
+            && let Some(entity) = active_internal_ui_surface(world)
+        {
+            return KeyOwner::Ui(entity);
+        }
+        KeyOwner::Client
     }
 
     pub fn popup_constraint(&self, _entity: Entity) -> Rect {
@@ -491,23 +587,89 @@ impl Shell {
     }
 }
 
-fn touch_is_locked_or_off(world: &World) -> bool {
-    let locked = world
+fn touch_is_locked(world: &World) -> bool {
+    world
         .get_resource::<crate::system::SessionLock>()
-        .is_some_and(|lock| lock.state != crate::system::LockState::Unlocked);
-    let power_off = world
-        .get_resource::<crate::system::Power>()
-        .is_some_and(|power| {
-            matches!(
-                power.state,
-                crate::system::PowerState::Off | crate::system::PowerState::Suspending
-            )
+        .is_some_and(|lock| lock.state != crate::system::LockState::Unlocked)
+}
+
+fn active_internal_ui_surface(world: &World) -> Option<Entity> {
+    if let Some(entity) = world
+        .get_resource::<crate::system::InternalFocus>()
+        .and_then(|focus| focus.0)
+    {
+        return Some(entity);
+    }
+    let menu = world
+        .get_resource::<crate::ui::TopBarMenu>()
+        .and_then(|menu| menu.open)
+        .and_then(|kind| ui_surface_of_kind(world, crate::ui::SurfaceKind::Menu(kind)));
+    if menu.is_some() {
+        return menu;
+    }
+    if world
+        .get_resource::<crate::ui::PowerMenu>()
+        .is_some_and(|menu| menu.open)
+    {
+        return ui_surface_of_kind(world, crate::ui::SurfaceKind::PowerDialog);
+    }
+    let switcher = world
+        .get_resource::<crate::switcher::Switcher>()
+        .is_some_and(|switcher| switcher.visible);
+    if switcher {
+        return ui_surface_of_kind(world, crate::ui::SurfaceKind::Switcher);
+    }
+    let launchpad = world
+        .get_resource::<crate::apps::Launchpad>()
+        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0);
+    if launchpad {
+        return ui_surface_of_kind(world, crate::ui::SurfaceKind::Launchpad);
+    }
+    let notification = world
+        .get_resource::<crate::system::NotificationPanel>()
+        .is_some_and(|panel| panel.open || panel.progress > 0.0);
+    if notification {
+        return ui_surface_of_kind(world, crate::ui::SurfaceKind::NotificationCenter);
+    }
+    let control = world
+        .get_resource::<crate::ControlCenter>()
+        .is_some_and(|panel| panel.open || panel.progress > 0.0);
+    if control {
+        return ui_surface_of_kind(world, crate::ui::SurfaceKind::ControlCenter);
+    }
+    let osd = world
+        .get_resource::<crate::ui::Osd>()
+        .is_some_and(|osd| osd.visible);
+    if osd {
+        return ui_surface_of_kind(world, crate::ui::SurfaceKind::Osd);
+    }
+    let overview = world
+        .try_query::<(Entity, &crate::components::OutputStage)>()
+        .and_then(|mut query| {
+            query
+                .iter(world)
+                .find(|(_, stage)| stage.0.mode.kind() == crate::stage::StageKind::Overview)
+                .map(|(entity, _)| entity)
         });
-    locked || power_off
+    if overview.is_some() {
+        return ui_surface_of_kind(world, crate::ui::SurfaceKind::WindowList);
+    }
+    None
+}
+
+fn ui_surface_of_kind(world: &World, kind: crate::ui::SurfaceKind) -> Option<Entity> {
+    world
+        .try_query::<(Entity, &crate::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(world)
+                .find(|(_, surface)| surface.kind == kind)
+                .map(|(entity, _)| entity)
+        })
 }
 
 fn touch_is_shell_busy(world: &World, output: Entity) -> bool {
-    let gesture_busy = world
+    world
         .get::<crate::policy::OutputGesture>(output)
         .is_some_and(crate::policy::OutputGesture::is_busy)
         || world
@@ -517,11 +679,7 @@ fn touch_is_shell_busy(world: &World, output: Entity) -> bool {
                     .window_drag
                     .is_some_and(|drag| drag.output == output)
                     || gestures.divider.is_some_and(|drag| drag.output == output)
-            });
-    gesture_busy
-        || world
-            .get_resource::<crate::ui::PowerMenu>()
-            .is_some_and(|menu| menu.open)
+            })
 }
 
 fn touch_in_shell_zone(world: &World, display: Size, point: Point) -> bool {
@@ -544,14 +702,161 @@ fn touch_on_osk(world: &World, display: Size, point: Point) -> bool {
         })
 }
 
-fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> bool {
-    world
+fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<Entity> {
+    let mut surfaces: Vec<(u32, Entity)> = world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
-        .is_some_and(|mut query| {
+        .map(|mut query| {
+            let surfaces = query
+                .iter(world)
+                .filter(|(_, surface)| surface.output == output && surface.rect.contains(point))
+                .filter(|(_, surface)| !matches!(surface.kind, crate::ui::SurfaceKind::TitleBar(_)))
+                .map(|(entity, surface)| (surface_layer(surface.kind), entity))
+                .collect::<Vec<_>>();
+            let mut surfaces = surfaces;
+            surfaces.sort_by_key(|(layer, entity)| (*layer, *entity));
+            surfaces
+        })
+        .unwrap_or_default();
+    surfaces.pop().map(|(_, entity)| entity)
+}
+
+fn touch_on_power_dialog(world: &World, output: Entity, _point: Point) -> Option<TouchOwner> {
+    if !world
+        .get_resource::<crate::ui::PowerMenu>()
+        .is_some_and(|menu| menu.open)
+    {
+        return None;
+    }
+    let entity = ui_surface_of_kind(world, crate::ui::SurfaceKind::PowerDialog)?;
+    let surface = world.get::<crate::ui::UiSurface>(entity)?;
+    (surface.output == output).then_some(TouchOwner::Ui(entity))
+}
+
+fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+    let mut candidates: Vec<(u32, Entity)> = Vec::new();
+    if let Some(kind) = world
+        .get_resource::<crate::ui::TopBarMenu>()
+        .and_then(|menu| menu.open)
+        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::Menu(kind))
+    {
+        candidates.push((3, entity));
+    }
+    if world
+        .get_resource::<crate::ControlCenter>()
+        .is_some_and(|panel| panel.open || panel.progress > 0.0)
+        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::ControlCenter)
+    {
+        candidates.push((2, entity));
+    }
+    if world
+        .get_resource::<crate::system::NotificationPanel>()
+        .is_some_and(|panel| panel.open || panel.progress > 0.0)
+        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::NotificationCenter)
+    {
+        candidates.push((2, entity));
+    }
+    if world
+        .get_resource::<crate::switcher::Switcher>()
+        .is_some_and(|switcher| switcher.visible)
+        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::Switcher)
+    {
+        candidates.push((4, entity));
+    }
+    candidates.sort_by_key(|(layer, entity)| (*layer, *entity));
+    let (_, entity) = candidates.pop()?;
+    let surface = world.get::<crate::ui::UiSurface>(entity)?;
+    if surface.output != output {
+        return None;
+    }
+    if surface.rect.contains(point) {
+        Some(TouchOwner::Ui(entity))
+    } else {
+        Some(TouchOwner::Dismiss(entity))
+    }
+}
+
+fn touch_on_launchpad(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+    if !world
+        .get_resource::<crate::apps::Launchpad>()
+        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0)
+    {
+        return None;
+    }
+    let entity = ui_surface_of_kind(world, crate::ui::SurfaceKind::Launchpad)?;
+    let surface = world.get::<crate::ui::UiSurface>(entity)?;
+    (surface.output == output && surface.rect.contains(point)).then_some(TouchOwner::Ui(entity))
+}
+
+fn touch_on_thumbnail(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+    let overview = world
+        .get::<crate::components::OutputStage>(output)
+        .is_some_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
+    if !overview {
+        return None;
+    }
+    world
+        .try_query::<(
+            &crate::components::ThumbnailRect,
+            &crate::components::OnOutput,
+        )>()
+        .and_then(|mut query| {
             query
                 .iter(world)
-                .any(|(_, surface)| surface.output == output && surface.rect.contains(point))
+                .any(|(rect, on)| on.0 == output && rect.0.contains(point))
+                .then_some(TouchOwner::Stage)
         })
+}
+
+fn touch_on_title_bar(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+    let mut bars: Vec<(Entity, Rect)> = world
+        .try_query::<(Entity, &crate::ui::UiSurface)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .filter(|(_, surface)| {
+                    surface.output == output
+                        && matches!(surface.kind, crate::ui::SurfaceKind::TitleBar(_))
+                        && surface.rect.contains(point)
+                })
+                .map(|(entity, surface)| (entity, surface.rect))
+                .collect()
+        })
+        .unwrap_or_default();
+    bars.sort_by_key(|(entity, _)| *entity);
+    let (entity, rect) = bars.pop()?;
+    let button_size = (rect.height - 8.0).max(16.0);
+    let local_x = point.x - rect.x;
+    let local_y = point.y - rect.y;
+    let close = Rect::new(
+        rect.width - button_size - 8.0,
+        4.0,
+        button_size,
+        button_size,
+    );
+    let maximize = Rect::new(close.x - button_size - 4.0, 4.0, button_size, button_size);
+    let local = Point::new(local_x, local_y);
+    if close.contains(local) || maximize.contains(local) {
+        Some(TouchOwner::Ui(entity))
+    } else {
+        Some(TouchOwner::Stage)
+    }
+}
+
+fn surface_layer(kind: crate::ui::SurfaceKind) -> u32 {
+    use crate::ui::SurfaceKind;
+    match kind {
+        SurfaceKind::Menu(_) => 3,
+        SurfaceKind::ControlCenter
+        | SurfaceKind::NotificationCenter
+        | SurfaceKind::Launchpad
+        | SurfaceKind::WindowList => 2,
+        SurfaceKind::Switcher | SurfaceKind::Osd => 4,
+        SurfaceKind::Banner => 5,
+        SurfaceKind::PowerDialog => 6,
+        SurfaceKind::TitleBar(_) => 0,
+        SurfaceKind::Osk => 7,
+        SurfaceKind::TopBar => 1,
+    }
 }
 
 fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
@@ -618,7 +923,7 @@ fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchO
             || local.x >= rect.width - edge
             || local.y >= rect.height - edge;
         if resize {
-            return Some(TouchOwner::Compositor);
+            return Some(TouchOwner::Stage);
         }
         if rect.contains(point) {
             return Some(TouchOwner::Client);
@@ -656,7 +961,39 @@ fn touch_on_divider(world: &World, output: Entity, point: Point) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchOwner {
     Client,
-    Compositor,
+    LockSurface,
+    Ui(Entity),
+    Dismiss(Entity),
+    Osk,
+    Gesture,
+    Stage,
+    TakeOver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyModifiers {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub logo: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOwner {
+    Client,
+    LockSurface,
+    Switcher,
+    Ui(Entity),
+}
+
+fn switcher_owns(keysym: u32, mods: KeyModifiers) -> bool {
+    const KEY_ESCAPE: u32 = 0xff1b;
+    const KEY_TAB: u32 = 0xff09;
+    const KEY_ALT_L: u32 = 0xffe9;
+    const KEY_ALT_R: u32 = 0xffea;
+    keysym == KEY_TAB
+        || keysym == KEY_ESCAPE
+        || ((keysym == KEY_ALT_L || keysym == KEY_ALT_R) && !mods.alt)
 }
 
 #[cfg(test)]
@@ -760,6 +1097,563 @@ mod tests {
             nekoland_config::Config::default(),
             crate::osk::OskState::default(),
         )
+    }
+
+    fn output_shell() -> (Shell, Entity) {
+        let mut shell = shell();
+        let output = shell.spawn_output(
+            OutputInfo {
+                name: "test".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: true,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        (shell, output)
+    }
+
+    fn canvas_window(shell: &mut Shell, output: Entity, rect: Rect) -> Entity {
+        let window = shell.spawn_window();
+        let world = shell.app.world_mut();
+        world.entity_mut(window).remove::<Unmapped>().insert((
+            OnOutput(output),
+            LayoutRect(rect),
+            TargetStates::default(),
+        ));
+        window
+    }
+
+    #[test]
+    fn touch_owner_row_11_client_window() {
+        let (mut shell, output) = output_shell();
+        canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 200.0, 200.0));
+        assert_eq!(
+            shell.touch_owner(output, Point::new(200.0, 200.0), 0),
+            TouchOwner::Client
+        );
+    }
+
+    #[test]
+    fn touch_owner_row_13_canvas_background() {
+        let (shell, output) = output_shell();
+        assert_eq!(
+            shell.touch_owner(output, Point::new(700.0, 500.0), 0),
+            TouchOwner::Stage
+        );
+    }
+
+    #[test]
+    fn touch_owner_row_2_gesture_zone() {
+        let (shell, output) = output_shell();
+        assert_eq!(
+            shell.touch_owner(output, Point::new(5.0, 5.0), 0),
+            TouchOwner::Gesture
+        );
+    }
+
+    #[test]
+    fn touch_owner_row_5_osk() {
+        let (mut shell, output) = output_shell();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::osk::Osk>()
+            .visible = true;
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 560.0), 0),
+            TouchOwner::Osk
+        );
+    }
+
+    #[test]
+    fn touch_owner_row_8_banner_ui() {
+        let (mut shell, output) = output_shell();
+        let entity = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiSurface {
+                output,
+                kind: crate::ui::SurfaceKind::Banner,
+                rect: Rect::new(500.0, 100.0, 280.0, 80.0),
+                density: crate::ui::Density::Compact,
+                opened_by: InputKind::Touch,
+            })
+            .id();
+        assert_eq!(
+            shell.touch_owner(output, Point::new(600.0, 120.0), 0),
+            TouchOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn touch_owner_row_6_dismisses_outside_popup() {
+        let (mut shell, output) = output_shell();
+        let entity = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiSurface {
+                output,
+                kind: crate::ui::SurfaceKind::ControlCenter,
+                rect: Rect::new(500.0, 40.0, 280.0, 200.0),
+                density: crate::ui::Density::Compact,
+                opened_by: InputKind::Touch,
+            })
+            .id();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ControlCenter>()
+            .open = true;
+        assert_eq!(
+            shell.touch_owner(output, Point::new(100.0, 100.0), 0),
+            TouchOwner::Dismiss(entity)
+        );
+    }
+
+    #[test]
+    fn touch_owner_lock_surface() {
+        let (mut shell, output) = output_shell();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::SessionLock>()
+            .state = crate::system::LockState::Locked;
+        assert_eq!(
+            shell.touch_owner(output, Point::new(200.0, 200.0), 0),
+            TouchOwner::LockSurface
+        );
+    }
+
+    #[test]
+    fn touch_owner_takeover_only_on_third_contact_same_output() {
+        let (mut shell, first) = output_shell();
+        let second = shell.spawn_output(
+            OutputInfo {
+                name: "second".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: false,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::new(800.0, 0.0),
+        );
+        assert_eq!(
+            shell.touch_owner(first, Point::new(700.0, 500.0), 2),
+            TouchOwner::TakeOver
+        );
+        assert_ne!(
+            shell.touch_owner(second, Point::new(700.0, 500.0), 0),
+            TouchOwner::TakeOver
+        );
+    }
+
+    fn overview_with_two_windows() -> (Shell, Entity, Entity, Entity) {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 240.0, 180.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 200.0, 240.0, 180.0));
+        {
+            let world = shell.app.world_mut();
+            let mut stage = world.get_mut::<OutputStage>(output).unwrap();
+            stage.0.recents = vec![
+                crate::stage::RecentItem::Single(first),
+                crate::stage::RecentItem::Single(second),
+            ];
+            stage.0.mode = crate::stage::StageMode::Overview {
+                from: Box::new(crate::stage::StageMode::Single(first)),
+            };
+        }
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        (shell, output, first, second)
+    }
+
+    fn owned_touch(
+        slot: u32,
+        phase: crate::gesture::TouchPhase,
+        pos: Point,
+        output: Entity,
+        millis: u64,
+    ) -> crate::policy::OwnedTouch {
+        crate::policy::OwnedTouch {
+            slot: crate::gesture::TouchSlot(slot),
+            phase,
+            pos,
+            output,
+            time: Duration::from_millis(millis),
+            owner: TouchOwner::Stage,
+        }
+    }
+
+    #[test]
+    fn thumbnail_tap_opens_window_from_overview() {
+        let (mut shell, output, _first, second) = overview_with_two_windows();
+        let thumb = shell
+            .world()
+            .get::<ThumbnailRect>(second)
+            .map(|thumb| thumb.0)
+            .expect("thumbnail");
+        let center = Point::new(thumb.x + thumb.width * 0.5, thumb.y + thumb.height * 0.5);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Down,
+            center,
+            output,
+            0,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Up,
+            center,
+            output,
+            20,
+        ));
+        out.clear();
+        shell.update(&FrameInput::default(), &mut out);
+        assert_ne!(
+            shell
+                .world()
+                .get::<OutputStage>(output)
+                .unwrap()
+                .0
+                .mode
+                .kind(),
+            crate::stage::StageKind::Overview
+        );
+    }
+
+    #[test]
+    fn thumbnail_swipe_up_closes_window() {
+        let (mut shell, output, _first, second) = overview_with_two_windows();
+        let thumb = shell
+            .world()
+            .get::<ThumbnailRect>(second)
+            .map(|thumb| thumb.0)
+            .expect("thumbnail");
+        let start = Point::new(thumb.x + thumb.width * 0.5, thumb.y + thumb.height * 0.5);
+        let end = Point::new(start.x, start.y - thumb.height * 0.6);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Down,
+            start,
+            output,
+            0,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Motion,
+            end,
+            output,
+            200,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Up,
+            end,
+            output,
+            400,
+        ));
+        out.clear();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, Op::CloseWindow(window) if *window == second)),
+            "swipe-up did not close the dragged thumbnail: {:?}",
+            out.ops
+        );
+    }
+
+    #[test]
+    fn thumbnail_drag_to_left_edge_enters_split() {
+        let (mut shell, output, first, second) = overview_with_two_windows();
+        let thumb = shell
+            .world()
+            .get::<ThumbnailRect>(second)
+            .map(|thumb| thumb.0)
+            .expect("thumbnail");
+        let start = Point::new(thumb.x + thumb.width * 0.5, thumb.y + thumb.height * 0.5);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Down,
+            start,
+            output,
+            0,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let end = Point::new(10.0, start.y);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Motion,
+            end,
+            output,
+            200,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Up,
+            end,
+            output,
+            400,
+        ));
+        out.clear();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            matches!(
+                &shell.world().get::<OutputStage>(output).unwrap().0.mode,
+                crate::stage::StageMode::Split { first: left, second: right, .. }
+                    if *left == second && *right == first
+            ),
+            "left-edge thumbnail drag did not split the two windows: {:?}",
+            shell.world().get::<OutputStage>(output).unwrap().0.mode
+        );
+    }
+
+    #[test]
+    fn brightness_key_updates_status_and_dbus() {
+        let (mut shell, _output) = output_shell();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::SystemStatus>()
+            .backlight
+            .percent = 1.0;
+        shell.send(crate::policy::SystemMsg::BrightnessKey {
+            up: false,
+            pressed: true,
+        });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let status = shell.world().resource::<crate::system::SystemStatus>();
+        assert!(
+            (status.backlight.percent - 0.95).abs() < 1e-6,
+            "backlight was {}; ops: {:?}",
+            status.backlight.percent,
+            out.ops
+        );
+        assert!(out.ops.iter().any(|op| matches!(
+            op,
+            Op::Dbus(crate::ops::DbusRequest::SetBrightness(value))
+                if (*value as f64 - 0.95).abs() < 1e-6
+        )));
+    }
+
+    #[test]
+    fn mute_key_toggles_mute_and_dbus() {
+        let (mut shell, _output) = output_shell();
+        shell.send(crate::policy::SystemMsg::MuteKey { pressed: true });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .volume
+                .muted
+        );
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, Op::Dbus(crate::ops::DbusRequest::ToggleMute)))
+        );
+    }
+
+    fn with_ui_surface(kind: crate::ui::SurfaceKind) -> (Shell, Entity, Entity) {
+        let (mut shell, output) = output_shell();
+        let entity = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiSurface {
+                output,
+                kind,
+                rect: Rect::new(0.0, 0.0, 800.0, 600.0),
+                density: crate::ui::Density::Comfortable,
+                opened_by: InputKind::Keyboard,
+            })
+            .id();
+        (shell, output, entity)
+    }
+
+    const ESCAPE: u32 = 0xff1b;
+
+    #[test]
+    fn escape_routes_to_top_bar_menu() {
+        let (mut shell, _output, entity) = with_ui_surface(crate::ui::SurfaceKind::Menu(
+            crate::ui::TopBarMenuKind::System,
+        ));
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::TopBarMenu>()
+            .open = Some(crate::ui::TopBarMenuKind::System);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn escape_routes_to_control_center() {
+        let (mut shell, _output, entity) = with_ui_surface(crate::ui::SurfaceKind::ControlCenter);
+        {
+            let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
+            panel.open = true;
+            panel.progress = 1.0;
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn escape_routes_to_power_dialog() {
+        let (mut shell, _output, entity) = with_ui_surface(crate::ui::SurfaceKind::PowerDialog);
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::PowerMenu>()
+            .open = true;
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn escape_routes_to_launchpad() {
+        let (mut shell, _output, entity) = with_ui_surface(crate::ui::SurfaceKind::Launchpad);
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::apps::Launchpad>()
+            .open = true;
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn escape_routes_to_window_list() {
+        let (mut shell, output, entity) = with_ui_surface(crate::ui::SurfaceKind::WindowList);
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .show_overview();
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn escape_cancels_switcher() {
+        let (mut shell, _output, _entity) = with_ui_surface(crate::ui::SurfaceKind::Switcher);
+        {
+            let mut switcher = shell
+                .app
+                .world_mut()
+                .resource_mut::<crate::switcher::Switcher>();
+            switcher.active = true;
+            switcher.show();
+        }
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Switcher
+        );
+        shell.send(crate::policy::KeyPress {
+            keysym: ESCAPE,
+            pressed: true,
+            shift: false,
+            alt: false,
+            ctrl: false,
+            logo: false,
+        });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(!shell.world().resource::<crate::switcher::Switcher>().active);
+    }
+
+    #[test]
+    fn escape_with_no_internal_surface_goes_to_client() {
+        let (shell, _output) = output_shell();
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Client
+        );
+    }
+
+    #[test]
+    fn pointer_at_top_edge_arms_and_disarms_dwell() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 800.0, 600.0));
+        shell
+            .app
+            .world_mut()
+            .entity_mut(window)
+            .insert(WantsFullscreen(true));
+        shell.send(crate::policy::PointerAt {
+            output,
+            pos: Point::new(400.0, 3.0),
+        });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let armed = shell
+            .app
+            .world()
+            .resource::<crate::policy::TopEdgeDwellArmed>()
+            .0;
+        assert!(
+            out.ops.iter().any(|op| matches!(
+                op,
+                Op::ArmTimer(TimerKey::TopEdgeDwell, duration)
+                    if *duration == Duration::from_millis(500)
+            )),
+            "ops: {:?}, armed: {armed}",
+            out.ops
+        );
+        shell.send(crate::policy::PointerAt {
+            output,
+            pos: Point::new(400.0, 200.0),
+        });
+        out.clear();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, Op::DisarmTimer(TimerKey::TopEdgeDwell)))
+        );
     }
 
     #[test]

@@ -30,7 +30,9 @@ pub use bevy_ecs;
 pub use components::*;
 pub use focus::KeyboardFocus;
 pub use ops::{PendingOps, PendingTransaction, RedrawRequest};
-pub use shell::{Configure, FrameInput, OutputChange, Shell, TouchOwner, UpdateOutput};
+pub use shell::{
+    Configure, FrameInput, KeyModifiers, KeyOwner, OutputChange, Shell, TouchOwner, UpdateOutput,
+};
 pub use stage::Stage;
 pub use ui::*;
 
@@ -109,6 +111,7 @@ fn initialize_resources(app: &mut App) {
         .init_resource::<system::InternalFocus>()
         .init_resource::<policy::SystemInput>()
         .init_resource::<policy::PointerGestures>()
+        .init_resource::<policy::TopEdgeDwellArmed>()
         .init_resource::<apps::AppList>()
         .init_resource::<apps::Launchpad>()
         .init_resource::<components::WindowListState>()
@@ -133,6 +136,9 @@ fn add_messages(app: &mut App) {
         .add_message::<switcher::SwitcherMsg>()
         .add_message::<policy::SwipeMsg>()
         .add_message::<policy::ClientMsg>()
+        .add_message::<policy::PointerAt>()
+        .add_message::<policy::KeyPress>()
+        .add_message::<policy::Dismiss>()
         .add_message::<policy::AnimateForeground>()
         .add_message::<policy::StageCmd>()
         .add_message::<policy::SystemCmd>()
@@ -188,30 +194,36 @@ fn add_update_systems(app: &mut App) {
     app.add_systems(
         bevy_app::Update,
         (
-            policy::apply_layout_commands,
-            policy::layout_work_areas,
-            policy::layout_windows.run_if(policy::window_layout_changed),
-            policy::queue_layout_transactions,
-            policy::sync_layout_rects,
-            policy::layout_thumbnails,
-            policy::derive_window_states,
+            (
+                policy::apply_layout_commands,
+                policy::layout_work_areas,
+                policy::layout_windows.run_if(policy::window_layout_changed),
+                policy::queue_layout_transactions,
+                policy::sync_layout_rects,
+                policy::layout_thumbnails,
+                policy::derive_window_states,
+            )
+                .chain()
+                .in_set(PolicySet::Layout),
+            policy::apply_stage_commands.in_set(PolicySet::Stage),
+        ),
+    )
+    .add_systems(
+        bevy_app::Update,
+        (
+            (focus::update_focus, focus::suspend_background)
+                .chain()
+                .in_set(PolicySet::Focus),
+            animation::advance_visual_animations.in_set(PolicySet::Animate),
+        ),
+    )
+    .add_systems(
+        bevy_app::Update,
+        (
+            policy::handle_key_actions,
+            policy::handle_key_presses,
+            policy::translate_ui_actions,
         )
-            .chain()
-            .in_set(PolicySet::Layout),
-    )
-    .add_systems(
-        bevy_app::Update,
-        (focus::update_focus, focus::suspend_background)
-            .chain()
-            .in_set(PolicySet::Focus),
-    )
-    .add_systems(
-        bevy_app::Update,
-        animation::advance_visual_animations.in_set(PolicySet::Animate),
-    )
-    .add_systems(
-        bevy_app::Update,
-        (policy::handle_key_actions, policy::translate_ui_actions)
             .chain()
             .in_set(PolicySet::Input),
     )
@@ -219,6 +231,8 @@ fn add_update_systems(app: &mut App) {
         bevy_app::Update,
         (
             (policy::begin_osk_touches, policy::update_osk_touches).chain(),
+            policy::dismiss_on_touch,
+            policy::end_thumbnail_gestures,
             (
                 policy::record_touch_contacts,
                 policy::begin_touch_gestures,
@@ -234,6 +248,7 @@ fn add_update_systems(app: &mut App) {
                 policy::update_multi_finger_touch,
                 policy::update_touchpad_contacts,
                 policy::end_touch_gestures,
+                policy::ingest_pointer_position,
                 policy::handle_pointer_gestures,
                 policy::update_banner_hover,
             )
@@ -246,11 +261,11 @@ fn add_update_systems(app: &mut App) {
     )
     .add_systems(
         bevy_app::Update,
-        policy::apply_stage_commands.in_set(PolicySet::Stage),
-    )
-    .add_systems(
-        bevy_app::Update,
-        osk::apply_shell_config_system.in_set(PolicySet::System),
+        (
+            osk::apply_shell_config_system,
+            policy::handle_pointer_top_edge,
+        )
+            .in_set(PolicySet::System),
     )
     .add_systems(
         bevy_app::Update,

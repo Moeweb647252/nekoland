@@ -365,21 +365,3 @@ fn control_center_elements(
         elements: vec![NekoElement::Texture(element)],
     })
 }
-
-pub(super) fn dismiss_control_center(state: &mut Nekoland, output: Entity) -> bool {
-    let open = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ControlCenter>()
-        .is_some_and(|settings| settings.open || settings.progress > 0.0);
-    if open {
-        let opened_by = state.ui.last_input(output);
-        state.shell.send(nekoland_shell::policy::UiActionMsg {
-            output,
-            surface: None,
-            opened_by,
-            action: ui::UiAction::CloseControlCenter,
-        });
-    }
-    open
-}

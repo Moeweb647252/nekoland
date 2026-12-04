@@ -4,22 +4,6 @@ pub(super) fn set_backlight(state: &mut Nekoland, value: f64) {
     state.power.backlight_base = value;
 }
 
-pub(super) fn apply_slider(state: &mut Nekoland, output: Entity, brightness: bool, value: f64) {
-    let value = value.clamp(0.0, 1.0);
-    if brightness {
-        state.power.backlight_base = value;
-    }
-    crate::bridge::perform_ui_action(
-        state,
-        output,
-        if brightness {
-            nekoland_shell::ui::UiAction::SetBrightness((value * 100.0).round() as u8)
-        } else {
-            nekoland_shell::ui::UiAction::SetVolume((value * 100.0).round() as u8)
-        },
-    );
-}
-
 pub(crate) fn start_locker(state: &mut Nekoland) {
     if state
         .shell

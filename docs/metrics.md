@@ -654,3 +654,21 @@ accept/read/flush 轮次不算空闲唤醒。
 - 本轮验证：`cargo test -p nekoland --test m0`（17）、`tests/u0.rs`（2）、
   `nekoland-shell` 全部单元测试通过；`cargo fmt --check` 和
   `cargo clippy -p nekoland -p nekoland-shell --all-targets -- -D warnings` 通过。
+
+## U0-25 归属和按键只报事实 — 2026-12-04
+
+- `shell_write_api` 白名单长度：`13`，等于 02 §6 的表。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`
+  （与 U0-26 相同）。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`，只剩
+  `bridge/ui_actions.rs` 的 egui 输出转换。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 调度仍由结构性测试保证：`nekoland-shell` 里 `self.app.update()` 只出现一次，
+  bin 里 `shell.update(` 只出现一次。`tests/u0.rs` 的 20 个触摸 move 用例
+  断言一帧最多排版一次，拖动结束后静止不再增加 `frames.rendered`。
+- 触摸按下只调 `touch_owner`，指针按下只调 `pointer_owner`，普通按键只调
+  `key_owner`；`TouchGestures` 只剩 `forwarded`。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  通过；`cargo test --workspace` 连续两次通过，m2 的 layer 渲染测试改成
+  带超时的像素轮询以后不再受并行负载影响。

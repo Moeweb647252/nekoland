@@ -104,6 +104,59 @@ pub fn handle_key_actions(
     }
 }
 
+pub fn handle_key_presses(
+    mut presses: MessageReader<super::KeyPress>,
+    mut switcher: ResMut<crate::switcher::Switcher>,
+    mut ops: ResMut<crate::ops::PendingOps>,
+    stages: Query<(Entity, &OutputStage)>,
+    mut stage_cmds: MessageWriter<StageCmd>,
+) {
+    const KEY_TAB: u32 = 0xff09;
+    const KEY_ESCAPE: u32 = 0xff1b;
+    const KEY_ALT_L: u32 = 0xffe9;
+    const KEY_ALT_R: u32 = 0xffea;
+    for press in presses.read() {
+        let modifier = if press.alt {
+            Some(crate::switcher::SwitcherModifier::Alt)
+        } else if press.logo {
+            Some(crate::switcher::SwitcherModifier::Super)
+        } else {
+            None
+        };
+        if press.keysym == KEY_TAB {
+            if press.pressed
+                && let Some(modifier) = modifier.or(switcher.modifier)
+            {
+                switcher.step(modifier, press.shift, 2, crate::ui::InputKind::Keyboard);
+                ops.push(crate::ops::Op::ArmTimer(
+                    crate::ops::TimerKey::SwitcherShow,
+                    crate::switcher::Switcher::quick_press_delay(),
+                ));
+            }
+            continue;
+        }
+        if press.keysym == KEY_ESCAPE && press.pressed {
+            if switcher.cancel() {
+                ops.push(crate::ops::Op::DisarmTimer(
+                    crate::ops::TimerKey::SwitcherShow,
+                ));
+            }
+            continue;
+        }
+        if (press.keysym == KEY_ALT_L || press.keysym == KEY_ALT_R)
+            && !press.pressed
+            && let Some(index) = switcher.release(crate::switcher::SwitcherModifier::Alt)
+        {
+            ops.push(crate::ops::Op::DisarmTimer(
+                crate::ops::TimerKey::SwitcherShow,
+            ));
+            if let Some((output, _)) = stages.iter().next() {
+                stage_cmds.write(StageCmd::SelectRecent { output, index });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

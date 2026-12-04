@@ -8,6 +8,7 @@ mod osk_touch;
 mod recognizer;
 mod stage;
 mod system;
+mod top_edge;
 mod ui_input;
 
 pub use ingest::*;
@@ -18,6 +19,7 @@ pub use osk_touch::*;
 pub use recognizer::*;
 pub use stage::*;
 pub use system::*;
+pub use top_edge::*;
 pub use ui_input::*;
 
 use std::time::Duration;
@@ -250,6 +252,14 @@ pub struct ThumbnailDrag {
     pub slot: TouchSlot,
     pub window: Entity,
     pub start: ShellPoint,
+    pub started: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThumbnailAction {
+    Open(Entity),
+    Close(Entity),
+    Split { side: Side },
 }
 
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
@@ -265,10 +275,41 @@ pub struct PointerGestures {
     pub swipe_output: Option<Entity>,
 }
 
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct KeyPress {
+    pub keysym: u32,
+    pub pressed: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub logo: bool,
+}
+
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct PointerAt {
+    pub output: Entity,
+    pub pos: ShellPoint,
+}
+
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TopEdgeDwellArmed(pub bool);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GestureSource {
     Touch(TouchSlot),
     Pointer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdges {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +382,8 @@ pub enum SystemMsg {
     ConfigReloaded(nekoland_config::Config),
     PowerButton { pressed: bool },
     VolumeKey { up: bool, pressed: bool },
+    MuteKey { pressed: bool },
+    BrightnessKey { up: bool, pressed: bool },
     TabletMode(bool),
     Lid(bool),
     SuperPressed,

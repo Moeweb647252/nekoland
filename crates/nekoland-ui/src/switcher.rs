@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align2, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use nekoland_shell::{UiAction, ui::Density};
 
 use crate::{Metrics, Theme, Widget};
@@ -46,6 +48,9 @@ pub fn paint_switcher(
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
 ) {
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        clicked.push(UiAction::CloseSwitcher);
+    }
     let metrics = Metrics::of(view.density);
     let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
     ui.painter()

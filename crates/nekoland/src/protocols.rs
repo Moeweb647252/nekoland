@@ -101,6 +101,9 @@ impl SessionLockHandler for Nekoland {
             nekoland_shell::policy::LockMsg::Locking,
         ));
         self.touch_gestures = crate::bridge::TouchGestures::default();
+        self.touch_owners.clear();
+        self.touch_positions.clear();
+        self.touch_outputs.clear();
         self.ui.clear_ui_touches();
         crate::runtime::sync_keyboard_focus(self);
         self.queue_all_outputs();

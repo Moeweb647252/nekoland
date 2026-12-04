@@ -187,22 +187,33 @@ pub fn ingest_volume_keys(
     mut ops: ResMut<PendingOps>,
 ) {
     for message in messages.read() {
-        let SystemMsg::VolumeKey { up, pressed } = message else {
-            continue;
-        };
-        if *pressed {
-            input.volume_key = Some(*up);
-            let delta = if *up { 0.05 } else { -0.05 };
-            system.write(SystemCmd::SetVolume(
-                (status.volume.percent + delta).clamp(0.0, 1.0) as f32,
-            ));
-            ops.push(Op::ArmTimer(
-                TimerKey::VolumeRepeat,
-                Duration::from_millis(config.0.input.keyboard.repeat_delay as u64),
-            ));
-        } else if input.volume_key == Some(*up) {
-            input.volume_key = None;
-            ops.push(Op::DisarmTimer(TimerKey::VolumeRepeat));
+        match message {
+            SystemMsg::VolumeKey { up, pressed } => {
+                if *pressed {
+                    input.volume_key = Some(*up);
+                    let delta = if *up { 0.05 } else { -0.05 };
+                    system.write(SystemCmd::SetVolume(
+                        (status.volume.percent + delta).clamp(0.0, 1.0) as f32,
+                    ));
+                    ops.push(Op::ArmTimer(
+                        TimerKey::VolumeRepeat,
+                        Duration::from_millis(config.0.input.keyboard.repeat_delay as u64),
+                    ));
+                } else if input.volume_key == Some(*up) {
+                    input.volume_key = None;
+                    ops.push(Op::DisarmTimer(TimerKey::VolumeRepeat));
+                }
+            }
+            SystemMsg::MuteKey { pressed: true } => {
+                system.write(SystemCmd::ToggleMute);
+            }
+            SystemMsg::BrightnessKey { up, pressed: true } => {
+                let delta = if *up { 0.05 } else { -0.05 };
+                system.write(SystemCmd::SetBacklight(
+                    (status.backlight.percent + delta).clamp(0.0, 1.0) as f32,
+                ));
+            }
+            _ => {}
         }
     }
 }

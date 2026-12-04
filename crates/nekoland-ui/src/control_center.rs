@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align2, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use nekoland_shell::{
     UiAction,
     config::OskMode,
@@ -89,8 +91,30 @@ pub fn paint_control_center(
     track_hover: bool,
 ) {
     let _ = track_hover;
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        clicked.push(UiAction::CloseControlCenter);
+    }
     let metrics = Metrics::of(density);
     let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
+    let swipe_id = Id::unique("control-center-swipe");
+    let swipe = ui.interact(panel, swipe_id, Sense::drag());
+    if swipe.drag_started()
+        && let Some(position) = ui.input(|input| input.pointer.interact_pos())
+    {
+        ui.data_mut(|data| data.insert_temp(swipe_id, position));
+    }
+    if swipe.drag_stopped() {
+        let start = ui.data(|data| data.get_temp::<Pos2>(swipe_id));
+        let end = ui.input(|input| input.pointer.interact_pos());
+        if let (Some(start), Some(end)) = (start, end) {
+            let dx = end.x - start.x;
+            let dy = end.y - start.y;
+            if dy < -80.0 && dx.abs() < dy.abs() * 0.7 {
+                clicked.push(UiAction::CloseControlCenter);
+            }
+        }
+        ui.data_mut(|data| data.remove_temp::<Pos2>(swipe_id));
+    }
     ui.painter()
         .rect_filled(panel, CornerRadius::same(14), theme.surface_1);
     ui.painter().rect_stroke(

@@ -225,38 +225,6 @@ fn inject_key(state: &mut Nekoland, command: nekoland_ipc::KeyCommand) -> Result
     Ok(())
 }
 
-fn adjust_brightness(state: &mut Nekoland, delta: f64) {
-    let (available, percent) = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SystemStatus>()
-        .map(|system| (system.backlight.available, system.backlight.percent))
-        .unwrap_or((false, 0.0));
-    let value = (percent + delta).clamp(0.0, 1.0);
-    state.power.backlight_base = value;
-    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-        super::ui_actions::perform_ui_action(
-            state,
-            output,
-            ui::UiAction::SetBrightness((value * 100.0).round() as u8),
-        );
-    }
-    if available {
-        crate::dbus::send(
-            state,
-            crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::SetBrightness(
-                value as f32,
-            )),
-        );
-    }
-}
-
-fn toggle_mute(state: &mut Nekoland) {
-    if let Some(output) = state.outputs.first().map(|(entity, _)| *entity) {
-        super::ui_actions::perform_ui_action(state, output, ui::UiAction::ToggleMute);
-    }
-}
-
 fn handle_system_key(
     state: &mut Nekoland,
     keysym: smithay::input::keyboard::Keysym,
@@ -290,15 +258,20 @@ fn handle_system_key(
         return true;
     }
     if keysym == mute {
-        if key_state == KeyState::Pressed {
-            toggle_mute(state);
-        }
+        state
+            .shell
+            .send(nekoland_shell::policy::SystemMsg::MuteKey {
+                pressed: key_state == KeyState::Pressed,
+            });
         return true;
     }
     if keysym == brightness_up || keysym == brightness_down {
-        if key_state == KeyState::Pressed {
-            adjust_brightness(state, if keysym == brightness_up { 0.05 } else { -0.05 });
-        }
+        state
+            .shell
+            .send(nekoland_shell::policy::SystemMsg::BrightnessKey {
+                up: keysym == brightness_up,
+                pressed: key_state == KeyState::Pressed,
+            });
         return true;
     }
     false
@@ -312,7 +285,7 @@ pub(crate) fn handle_key_binding(
 ) -> bool {
     use smithay::input::keyboard::{
         Keysym,
-        keysyms::{KEY_Escape, KEY_Super_L, KEY_Super_R},
+        keysyms::{KEY_Super_L, KEY_Super_R},
     };
     let raw = keysym
         .raw_latin_sym_or_raw_current_sym()
@@ -320,54 +293,22 @@ pub(crate) fn handle_key_binding(
     if handle_system_key(state, raw, key_state) {
         return true;
     }
-    use smithay::input::keyboard::keysyms::{KEY_Alt_L, KEY_Alt_R, KEY_Tab};
-    let switcher_active = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::switcher::Switcher>()
-        .is_some_and(|switcher| switcher.active);
-    if raw == Keysym::new(KEY_Tab) && (modifiers.alt || modifiers.logo) {
-        if key_state == KeyState::Pressed {
-            state
-                .shell
-                .send(nekoland_shell::switcher::SwitcherMsg::Step {
-                    modifier: if modifiers.alt {
-                        nekoland_shell::switcher::SwitcherModifier::Alt
-                    } else {
-                        nekoland_shell::switcher::SwitcherModifier::Super
-                    },
-                    backwards: modifiers.shift,
-                });
-        }
-        return true;
-    }
-    if switcher_active && key_state == KeyState::Released && raw == Keysym::new(KEY_Tab) {
-        return true;
-    }
-    if raw == Keysym::new(KEY_Alt_L) || raw == Keysym::new(KEY_Alt_R) {
-        if key_state == KeyState::Released && switcher_active {
-            state
-                .shell
-                .send(nekoland_shell::switcher::SwitcherMsg::Release {
-                    modifier: nekoland_shell::switcher::SwitcherModifier::Alt,
-                });
-            return true;
-        }
+    let owner = state.shell.key_owner(raw.into(), key_modifiers(modifiers));
+    if owner == nekoland_shell::KeyOwner::LockSurface {
         return false;
     }
-    if raw == Keysym::new(KEY_Escape)
-        && key_state == KeyState::Pressed
-        && process_internal_escape(state)
-    {
+    if owner == nekoland_shell::KeyOwner::Switcher {
+        state.shell.send(nekoland_shell::policy::KeyPress {
+            keysym: raw.into(),
+            pressed: key_state == KeyState::Pressed,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            ctrl: modifiers.ctrl,
+            logo: modifiers.logo,
+        });
         return true;
     }
-    if handle_internal_key(state, raw, key_state, modifiers) {
-        return true;
-    }
-    if raw == Keysym::new(KEY_Escape)
-        && key_state == KeyState::Pressed
-        && dismiss_shell_panels(state)
-    {
+    if handle_internal_key(state, owner, raw, key_state, modifiers) {
         return true;
     }
     if state.shortcuts_inhibited {
@@ -397,101 +338,31 @@ pub(crate) fn handle_key_binding(
     action.is_some()
 }
 
-fn process_internal_escape(state: &mut Nekoland) -> bool {
-    let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
-        return false;
-    };
-    if state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::switcher::Switcher>()
-        .is_some_and(|switcher| switcher.active)
-    {
-        state
-            .shell
-            .send(nekoland_shell::switcher::SwitcherMsg::Cancel);
-        return true;
+fn key_modifiers(
+    modifiers: &smithay::input::keyboard::ModifiersState,
+) -> nekoland_shell::KeyModifiers {
+    nekoland_shell::KeyModifiers {
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+        ctrl: modifiers.ctrl,
+        logo: modifiers.logo,
     }
-    dismiss_internal_panels(state, output)
-}
-
-fn dismiss_internal_panels(state: &mut Nekoland, output: Entity) -> bool {
-    let opened_by = state.ui.last_input(output);
-    let launchpad = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0);
-    if launchpad {
-        state.shell.send(nekoland_shell::policy::UiActionMsg {
-            output,
-            surface: None,
-            opened_by,
-            action: ui::UiAction::CloseLaunchpad,
-        });
-        return true;
-    }
-    let window_list = state
-        .shell
-        .world()
-        .get::<OutputStage>(output)
-        .is_some_and(|stage| stage.0.mode.kind() == nekoland_shell::stage::StageKind::Overview);
-    if window_list {
-        state.shell.send(nekoland_shell::policy::UiActionMsg {
-            output,
-            surface: None,
-            opened_by,
-            action: ui::UiAction::CloseWindowList,
-        });
-        return true;
-    }
-    false
 }
 
 fn handle_internal_key(
     state: &mut Nekoland,
+    owner: nekoland_shell::KeyOwner,
     raw: smithay::input::keyboard::Keysym,
     key_state: KeyState,
     modifiers: &smithay::input::keyboard::ModifiersState,
 ) -> bool {
-    use smithay::input::keyboard::{Keysym, keysyms::KEY_Escape, xkb::keysym_get_name};
-    let focus = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::KeyboardFocus>()
-        .copied()
-        .unwrap_or_default()
-        .0;
-    if focus != nekoland_shell::focus::FocusTarget::Internal {
+    use smithay::input::keyboard::xkb::keysym_get_name;
+    let nekoland_shell::KeyOwner::Ui(entity) = owner else {
         return false;
-    }
-    if raw == Keysym::new(KEY_Escape) && key_state == KeyState::Pressed {
-        let open = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ui::TopBarMenu>()
-            .is_some_and(|menu| menu.open.is_some());
-        if open {
-            let output = state
-                .outputs
-                .first()
-                .map_or(Entity::PLACEHOLDER, |(entity, _)| *entity);
-            let opened_by = state.ui.last_input(output);
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by,
-                action: ui::UiAction::CloseTopBarMenu,
-            });
-            return true;
-        }
-    }
+    };
     let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
         return false;
     };
-    if handle_power_menu_key(state, output, raw, key_state) {
-        return true;
-    }
     let egui_modifiers = egui::Modifiers {
         shift: modifiers.shift,
         alt: modifiers.alt,
@@ -502,23 +373,14 @@ fn handle_internal_key(
     let name = keysym_get_name(raw);
     let egui_key = egui::Key::from_name(&name);
     if let Some(key) = egui_key {
-        key_event(
+        key_event_to(
             state,
-            output,
+            entity,
             key,
             key_state == KeyState::Pressed,
             false,
             egui_modifiers,
         );
-        if key_state == KeyState::Pressed
-            && matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight)
-        {
-            switch_top_bar_menu(
-                state,
-                output,
-                if key == egui::Key::ArrowLeft { -1 } else { 1 },
-            );
-        }
         return true;
     }
     if key_state == KeyState::Pressed
@@ -536,72 +398,10 @@ fn handle_internal_key(
             edit_internal_field(state, InternalEdit::Backspace);
             return true;
         }
-        text_event(state, output, text.to_string());
+        text_event_to(state, output, entity, text.to_string());
         return true;
     }
     false
-}
-
-fn handle_power_menu_key(
-    state: &mut Nekoland,
-    output: Entity,
-    raw: smithay::input::keyboard::Keysym,
-    key_state: KeyState,
-) -> bool {
-    use smithay::input::keyboard::{
-        Keysym,
-        keysyms::{KEY_Escape, KEY_KP_Enter, KEY_Left, KEY_Return, KEY_Right, KEY_Tab},
-    };
-    let Some(menu) = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ui::PowerMenu>()
-        .cloned()
-        .filter(|menu| menu.open)
-    else {
-        return false;
-    };
-    if key_state == KeyState::Pressed {
-        let action = if raw == Keysym::new(KEY_Escape) {
-            Some(ui::UiAction::CancelPower)
-        } else if raw == Keysym::new(KEY_Left) || raw == Keysym::new(KEY_Tab) {
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by: ui::InputKind::Keyboard,
-                action: ui::UiAction::PowerMenuFocus(-1),
-            });
-            None
-        } else if raw == Keysym::new(KEY_Right) {
-            state.shell.send(nekoland_shell::policy::UiActionMsg {
-                output,
-                surface: None,
-                opened_by: ui::InputKind::Keyboard,
-                action: ui::UiAction::PowerMenuFocus(1),
-            });
-            None
-        } else if raw == Keysym::new(KEY_Return) || raw == Keysym::new(KEY_KP_Enter) {
-            if let Some(confirm) = menu.confirm {
-                Some(if menu.focus == 0 {
-                    ui::UiAction::CancelPower
-                } else {
-                    ui::UiAction::ConfirmPower(confirm)
-                })
-            } else {
-                Some(ui::UiAction::ActivatePower(
-                    nekoland_shell::ui::PowerAction::ALL[menu
-                        .focus
-                        .min(nekoland_shell::ui::PowerAction::ALL.len() - 1)],
-                ))
-            }
-        } else {
-            None
-        };
-        if let Some(action) = action {
-            state.ui.push_action(output, action);
-        }
-    }
-    true
 }
 
 fn configured_binding(
@@ -649,44 +449,6 @@ fn configured_binding(
         };
         (raw == wanted).then_some(*action)
     })
-}
-
-fn dismiss_shell_panels(state: &mut Nekoland) -> bool {
-    let output = state
-        .outputs
-        .first()
-        .map(|(entity, _)| *entity)
-        .unwrap_or(Entity::PLACEHOLDER);
-    let opened_by = state.ui.last_input(output);
-    if state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ui::TopBarMenu>()
-        .is_some_and(|menu| menu.open.is_some())
-    {
-        state.shell.send(nekoland_shell::policy::UiActionMsg {
-            output,
-            surface: None,
-            opened_by,
-            action: ui::UiAction::CloseTopBarMenu,
-        });
-        return true;
-    }
-    if state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ControlCenter>()
-        .is_some_and(|panel| panel.open || panel.progress > 0.0)
-    {
-        state.shell.send(nekoland_shell::policy::UiActionMsg {
-            output,
-            surface: None,
-            opened_by,
-            action: ui::UiAction::CloseControlCenter,
-        });
-        return true;
-    }
-    false
 }
 
 fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction) {
@@ -763,42 +525,48 @@ fn inject_pointer_motion(
     y: f64,
 ) {
     state.pointer_location = ShellPoint::new(x, y);
-    send_owned_pointer(
-        state,
-        nekoland_shell::policy::OwnedPointer::Move {
-            output,
-            pos: ShellPoint::new(x, y),
-        },
-    );
-    if pointer_gesture_active(state) || state.pointer_shell_down {
-        return;
-    }
-    let target = state
-        .pointer_ui
-        .or_else(|| state.ui.surface_at(output, x, y));
-    if let Some(entity) = target {
-        if let Some(local) = state.ui.surface(entity).map(|surface| surface.local(x, y)) {
-            state.ui.queue_events(
-                entity,
-                [egui::Event::PointerMoved(local)],
-                ui::InputKind::Pointer,
+    state.shell.send(nekoland_shell::policy::PointerAt {
+        output,
+        pos: ShellPoint::new(x, y),
+    });
+    let point = ShellPoint::new(x, y);
+    let owner = state
+        .pointer_owner_down
+        .unwrap_or_else(|| state.shell.pointer_owner(output, point));
+    match owner {
+        nekoland_shell::TouchOwner::Ui(entity) => {
+            let _ = ui_pointer_moved(state, entity, x, y);
+        }
+        nekoland_shell::TouchOwner::Client => {
+            pointer_client_motion(state, pointer, output, point);
+        }
+        nekoland_shell::TouchOwner::LockSurface => {
+            pointer_client_motion(state, pointer, output, point);
+        }
+        nekoland_shell::TouchOwner::Stage
+        | nekoland_shell::TouchOwner::Gesture
+        | nekoland_shell::TouchOwner::Osk => {
+            send_owned_pointer(
+                state,
+                nekoland_shell::policy::OwnedPointer::Move { output, pos: point },
             );
         }
-        return;
+        nekoland_shell::TouchOwner::Dismiss(_) | nekoland_shell::TouchOwner::TakeOver => {}
     }
-    if state.shell.touch_owner(output, ShellPoint::new(x, y))
-        == nekoland_shell::TouchOwner::Compositor
-    {
-        return;
-    }
-    pointer_moved(state, output, x, y);
-    pointer_top_edge_dwell(state, output, y);
-    let focus = focus_under(state, output, x, y);
+}
+
+fn pointer_client_motion(
+    state: &mut Nekoland,
+    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
+    output: Entity,
+    point: ShellPoint,
+) {
+    let focus = focus_under(state, output, point.x, point.y);
     pointer.motion(
         state,
         focus,
         &MotionEvent {
-            location: Point::<f64, Logical>::from((x, y)),
+            location: Point::<f64, Logical>::from((point.x, point.y)),
             serial: Serial::from(state.next_serial),
             time: InputTime::from_millis(millis_u32(state.clock_now())),
         },
@@ -806,60 +574,6 @@ fn inject_pointer_motion(
     state.last_input_serial = Some(Serial::from(state.next_serial));
     state.next_serial += 1;
     pointer.frame(state);
-}
-
-fn pointer_top_edge_dwell(state: &mut Nekoland, output: Entity, y: f64) {
-    let reveal_visible = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::StatusBarReveal>()
-        .is_some_and(|reveal| reveal.visible);
-    let fullscreen = {
-        let world = state.shell.world();
-        world
-            .try_query::<(&TargetStates, &OnOutput)>()
-            .is_some_and(|mut query| {
-                query
-                    .iter(world)
-                    .any(|(states, on)| on.0 == output && states.fullscreen)
-            })
-    };
-    let in_top_edge = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .is_some_and(|config| y <= config.0.gestures.top_edge as f64);
-    if !fullscreen || reveal_visible || !in_top_edge {
-        if state.top_edge_dwell_armed {
-            state
-                .timers
-                .disarm(&nekoland_shell::ops::TimerKey::TopEdgeDwell);
-            state.top_edge_dwell_armed = false;
-        }
-        return;
-    }
-    if !state.top_edge_dwell_armed {
-        state.top_edge_dwell_armed = true;
-        state.arm_timer_after(
-            nekoland_shell::ops::TimerKey::TopEdgeDwell,
-            Duration::from_millis(500),
-        );
-    }
-}
-
-fn pointer_gesture_active(state: &Nekoland) -> bool {
-    state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::policy::PointerGestures>()
-        .is_some_and(|gestures| {
-            gestures
-                .window_drag
-                .is_some_and(|drag| drag.source == nekoland_shell::policy::GestureSource::Pointer)
-                || gestures.divider.is_some_and(|drag| {
-                    drag.source == nekoland_shell::policy::GestureSource::Pointer
-                })
-        })
 }
 
 fn send_owned_pointer(state: &mut Nekoland, pointer: nekoland_shell::policy::OwnedPointer) {
@@ -922,128 +636,85 @@ fn inject_pointer_button(
         action,
         nekoland_ipc::ButtonAction::Press | nekoland_ipc::ButtonAction::Tap
     );
-    if pointer_gesture_active(state) || state.pointer_shell_down {
-        send_pointer_button_action(state, output, point, button, action)?;
-        state.pointer_shell_down = pressed;
-        return Ok(());
+    let owner = state
+        .pointer_owner_down
+        .unwrap_or_else(|| state.shell.pointer_owner(output, point));
+    if pressed {
+        state.pointer_owner_down = Some(owner);
     }
-    let inside_top_bar = state.ui.contains(output, point.x, point.y);
+    match owner {
+        nekoland_shell::TouchOwner::Ui(entity) => {
+            ui_pointer_button(state, entity, point, button, pressed)?;
+            if matches!(action, nekoland_ipc::ButtonAction::Tap) {
+                ui_pointer_button(state, entity, point, button, false)?;
+            }
+        }
+        nekoland_shell::TouchOwner::Client | nekoland_shell::TouchOwner::LockSurface => {
+            forward_pointer_button(state, pointer, button, action)?;
+        }
+        nekoland_shell::TouchOwner::Stage
+        | nekoland_shell::TouchOwner::Gesture
+        | nekoland_shell::TouchOwner::Osk => {
+            send_pointer_button_action(state, output, point, button, action)?;
+        }
+        nekoland_shell::TouchOwner::Dismiss(entity) => {
+            if pressed {
+                state.shell.send(nekoland_shell::policy::Dismiss {
+                    output,
+                    surface: entity,
+                    opened_by: state.ui.last_input(output),
+                });
+            }
+        }
+        nekoland_shell::TouchOwner::TakeOver => {}
+    }
+    if matches!(action, nekoland_ipc::ButtonAction::Tap) || !pressed {
+        state.pointer_owner_down = None;
+    }
+    Ok(())
+}
+
+fn ui_pointer_moved(state: &mut Nekoland, entity: Entity, x: f64, y: f64) -> bool {
+    let Some(local) = state.ui.surface(entity).map(|surface| surface.local(x, y)) else {
+        return false;
+    };
+    state.ui.queue_events(
+        entity,
+        [egui::Event::PointerMoved(local)],
+        ui::InputKind::Pointer,
+    )
+}
+
+fn ui_pointer_button(
+    state: &mut Nekoland,
+    entity: Entity,
+    point: ShellPoint,
+    button: &str,
+    pressed: bool,
+) -> Result<(), String> {
     let egui_button = match button {
         "left" => egui::PointerButton::Primary,
         "right" => egui::PointerButton::Secondary,
         "middle" => egui::PointerButton::Middle,
         other => return Err(format!("unknown button {other}")),
     };
-    if inside_top_bar {
-        pointer_button(state, output, point.x, point.y, egui_button, pressed);
-        if matches!(action, nekoland_ipc::ButtonAction::Tap) {
-            pointer_button(state, output, point.x, point.y, egui_button, false);
-        }
-        return Ok(());
-    }
-    if let Some(entity) = super::ui_surface::hit_popup(state, output, point.x, point.y) {
-        super::ui_surface::pointer_button(
-            state,
-            output,
-            entity,
-            point.x,
-            point.y,
-            egui_button,
-            pressed,
-        );
-        if matches!(action, nekoland_ipc::ButtonAction::Tap) {
-            super::ui_surface::pointer_button(
-                state,
-                output,
-                entity,
-                point.x,
-                point.y,
-                egui_button,
-                false,
-            );
-        }
-        return Ok(());
-    }
-    if button == "left"
-        && pressed
-        && (dismiss_top_bar_menu(state, output)
-            || super::control_center::dismiss_control_center(state, output))
-    {
-        return Ok(());
-    }
-    if button == "left" && pressed && dismiss_top_bar_menu(state, output) {
-        return Ok(());
-    }
-    if button == "left"
-        && pressed
-        && let Some(entity) = state.ui.surface_at(output, point.x, point.y)
-        && is_draggable_title_bar(state, entity)
-    {
-        send_shell_button(state, output, point, button, action)?;
-        return Ok(());
-    }
-    if let Some(entity) = state
-        .pointer_ui
-        .or_else(|| state.ui.surface_at(output, point.x, point.y))
-    {
-        if let Some(local) = state
-            .ui
-            .surface(entity)
-            .map(|surface| surface.local(point.x, point.y))
-        {
-            state.ui.queue_events(
-                entity,
-                [egui::Event::PointerButton {
-                    pos: local,
-                    button: egui_button,
-                    pressed,
-                    modifiers: egui::Modifiers::default(),
-                }],
-                ui::InputKind::Pointer,
-            );
-        }
-        state.pointer_ui = pressed.then_some(entity);
-        return Ok(());
-    }
-    if button == "left"
-        && pressed
-        && state.shell.touch_owner(output, point) == nekoland_shell::TouchOwner::Compositor
-    {
-        send_shell_button(state, output, point, button, action)?;
-        return Ok(());
-    }
-    state.pointer_ui = None;
-    forward_pointer_button(state, pointer, button, action)
-}
-
-fn is_draggable_title_bar(state: &Nekoland, entity: Entity) -> bool {
-    state
+    let Some(local) = state
         .ui
         .surface(entity)
-        .is_some_and(|surface| matches!(surface.key.kind, ui::SurfaceKind::TitleBar(_)))
-        && !matches!(
-            state
-                .ui
-                .widget_at(entity, state.pointer_location.x, state.pointer_location.y),
-            Some(ui::UiAction::CloseWindow(_) | ui::UiAction::MaximizeWindow(_))
-        )
-}
-
-fn send_shell_button(
-    state: &mut Nekoland,
-    output: Entity,
-    point: ShellPoint,
-    button: &str,
-    action: nekoland_ipc::ButtonAction,
-) -> Result<(), String> {
-    send_pointer_button_action(state, output, point, button, action)?;
-    state.pointer_shell_down = matches!(
-        action,
-        nekoland_ipc::ButtonAction::Press | nekoland_ipc::ButtonAction::Tap
+        .map(|surface| surface.local(point.x, point.y))
+    else {
+        return Ok(());
+    };
+    state.ui.queue_events(
+        entity,
+        [egui::Event::PointerButton {
+            pos: local,
+            button: egui_button,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        }],
+        ui::InputKind::Pointer,
     );
-    state
-        .shell
-        .send(nekoland_shell::policy::SystemMsg::KeyPressed);
     Ok(())
 }
 
@@ -1113,35 +784,31 @@ fn inject_pointer_axis(
     dx: f64,
     dy: f64,
 ) {
-    if let Some(entity) = super::ui_surface::hit_popup(
-        state,
-        output,
-        state.pointer_location.x,
-        state.pointer_location.y,
-    ) {
-        super::ui_surface::pointer_axis(state, output, entity, dx, dy);
-        return;
+    let point = state.pointer_location;
+    let owner = state.shell.pointer_owner(output, point);
+    match owner {
+        nekoland_shell::TouchOwner::Ui(entity) => {
+            super::ui_surface::pointer_axis(state, output, entity, dx, dy);
+            return;
+        }
+        nekoland_shell::TouchOwner::Stage
+        | nekoland_shell::TouchOwner::Gesture
+        | nekoland_shell::TouchOwner::Osk => {
+            send_owned_pointer(
+                state,
+                nekoland_shell::policy::OwnedPointer::Axis {
+                    output,
+                    delta: ShellPoint::new(dx, dy),
+                },
+            );
+            return;
+        }
+        nekoland_shell::TouchOwner::Dismiss(_) | nekoland_shell::TouchOwner::TakeOver => return,
+        nekoland_shell::TouchOwner::Client | nekoland_shell::TouchOwner::LockSurface => {}
     }
     state
         .shell
         .send(nekoland_shell::policy::SystemMsg::KeyPressed);
-    let point = state.pointer_location;
-    if state.ui.contains(output, point.x, point.y) {
-        pointer_axis(state, output, dx, dy);
-        return;
-    }
-    let hit = state.ui.surface_at(output, point.x, point.y);
-    let over_window = window_at_point(state, output, point).is_some();
-    if hit.is_none() && !over_window {
-        send_owned_pointer(
-            state,
-            nekoland_shell::policy::OwnedPointer::Axis {
-                output,
-                delta: ShellPoint::new(dx, dy),
-            },
-        );
-        return;
-    }
     let time = InputTime::from_millis(millis_u32(state.clock_now()));
     let mut frame = AxisFrame::new(time);
     frame.axis = (dx, dy);

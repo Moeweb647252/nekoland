@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align2, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use nekoland_shell::{UiAction, system::Notification, ui::Density};
 
 use crate::{Metrics, Theme, Widget};
@@ -70,6 +72,9 @@ pub fn paint_notification_center(
     track_hover: bool,
 ) {
     let _ = track_hover;
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        clicked.push(UiAction::CloseNotificationCenter);
+    }
     let metrics = Metrics::of(density);
     let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
     ui.painter()

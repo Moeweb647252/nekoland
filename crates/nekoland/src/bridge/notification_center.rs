@@ -300,38 +300,3 @@ fn notification_center_elements(
         elements: vec![NekoElement::Texture(element)],
     })
 }
-
-pub(super) fn dismiss_notification_center(state: &mut Nekoland, output: Entity) -> bool {
-    let open = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::NotificationPanel>()
-        .is_some_and(|panel| panel.open || panel.progress > 0.0);
-    if open {
-        let opened_by = state.ui.last_input(output);
-        state.shell.send(nekoland_shell::policy::UiActionMsg {
-            output,
-            surface: None,
-            opened_by,
-            action: ui::UiAction::CloseNotificationCenter,
-        });
-    }
-    open
-}
-
-pub(super) fn dismiss_notification_center_at(
-    state: &mut Nekoland,
-    output: Entity,
-    x: f64,
-    y: f64,
-) -> bool {
-    let open = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::NotificationPanel>()
-        .is_some_and(|panel| panel.open);
-    if !open || state.ui.surface_at(output, x, y).is_some() {
-        return false;
-    }
-    dismiss_notification_center(state, output)
-}

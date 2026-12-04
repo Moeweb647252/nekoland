@@ -41,7 +41,7 @@ use nekoland_shell::{
     geometry::{Point as ShellPoint, Rect as ShellRect, Size as ShellSize},
     gesture::{TouchPhase, TouchSlot},
     ops::TimerKey,
-    stage::{Side, StageKind, StageMode},
+    stage::{StageKind, StageMode},
     ui,
 };
 
@@ -98,8 +98,8 @@ pub(crate) use dbus_bridge::{
 };
 pub(crate) use debug_runtime::DebugRuntime;
 use frame::{visible_layers, visible_windows, window_content_offset};
+use gesture::note_window_interaction;
 pub(crate) use gesture::{focus_under, tablet_focus_under};
-use gesture::{note_window_interaction, window_at_point};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{handle_key_binding, inject, inject_pointer, process_input_event};
@@ -107,14 +107,14 @@ use input::{inject_sensor, millis_u32};
 pub(crate) use input_state::InputState;
 use launchpad::build_launchpad;
 use notification::apply_notification;
-use notification_center::{build_notification_center, dismiss_notification_center_at};
+use notification_center::build_notification_center;
 pub(crate) use ops::apply_update;
 use osd::build_osd;
 use osk::build_osk;
 pub(crate) use osk_bridge::{apply_osk_outcome, osk_long_press};
 pub(crate) use output_init::{OutputsInit, create_outputs};
 pub(crate) use output_runtime::OutputRuntime;
-use power_bridge::{apply_slider, confirm_lock_after_render, set_backlight};
+use power_bridge::{confirm_lock_after_render, set_backlight};
 pub(crate) use power_bridge::{locker_configured, start_locker};
 use power_dialog::build_power_dialog;
 pub(crate) use power_state::{LockRuntime, PowerState};
@@ -134,11 +134,7 @@ use top_bar::build_top_bar;
 use touch::inject_touch;
 pub(crate) use transaction_state::{PendingRotation, RotationSnapshot, TransactionRuntime};
 pub(crate) use ui_actions::process_pending_ui_actions;
-use ui_actions::{dismiss_top_bar_menu, perform_ui_action};
-pub(crate) use ui_input::{
-    key_event, pointer_axis, pointer_button, pointer_moved, switch_top_bar_menu, text_event,
-    touch_event, touch_long_press,
-};
+pub(crate) use ui_input::{key_event_to, text_event_to, touch_long_press};
 pub(crate) use window::{
     close_window, finish_pending_rotation, focus_window, move_window, request_rotation,
     rotate_output, set_fullscreen, set_output_power, update_foreign_toplevel,
@@ -168,9 +164,6 @@ pub struct PendingPresentation {
 
 #[derive(Default)]
 pub struct TouchGestures {
-    ignored: HashSet<TouchSlot>,
-    active: HashSet<TouchSlot>,
-    multi: HashSet<TouchSlot>,
     forwarded: HashSet<TouchSlot>,
 }
 

@@ -31,6 +31,59 @@ fn shell_update_is_the_only_dispatch_entry() {
 }
 
 #[test]
+fn ui_action_messages_only_come_from_egui_output_conversion() {
+    let mut sources = Vec::new();
+    source_texts(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut sources,
+    );
+    let mut hits = Vec::new();
+    for source in &sources {
+        for line in source.lines() {
+            if line.contains("UiActionMsg {") {
+                hits.push(line.trim().to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        hits.len(),
+        1,
+        "UiActionMsg must only be constructed by the egui output conversion: {hits:?}"
+    );
+}
+
+#[test]
+fn touch_gestures_only_track_client_forwarding() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bridge/mod.rs"),
+    )
+    .expect("read bridge/mod.rs");
+    let start = source
+        .find("pub struct TouchGestures")
+        .expect("TouchGestures");
+    let end = source[start..]
+        .find('}')
+        .map(|offset| start + offset)
+        .expect("end of TouchGestures");
+    let fields: Vec<&str> = source[start..end]
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            (!line.is_empty()
+                && !line.starts_with("pub struct")
+                && !line.starts_with('#')
+                && !line.starts_with("//"))
+            .then_some(line)
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        vec!["forwarded: HashSet<TouchSlot>,"],
+        "bin touch gestures must only remember which contacts were forwarded to clients"
+    );
+}
+
+#[test]
 fn touch_drag_moves_the_window_and_idle_stops_rendering() {
     let compositor = common::Compositor::start_with_output(&[], "640x480@60:touch").unwrap();
     let client = common::ensure_testclient_by_name("toplevel").unwrap();

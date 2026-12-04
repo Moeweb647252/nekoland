@@ -603,6 +603,10 @@ fn surfaces_share_one_painter_and_keep_their_glyphs() {
 
     tap_ui_action(&compositor, &dump, "system", 0.5, 1);
     let dump = wait_for_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+    });
+    tap_ui_action(&compositor, &dump, "system", 0.5, 2);
+    let dump = wait_for_json(&compositor, |dump| {
         dump["top_bar_menu"]["open"].as_str() == Some("System")
     });
     compositor.clock_advance(16).unwrap();

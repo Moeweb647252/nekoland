@@ -282,7 +282,7 @@ mod tests {
                 pos: point,
                 output,
                 time: std::time::Duration::from_millis(10),
-                owner: crate::TouchOwner::Compositor,
+                owner: crate::TouchOwner::Osk,
             });
             app.update();
         }

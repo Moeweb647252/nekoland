@@ -7,18 +7,6 @@ pub(crate) fn process_pending_ui_actions(state: &mut Nekoland) {
     }
 }
 
-pub(super) fn dismiss_top_bar_menu(state: &mut Nekoland, output: Entity) -> bool {
-    let open = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ui::TopBarMenu>()
-        .is_some_and(|menu| menu.open.is_some());
-    if open {
-        perform_ui_action(state, output, ui::UiAction::CloseTopBarMenu);
-    }
-    open
-}
-
 pub(crate) fn perform_ui_action(state: &mut Nekoland, output: Entity, action: ui::UiAction) {
     let opened_by = state.ui.last_input(output);
     state.shell.send(nekoland_shell::policy::UiActionMsg {

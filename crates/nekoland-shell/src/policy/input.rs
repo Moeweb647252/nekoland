@@ -20,7 +20,7 @@ use crate::{
 use super::{
     CanvasPan, DividerDrag, EdgeGesture, GestureSource, MultiFingerDrag, OutputGesture,
     OutputGestureKind, OwnedPointer, OwnedTouch, PointerGestures, StageCmd, SwipeMsg,
-    TouchpadState, WindowDrag, WindowDragKind, recognizer,
+    ThumbnailDrag, TouchpadState, WindowDrag, WindowDragKind, recognizer,
 };
 
 #[derive(Message, Debug, Clone, PartialEq)]
@@ -57,6 +57,13 @@ pub enum InputCmd {
     ShowSystemMsg(super::SystemMsg),
 }
 
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct Dismiss {
+    pub output: Entity,
+    pub surface: Entity,
+    pub opened_by: crate::ui::InputKind,
+}
+
 #[derive(SystemParam)]
 pub struct TouchParams<'w, 's> {
     touches: MessageReader<'w, 's, OwnedTouch>,
@@ -86,6 +93,15 @@ pub struct TouchParams<'w, 's> {
         ),
     >,
     stacking: Query<'w, 's, (Entity, &'static Stacking)>,
+    thumbnails: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static crate::components::ThumbnailRect,
+            &'static OnOutput,
+        ),
+    >,
     stage_cmds: MessageWriter<'w, StageCmd>,
     layout_cmds: MessageWriter<'w, LayoutCmd>,
     input_cmds: MessageWriter<'w, InputCmd>,
@@ -144,6 +160,7 @@ pub fn begin_touch_gestures(params: TouchParams) {
         areas,
         windows,
         stacking,
+        thumbnails,
         mut stage_cmds,
         mut layout_cmds,
         mut input_cmds,
@@ -166,10 +183,40 @@ pub fn begin_touch_gestures(params: TouchParams) {
             &areas,
             &windows,
             &stacking,
+            &thumbnails,
             &mut stage_cmds,
             &mut layout_cmds,
             &mut input_cmds,
         );
+    }
+}
+
+pub fn dismiss_on_touch(
+    mut dismissals: MessageReader<Dismiss>,
+    surfaces: Query<&crate::ui::UiSurface>,
+    mut ui_actions: MessageWriter<super::UiActionMsg>,
+) {
+    for dismissal in dismissals.read() {
+        let Ok(surface) = surfaces.get(dismissal.surface) else {
+            continue;
+        };
+        let action = match surface.kind {
+            crate::ui::SurfaceKind::Menu(_) => crate::ui::UiAction::CloseTopBarMenu,
+            crate::ui::SurfaceKind::ControlCenter => crate::ui::UiAction::CloseControlCenter,
+            crate::ui::SurfaceKind::NotificationCenter => {
+                crate::ui::UiAction::CloseNotificationCenter
+            }
+            crate::ui::SurfaceKind::Launchpad => crate::ui::UiAction::CloseLaunchpad,
+            crate::ui::SurfaceKind::PowerDialog => crate::ui::UiAction::ClosePowerMenu,
+            crate::ui::SurfaceKind::Switcher => crate::ui::UiAction::CloseSwitcher,
+            _ => continue,
+        };
+        ui_actions.write(super::UiActionMsg {
+            output: dismissal.output,
+            surface: Some(dismissal.surface),
+            opened_by: dismissal.opened_by,
+            action,
+        });
     }
 }
 
@@ -196,6 +243,7 @@ fn begin_touch(
         Option<&SizeHints>,
     )>,
     stacking: &Query<(Entity, &Stacking)>,
+    thumbnails: &Query<(Entity, &crate::components::ThumbnailRect, &OnOutput)>,
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
@@ -220,6 +268,16 @@ fn begin_touch(
         return;
     }
     if active_len >= 2 {
+        return;
+    }
+    if let Some(window) = thumbnail_at(thumbnails, touch.output, touch.pos) {
+        output_gesture.kind = OutputGestureKind::Thumbnail(ThumbnailDrag {
+            slot: touch.slot,
+            window,
+            start: touch.pos,
+            started: touch.time,
+        });
+        pointer.touchpad = None;
         return;
     }
     let input = TouchSample {
@@ -289,6 +347,18 @@ fn begin_touch(
             moved: false,
         });
     }
+}
+
+fn thumbnail_at(
+    thumbnails: &Query<(Entity, &crate::components::ThumbnailRect, &OnOutput)>,
+    output: Entity,
+    point: Point,
+) -> Option<Entity> {
+    thumbnails
+        .iter()
+        .filter(|(_, rect, on)| on.0 == output && rect.0.contains(point))
+        .max_by_key(|(entity, _, _)| *entity)
+        .map(|(entity, _, _)| entity)
 }
 
 fn touch_display(
@@ -789,6 +859,7 @@ pub fn end_touch_gestures(params: TouchParams) {
         areas,
         windows,
         stacking: _,
+        thumbnails: _,
         mut stage_cmds,
         mut layout_cmds,
         mut input_cmds,
@@ -958,6 +1029,10 @@ fn finish_gesture(
         OutputGestureKind::Divider(drag) if drag.source == GestureSource::Touch(touch.slot) => {
             finish_divider_drag(drag, stages, areas, stage_cmds);
         }
+        OutputGestureKind::Thumbnail(drag) if drag.slot == touch.slot => {
+            output_gesture.kind = OutputGestureKind::Idle;
+            let _ = (drag, modes, areas, windows, stage_cmds);
+        }
         OutputGestureKind::Edge(EdgeGesture::Bottom { slot, mut gesture })
             if slot == touch.slot =>
         {
@@ -1016,6 +1091,81 @@ fn finish_gesture(
     }
 }
 
+pub fn end_thumbnail_gestures(
+    mut touches: MessageReader<OwnedTouch>,
+    gestures: Query<&OutputGesture>,
+    thumbnails: Query<(Entity, &crate::components::ThumbnailRect, &OnOutput)>,
+    areas: Query<&WorkArea>,
+    stages: Query<&OutputStage>,
+    mut stage_cmds: MessageWriter<StageCmd>,
+    mut input_cmds: MessageWriter<InputCmd>,
+) {
+    for touch in touches.read() {
+        if !matches!(touch.phase, TouchPhase::Up) {
+            continue;
+        }
+        let Ok(gesture) = gestures.get(touch.output) else {
+            continue;
+        };
+        let OutputGestureKind::Thumbnail(drag) = &gesture.kind else {
+            continue;
+        };
+        if drag.slot != touch.slot {
+            continue;
+        }
+        let delta = touch.pos - drag.start;
+        let distance = (delta.x * delta.x + delta.y * delta.y).sqrt();
+        let elapsed = touch
+            .time
+            .saturating_sub(drag.started)
+            .as_secs_f64()
+            .max(0.001);
+        let thumb_height = thumbnails
+            .iter()
+            .find(|(entity, ..)| *entity == drag.window)
+            .map_or(100.0, |(_, rect, _)| rect.0.height);
+        if delta.y < 0.0 && (delta.y.abs() >= thumb_height * 0.3 || delta.y / elapsed < -1000.0) {
+            input_cmds.write(InputCmd::Op(Op::CloseWindow(drag.window)));
+        } else if distance <= 10.0 {
+            stage_cmds.write(StageCmd::OpenFromOverview {
+                output: touch.output,
+                window: drag.window,
+            });
+        } else if let Ok(area) = areas.get(touch.output).map(|area| area.0) {
+            let left_edge = area.x + area.width * 0.15;
+            let right_edge = area.x + area.width * 0.85;
+            if touch.pos.x <= left_edge || touch.pos.x >= right_edge {
+                let dragged_left = touch.pos.x <= left_edge;
+                let foreground = stages.get(touch.output).ok().and_then(|stage| {
+                    if let crate::stage::StageMode::Overview { from } = &stage.0.mode {
+                        from.focused()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(foreground) = foreground.filter(|window| *window != drag.window) {
+                    let (first, second, focused) = if dragged_left {
+                        (drag.window, foreground, Side::First)
+                    } else {
+                        (foreground, drag.window, Side::Second)
+                    };
+                    stage_cmds.write(StageCmd::RestoreSplitFromOverview {
+                        output: touch.output,
+                        first,
+                        second,
+                        ratio: crate::stage::Ratio::ONE_HALF,
+                        focused,
+                    });
+                } else {
+                    stage_cmds.write(StageCmd::OpenFromOverview {
+                        output: touch.output,
+                        window: drag.window,
+                    });
+                }
+            }
+        }
+    }
+}
 #[allow(clippy::too_many_arguments)]
 pub fn handle_pointer_gestures(
     mut pointers: MessageReader<OwnedPointer>,
@@ -1271,6 +1421,15 @@ pub fn update_banner_hover(
                 std::time::Duration::from_secs(5),
             ));
         }
+    }
+}
+
+pub fn ingest_pointer_position(
+    mut positions: MessageReader<super::PointerAt>,
+    mut gestures: ResMut<PointerGestures>,
+) {
+    if let Some(position) = positions.read().last() {
+        gestures.pointer = Some((position.output, position.pos));
     }
 }
 
@@ -1778,7 +1937,7 @@ mod tests {
             pos,
             output,
             time: std::time::Duration::from_millis(10),
-            owner: crate::TouchOwner::Compositor,
+            owner: crate::TouchOwner::Stage,
         }
     }
 

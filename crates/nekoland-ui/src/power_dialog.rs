@@ -1,6 +1,8 @@
 use std::hash::{Hash, Hasher};
 
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align2, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use nekoland_shell::{
     UiAction,
     ui::{Density, PowerAction},
@@ -34,8 +36,28 @@ pub fn paint_power_dialog(
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
 ) {
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        clicked.push(UiAction::CancelPower);
+    }
     let metrics = Metrics::of(view.density);
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
+    let panel = if view.confirm.is_some() {
+        centered_panel(screen, 360.0, 190.0)
+    } else {
+        centered_panel(screen, 420.0, 190.0)
+    };
+    let background = ui.interact(
+        screen,
+        Id::unique("power-dialog-background"),
+        Sense::click(),
+    );
+    if background.clicked()
+        && ui
+            .input(|input| input.pointer.interact_pos())
+            .is_some_and(|position| !panel.contains(position))
+    {
+        clicked.push(UiAction::CancelPower);
+    }
     let painter = ui.painter().clone();
     painter.rect_filled(screen, 0, egui::Color32::from_black_alpha(150));
     if let Some(action) = view.confirm {

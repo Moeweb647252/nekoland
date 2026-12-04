@@ -32,35 +32,6 @@ pub(super) fn window_is_on_stage(
     }
 }
 
-pub(super) fn window_at_point(
-    state: &Nekoland,
-    output: Entity,
-    point: ShellPoint,
-) -> Option<Entity> {
-    let world = state.shell.world();
-    let mut windows: Vec<(Entity, u32)> = world
-        .iter_entities()
-        .filter_map(|entity| {
-            let entity = entity.id();
-            let on_output = world.get::<OnOutput>(entity)?;
-            world.get::<nekoland_shell::components::Window>(entity)?;
-            let rect = world.get::<LayoutRect>(entity)?;
-            if on_output.0 != output || !window_is_on_stage(world, output, entity) {
-                return None;
-            }
-            if !ShellRect::new(rect.0.x, rect.0.y, rect.0.width, rect.0.height).contains(point) {
-                return None;
-            }
-            let stack = world
-                .get::<Stacking>(entity)
-                .map_or(0, |stacking| stacking.0);
-            Some((entity, stack))
-        })
-        .collect();
-    windows.sort_by_key(|(entity, stack)| (*stack, *entity));
-    windows.last().map(|(entity, _)| *entity)
-}
-
 pub(crate) fn pointer_motion_from_touchpad(state: &mut Nekoland, output: Entity, dx: f64, dy: f64) {
     let Some(focus) = focus_under(
         state,

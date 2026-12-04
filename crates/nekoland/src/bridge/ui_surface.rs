@@ -1,20 +1,4 @@
 use super::*;
-use nekoland_shell::ui::SurfaceKind;
-
-pub(super) fn hit_popup(state: &Nekoland, output: Entity, x: f64, y: f64) -> Option<Entity> {
-    state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ui::TopBarMenu>()
-        .and_then(|menu| menu.open)
-        .and_then(|kind| {
-            state
-                .ui
-                .surface_for(output, SurfaceKind::Menu(kind))
-                .filter(|surface| surface.contains(x, y))
-                .map(|surface| surface.entity)
-        })
-}
 
 pub(super) fn queue_events(
     state: &mut Nekoland,
@@ -57,28 +41,6 @@ pub(super) fn queue_events(
     state
         .ui
         .queue_events(entity, events.into_iter().map(localize), input)
-}
-
-pub(super) fn pointer_button(
-    state: &mut Nekoland,
-    _output: Entity,
-    entity: Entity,
-    x: f64,
-    y: f64,
-    button: egui::PointerButton,
-    pressed: bool,
-) {
-    queue_events(
-        state,
-        entity,
-        [egui::Event::PointerButton {
-            pos: egui::pos2(x as f32, y as f32),
-            button,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        }],
-        nekoland_shell::ui::InputKind::Pointer,
-    );
 }
 
 pub(super) fn pointer_axis(
