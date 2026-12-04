@@ -796,7 +796,9 @@ fn private_dbus_orientation_rotates_output() {
     let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
     control(&dbus.address, &["SetOrientation", "s", "left-up"]);
     let outputs = compositor
-        .wait_for_outputs(|outputs| outputs[0].transform == "90")
+        .wait_for_outputs(|outputs| {
+            outputs[0].transform == "90" && outputs[0].work_area.to_array() == [0, 28, 480, 612]
+        })
         .unwrap();
     assert_eq!(outputs[0].mode, "640x480@60");
     assert_eq!(outputs[0].work_area.to_array(), [0, 28, 480, 612]);
