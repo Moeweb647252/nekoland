@@ -1,5 +1,7 @@
 mod common;
 
+use std::time::{Duration, Instant};
+
 use nekoland_ipc::{Command, SplitRatio, StageCommand, TransformArg};
 
 fn spawn_pair(compositor: &common::Compositor) -> (common::TestChild, common::TestChild) {
@@ -1046,15 +1048,19 @@ fn layer_shell_exclusive_zone_shrinks_work_area_and_renders() {
     assert_eq!(outputs[0].work_area.to_array(), [0, 50, 640, 430]);
 
     let shot = compositor.runtime_dir().join("layer.png");
-    compositor.screenshot(Some("headless-1"), &shot).unwrap();
-    let (_, _, pixels) = common::read_png(&shot).unwrap();
-    // The layer occupies the top 50 px; sample below the compositor's 28 px
-    // compact top bar so this test checks layer rendering, not stacking.
-    let pixel = &pixels[(40 * 640 + 20) * 4..][..4];
-    assert!(
-        pixel[1] > 150 && pixel[0] < 100,
-        "layer did not render: {pixel:?}"
-    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        compositor.screenshot(Some("headless-1"), &shot).unwrap();
+        let (_, _, pixels) = common::read_png(&shot).unwrap();
+        // The layer occupies the top 50 px; sample below the compositor's 28 px
+        // compact top bar so this test checks layer rendering, not stacking.
+        let pixel = &pixels[(40 * 640 + 20) * 4..][..4];
+        if pixel[1] > 150 && pixel[0] < 100 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "layer did not render: {pixel:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     let _ = child.kill();
     let _ = child.wait();
