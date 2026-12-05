@@ -29,7 +29,7 @@ use smithay::{
         touch::{DownEvent, MotionEvent as TouchMotionEvent, UpEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Physical, Point, Rectangle, Serial, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Serial, Size, Transform},
     wayland::{seat::WaylandFocus, shell::wlr_layer::Layer as LayerShellLayer},
 };
 
@@ -154,10 +154,15 @@ use window_list::build_window_list;
 
 const ROTATION_SNAPSHOT_FADE: Duration = Duration::from_millis(220);
 
+mod clipped_surface;
+use clipped_surface::ClippedSurfaceRenderElement;
+
 smithay::backend::renderer::element::render_elements! {
     pub NekoElement<=GlesRenderer>;
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
     Scaled = RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    Clipped = ClippedSurfaceRenderElement,
+    ClippedScaled = RescaleRenderElement<ClippedSurfaceRenderElement>,
     Texture = TextureRenderElement<GlesTexture>,
     Title = RescaleRenderElement<RelocateRenderElement<TextureRenderElement<GlesTexture>>>,
     TextureClipped = CropRenderElement<TextureRenderElement<GlesTexture>>,

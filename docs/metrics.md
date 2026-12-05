@@ -836,3 +836,29 @@ accept/read/flush 轮次不算空闲唤醒。
   `0c1b6c5c316e0d3a561587471d384d216be12cba0f462a735c314aa24f9c70a5`。
   这轮没有在真机上复测多输出（设备只有一个 DSI 输出）和 KDE 装饰客户端；
   对应行为由 headless 集成测试覆盖。
+
+## U3-4 窗口圆角 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 新增 `bridge/clipped_surface.rs`：按 04 §9 用 `compile_custom_texture_shader`
+  编译 SDF 圆角纹理 shader，按 niri `ClippedSurfaceRenderElement` 的坐标映射
+  处理 buffer transform、viewporter src 和缩放。集成到 `push_scene_windows`：
+  - `Decoration::Server` 且非全屏、非子对话框：只裁客户端内容下面两个角；
+  - `Decoration::Client`：裁四个角；
+  - 全屏窗口直接使用原始 `WaylandSurfaceRenderElement`，不包裁剪（R-RENDER-3）；
+  - 动画期间和窗口内容使用同一个 `RescaleRenderElement`，圆角跟随缩放。
+- 右下角抓手和缩放判定区原有实现保留；抓手仍是不开 egui 界面块的静态纹理。
+- 新增 m3 截图测试：
+  `client_decorated_windows_round_all_four_corners`、
+  `server_decorated_windows_round_only_the_content_bottom_corners`、
+  `fullscreen_windows_are_not_corner_clipped`。截图保存在
+  `target/test-artifacts/round-client.png`、`round-server.png`、
+  `round-fullscreen.png`，已人工查看。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  通过；`cargo test --workspace --no-fail-fast` 通过，共 `287` 个测试
+  （单元 `25`、m0 `17`、m2 `24`、m3 `27`、m4 `8`、m5 `25`、m6 `10`、
+  u0 `4`、config `10`、ipc `9`、shell `120`、ui `8`）。

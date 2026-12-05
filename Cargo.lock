@@ -1578,6 +1578,7 @@ dependencies = [
  "egui_glow",
  "fontdb",
  "futures-util",
+ "glam",
  "glow",
  "jiff",
  "libc",

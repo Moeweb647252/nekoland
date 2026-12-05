@@ -62,6 +62,14 @@ struct FrameDelivery<'a> {
     frames_rendered: u64,
 }
 
+const WINDOW_CORNER_RADIUS: f64 = 10.0;
+
+struct WindowContent<'a> {
+    geometry: Rectangle<f64, Logical>,
+    radius: [f32; 4],
+    program: Option<&'a smithay::backend::renderer::gles::GlesTexProgram>,
+}
+
 #[derive(Clone, Copy)]
 enum LayerGroup {
     Background,
@@ -357,19 +365,7 @@ fn push_scene_windows(
     title_bars: Vec<TitleBarFrame>,
     top_bar: Vec<NekoElement>,
 ) {
-    let touchscreen = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::components::InputDevices>()
-        .is_some_and(|devices| {
-            visuals.windows.iter().any(|(window, _, _, _, _)| {
-                state
-                    .shell
-                    .world()
-                    .get::<OnOutput>(*window)
-                    .is_some_and(|on| devices.touchscreens.values().any(|mapped| *mapped == on.0))
-            })
-        });
+    let touchscreen = windows_have_touchscreen(state, visuals);
     let grips = grip_elements(state, &visuals.windows, visuals.scale, touchscreen);
     let Nekoland {
         backend,
@@ -379,6 +375,10 @@ fn push_scene_windows(
     } = state;
     let ui = &runtime.ui;
     let modal_dim_buffer = &ui.modal_dim_buffer;
+    let clipped_surface = ui
+        .effects
+        .as_ref()
+        .and_then(|effects| effects.clipped_surface().cloned());
     let renderer = backend.renderer();
     let scale = visuals.scale;
     let mut modal_dim_drawn = false;
@@ -415,6 +415,8 @@ fn push_scene_windows(
             ((outer_x + content_offset.x) * scale).round() as i32,
             ((outer_y + content_offset.y) * scale).round() as i32,
         ));
+        let content_geometry =
+            window_content_geometry(shell.world(), *window_entity, *rect, outer_x, outer_y);
         let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
             content_location,
@@ -426,17 +428,21 @@ fn push_scene_windows(
             ((outer_x + rect.width * 0.5) * scale).round() as i32,
             ((outer_y + rect.height * 0.5) * scale).round() as i32,
         ));
-        if (visual.scale - 1.0).abs() > f64::EPSILON {
-            elements.extend(rendered.into_iter().map(|element| {
-                NekoElement::from(RescaleRenderElement::from_element(
-                    element,
-                    origin,
-                    visual.scale,
-                ))
-            }));
-        } else {
-            elements.extend(rendered.into_iter().map(NekoElement::from));
-        }
+        let corner_radius = clipped_surface.as_ref().map_or([0.0; 4], |_| {
+            window_corner_radius(shell.world(), *window_entity, content_geometry)
+        });
+        push_window_content(
+            elements,
+            rendered,
+            *visual,
+            scale,
+            origin,
+            WindowContent {
+                geometry: content_geometry,
+                radius: corner_radius,
+                program: clipped_surface.as_ref(),
+            },
+        );
         if let Some(title) = title_bars.remove(window_entity) {
             let relocated = RelocateRenderElement::from_element(
                 title,
@@ -452,6 +458,116 @@ fn push_scene_windows(
     }
     elements.extend(grips);
     elements.extend(top_bar);
+}
+
+fn windows_have_touchscreen(state: &Nekoland, visuals: &FrameVisuals) -> bool {
+    state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::components::InputDevices>()
+        .is_some_and(|devices| {
+            visuals.windows.iter().any(|(window, _, _, _, _)| {
+                state
+                    .shell
+                    .world()
+                    .get::<OnOutput>(*window)
+                    .is_some_and(|on| devices.touchscreens.values().any(|mapped| *mapped == on.0))
+            })
+        })
+}
+
+fn push_window_content(
+    elements: &mut Vec<NekoElement>,
+    rendered: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    visual: Visual,
+    scale: f64,
+    origin: Point<i32, Physical>,
+    content: WindowContent<'_>,
+) {
+    if let Some(program) = content.program
+        && content.radius != [0.0; 4]
+    {
+        let clipped = rendered.into_iter().map(|element| {
+            ClippedSurfaceRenderElement::new(
+                element,
+                Scale::from(scale),
+                content.geometry,
+                program.clone(),
+                content.radius,
+            )
+        });
+        if (visual.scale - 1.0).abs() > f64::EPSILON {
+            elements.extend(clipped.map(|element| {
+                NekoElement::ClippedScaled(RescaleRenderElement::from_element(
+                    element,
+                    origin,
+                    visual.scale,
+                ))
+            }));
+        } else {
+            elements.extend(clipped.map(NekoElement::Clipped));
+        }
+    } else if (visual.scale - 1.0).abs() > f64::EPSILON {
+        elements.extend(rendered.into_iter().map(|element| {
+            NekoElement::from(RescaleRenderElement::from_element(
+                element,
+                origin,
+                visual.scale,
+            ))
+        }));
+    } else {
+        elements.extend(rendered.into_iter().map(NekoElement::from));
+    }
+}
+
+fn window_corner_radius(
+    world: &bevy_ecs::prelude::World,
+    entity: Entity,
+    geometry: Rectangle<f64, Logical>,
+) -> [f32; 4] {
+    let fullscreen = world
+        .get::<TargetStates>(entity)
+        .is_some_and(|states| states.fullscreen);
+    if fullscreen {
+        return [0.0; 4];
+    }
+    let parented = world.get::<ParentWindow>(entity).is_some();
+    let server = world
+        .get::<Decoration>(entity)
+        .is_some_and(|decoration| *decoration == Decoration::Server)
+        && !parented;
+    let radius = WINDOW_CORNER_RADIUS
+        .min(geometry.size.w * 0.5)
+        .min(geometry.size.h * 0.5) as f32;
+    if server {
+        [0.0, 0.0, radius, radius]
+    } else {
+        [radius; 4]
+    }
+}
+
+fn window_content_geometry(
+    world: &bevy_ecs::prelude::World,
+    entity: Entity,
+    rect: ShellRect,
+    outer_x: f64,
+    outer_y: f64,
+) -> Rectangle<f64, Logical> {
+    let offset = window_content_offset(world, entity, rect);
+    let available = ShellSize::new(
+        (rect.width - offset.x).max(1.0),
+        (rect.height - offset.y).max(1.0),
+    );
+    let size = world
+        .get::<ClientSize>(entity)
+        .map(|client| client.0)
+        .filter(|size| size.width > 0.0 && size.height > 0.0)
+        .map(|size| size.min(available))
+        .unwrap_or(available);
+    Rectangle::new(
+        Point::from((outer_x + offset.x, outer_y + offset.y)),
+        Size::from((size.width.max(1.0), size.height.max(1.0))),
+    )
 }
 
 fn push_snap_preview(

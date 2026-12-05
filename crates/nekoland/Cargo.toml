@@ -14,6 +14,7 @@ egui.workspace = true
 egui_glow.workspace = true
 fontdb.workspace = true
 futures-util.workspace = true
+glam.workspace = true
 glow.workspace = true
 jiff.workspace = true
 libc.workspace = true

@@ -35,6 +35,58 @@ fn advance_and_render(compositor: &Compositor, ms: u64) {
     panic!("compositor did not render after advancing the clock");
 }
 
+fn settle(compositor: &Compositor, ms: u64) {
+    let rendered = |compositor: &Compositor| {
+        compositor
+            .stats()
+            .unwrap()
+            .frames
+            .values()
+            .map(|frame| frame.rendered)
+            .sum::<u64>()
+    };
+    for _ in 0..ms.div_ceil(16) {
+        let before = rendered(compositor);
+        compositor.clock_advance(16).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        while Instant::now() < deadline {
+            if rendered(compositor) > before {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+fn content_bounds(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    is_content: impl Fn(u8, u8, u8) -> bool,
+) -> Option<(i32, i32, i32, i32)> {
+    let mut bounds: Option<(i32, i32, i32, i32)> = None;
+    for y in 0..height {
+        for x in 0..width {
+            let offset = ((y * width + x) * 4) as usize;
+            let [r, g, b, _] = &pixels[offset..offset + 4] else {
+                continue;
+            };
+            if !is_content(*r, *g, *b) {
+                continue;
+            }
+            let x = x as i32;
+            let y = y as i32;
+            bounds = Some(match bounds {
+                Some((left, top, right, bottom)) => {
+                    (left.min(x), top.min(y), right.max(x), bottom.max(y))
+                }
+                None => (x, y, x, y),
+            });
+        }
+    }
+    bounds
+}
+
 #[test]
 fn canvas_matches_golden() {
     let compositor = Compositor::start(&[]).unwrap();
@@ -97,6 +149,183 @@ fn touch_output_shows_a_resize_grip_on_floating_windows() {
     assert!(
         grip_visible,
         "touch output did not draw the resize grip at the window corner"
+    );
+}
+
+#[test]
+fn client_decorated_windows_round_all_four_corners() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.round-client",
+                "--title",
+                "Round",
+                "--decoration",
+                "none",
+                "--color",
+                "220,30,30,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.round-client")
+        })
+        .unwrap();
+    settle(&compositor, 1_000);
+    let shot = compositor.runtime_dir().join("round-client.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/round-client.png"),
+    )
+    .unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let pixel = |x: i32, y: i32| {
+        let offset = ((y as u32 * width + x as u32) * 4) as usize;
+        let [r, g, b, _] = &pixels[offset..offset + 4] else {
+            panic!("pixel ({x}, {y}) outside the screenshot");
+        };
+        (*r, *g, *b)
+    };
+    let is_content = |(r, g, b): (u8, u8, u8)| r > 150 && g < 90 && b < 90;
+    let (left, top, right, bottom) =
+        content_bounds(width, height, &pixels, |r, g, b| is_content((r, g, b)))
+            .expect("client-decorated content did not render");
+
+    assert!(
+        is_content(pixel(left + 5, top + 5)),
+        "upper-left corner was clipped too far"
+    );
+    assert!(
+        is_content(pixel(right - 5, top + 5)),
+        "upper-right corner was clipped too far"
+    );
+    assert!(
+        is_content(pixel(left + 5, bottom - 5)),
+        "lower-left corner was clipped too far"
+    );
+    assert!(
+        is_content(pixel(right - 5, bottom - 5)),
+        "lower-right corner was clipped too far"
+    );
+    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        assert!(
+            !is_content(pixel(x, y)),
+            "client-decorated window corner ({x}, {y}) was not rounded"
+        );
+    }
+}
+
+#[test]
+fn server_decorated_windows_round_only_the_content_bottom_corners() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.round-server",
+                "--title",
+                "Round Server",
+                "--color",
+                "220,30,30,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.round-server")
+        })
+        .unwrap();
+    settle(&compositor, 1_000);
+    let shot = compositor.runtime_dir().join("round-server.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/round-server.png"),
+    )
+    .unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let pixel = |x: i32, y: i32| {
+        let offset = ((y as u32 * width + x as u32) * 4) as usize;
+        let [r, g, b, _] = &pixels[offset..offset + 4] else {
+            panic!("pixel ({x}, {y}) outside the screenshot");
+        };
+        (*r, *g, *b)
+    };
+    let is_content = |(r, g, b): (u8, u8, u8)| r > 150 && g < 90 && b < 90;
+    let (left, _, right, bottom) =
+        content_bounds(width, height, &pixels, |r, g, b| is_content((r, g, b)))
+            .expect("server-decorated content did not render");
+
+    assert!(is_content(pixel(left + 5, bottom - 5)));
+    assert!(is_content(pixel(right - 5, bottom - 5)));
+    for (x, y) in [(left, bottom), (right, bottom)] {
+        assert!(
+            !is_content(pixel(x, y)),
+            "server-decorated content corner ({x}, {y}) was not rounded"
+        );
+    }
+}
+
+#[test]
+fn fullscreen_windows_are_not_corner_clipped() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.round-fullscreen",
+                "--title",
+                "Round Fullscreen",
+                "--fullscreen",
+                "--decoration",
+                "none",
+                "--color",
+                "220,30,30,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.app_id == "neko.round-fullscreen"
+                    && window.states.iter().any(|state| state == "fullscreen")
+            })
+        })
+        .unwrap();
+    settle(&compositor, 1_000);
+    let shot = compositor.runtime_dir().join("round-fullscreen.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/round-fullscreen.png"),
+    )
+    .unwrap();
+    let (_, _, pixels) = common::read_png(&shot).unwrap();
+    let pixel = |x: u32, y: u32| {
+        let offset = ((y * 640 + x) * 4) as usize;
+        (pixels[offset], pixels[offset + 1], pixels[offset + 2])
+    };
+    let is_content = |(r, g, b): (u8, u8, u8)| r > 150 && g < 90 && b < 90;
+    assert!(
+        is_content(pixel(0, 0)),
+        "fullscreen content was clipped at the output corner"
     );
 }
 
