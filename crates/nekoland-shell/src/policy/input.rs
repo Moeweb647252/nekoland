@@ -816,7 +816,6 @@ pub fn update_window_drag_touch(
         Option<&TargetStates>,
         Option<&SizeHints>,
     )>,
-    mut stage_cmds: MessageWriter<StageCmd>,
     mut layout_cmds: MessageWriter<LayoutCmd>,
 ) {
     for touch in touches.read() {
@@ -832,15 +831,7 @@ pub fn update_window_drag_touch(
         if drag.source != GestureSource::Touch(touch.slot) {
             continue;
         }
-        update_window_drag(
-            drag,
-            touch.pos,
-            &windows,
-            &stages,
-            &areas,
-            &mut stage_cmds,
-            &mut layout_cmds,
-        );
+        update_window_drag(drag, touch.pos, &windows, &stages, &areas, &mut layout_cmds);
     }
 }
 
@@ -1327,7 +1318,7 @@ fn handle_pointer(
                 .window_drag
                 .filter(|drag| drag.source == GestureSource::Pointer)
             {
-                update_window_drag(drag, *pos, windows, stages, areas, stage_cmds, layout_cmds);
+                update_window_drag(drag, *pos, windows, stages, areas, layout_cmds);
             } else if let Some(drag) = gestures
                 .divider
                 .filter(|drag| drag.source == GestureSource::Pointer)
@@ -1800,7 +1791,6 @@ fn update_window_drag(
     )>,
     stages: &Query<&OutputStage>,
     areas: &Query<&WorkArea>,
-    stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
 ) {
     let mut recognizer = recognizer::WindowDragRecognizer::begin(drag);
@@ -1819,15 +1809,6 @@ fn update_window_drag(
         preview,
         redraw: true,
     });
-    if drag.kind == WindowDragKind::Move
-        && let Ok(area) = areas.get(drag.output).map(|area| area.0)
-        && point.y <= area.y + 24.0
-    {
-        stage_cmds.write(StageCmd::Maximize {
-            output: drag.output,
-            window: drag.window,
-        });
-    }
 }
 
 #[allow(clippy::type_complexity)]

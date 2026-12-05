@@ -1753,6 +1753,129 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
 }
 
 #[test]
+fn dragging_to_the_top_edge_previews_maximize_before_release() {
+    let compositor = Compositor::start_with_output(&[], "1200x800@60").unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.top-snap",
+                "--title",
+                "Top Snap",
+                "--color",
+                "70,140,90,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.top-snap")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.top-snap")
+        .unwrap()
+        .clone();
+    let outputs = compositor.outputs().unwrap();
+    compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces
+                            .iter()
+                            .any(|surface| surface["kind"].as_str() == Some("TitleBar"))
+                    })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let rect = window.rect;
+    let x = rect.x as f64 + rect.width as f64 * 0.5;
+    let y = rect.y as f64 + 15.0;
+    pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion {
+            x,
+            y: outputs[0].work_area.y as f64 + 8.0,
+        },
+    );
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["snap_previews"].as_array().is_some_and(|previews| {
+                    previews
+                        .iter()
+                        .any(|preview| preview["maximized"].as_bool() == Some(true))
+                })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let shot = compositor.runtime_dir().join("top-snap-preview.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/top-snap-preview.png"),
+    )
+    .unwrap();
+    let staged = compositor.windows().unwrap();
+    let staged = staged
+        .iter()
+        .find(|window| window.app_id == "neko.top-snap")
+        .unwrap();
+    assert!(
+        !staged.states.iter().any(|state| state == "maximized"),
+        "window maximized before the drag was released: {dump:#?}"
+    );
+    assert_ne!(
+        staged.rect.height, outputs[0].work_area.height,
+        "window already occupied the full work area before release"
+    );
+
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    let maximized = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.app_id == "neko.top-snap")
+                .is_some_and(|window| {
+                    window.states.iter().any(|state| state == "maximized")
+                        && window.rect == outputs[0].work_area
+                })
+        })
+        .unwrap();
+    assert!(
+        maximized
+            .iter()
+            .any(|window| window.app_id == "neko.top-snap"),
+        "top-edge release did not maximize"
+    );
+}
+
+#[test]
 fn left_edge_snap_pairs_the_dragged_window_with_the_next_mru_window() {
     let compositor = Compositor::start_with_output(&[], "1200x800@60").unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();

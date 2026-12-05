@@ -108,8 +108,8 @@ fn build_frame_elements(
             visuals.scale,
             LayerGroup::Background,
         );
-        push_snap_preview(elements, state, visuals);
         push_scene_windows(elements, state, visuals, title_bars, top_bar);
+        push_snap_preview(elements, state, visuals);
         if !launchpad.is_empty() || !window_list.is_empty() {
             elements.extend(blurred_wallpaper_element(
                 state,
