@@ -74,6 +74,13 @@
     - tty 后端不注册估算 VBlank 的 timer，没有 damage 时等帧回调的客户端会卡住。
     - 补了 U0-25 到 U0-27。spec 02 §4.1、§6 和 05 §3、§5、§6 加了 `TouchOwner` 的分类、`KeyOwner`、`KeyPress`、`PointerAt`、`SystemMsg::MuteKey` / `BrightnessKey`，以及 `pointer_owner`、`key_owner` 两个查询。用户已确认，单独做一个 `spec:` 提交。
     - 用户决定装饰和客户端协商，spec 03 原来写的“一律服务端装饰”和 U3-2、07 §3.4 冲突，以协商为准。spec 03 §2.2、§2.4 写了协商的表；02 §2.2 加了 `WantsDecoration`、`Decoration`。客户端自己画装饰时要靠协议请求来移动和最大化，所以 `move_request`、`resize_request`、`maximize_request`、`show_window_menu` 从“不处理”改成写 `ClientMsg`（02 §4.1），05 §3 补了客户端交出触点的情况。补了 U0-28，和上面的 spec 改动放在同一个 `spec:` 提交里。
+  - 2026-12-06 收口：修了全屏/子对话框内容仍扣标题栏、估算 VBlank 只看窗口、
+    多输出指针交接和触摸接管、layer 归属、Esc 最上层、装饰 KDE 回退，并补了
+    对应回归测试。全量 `283` 个测试和 aarch64 qemu 测试通过；stripped 二进制
+    `15,291,112` bytes，sha256
+    `eddcb2d143facb969132d279db694aed360c046b4dedd80f378895364307efa0`。
+    真机当前不可达（`10.2.0.9` SSH 超时，`10.2.0.6` ADB offline），这一版
+    还没部署；设备回到 Debian 后先部署并做最终复测。
 
 ## 1. 前提
 

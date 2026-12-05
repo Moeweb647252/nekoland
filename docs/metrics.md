@@ -804,3 +804,30 @@ accept/read/flush 轮次不算空闲唤醒。
 - `UiActionMsg` 的扫描同时检查 `perform_ui_action(` 包装调用：只允许
   `process_pending_ui_actions` 里那一次，防止再从别的入口构造 UI 动作。
 - shell 补了窗口列表拖到右边缘的镜像用例，断言右侧窗口顺序和左边缘相反。
+
+## 2026-12-06 返工收口与真机状态
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 全量 `cargo test --workspace --no-fail-fast` 通过，共 `283` 个测试：
+  单元 `25`、m0 `17`、m2 `24`、m3 `24`、m4 `8`、m5 `25`、m6 `10`、
+  u0 `4`、config `10`、ipc `9`、shell `119`、ui `8`。
+  其中静止/唤醒相关用例全部通过：`idle_does_not_spin_the_loop`、
+  `repeated_input_does_not_leak_loop_timers`、
+  `real_clock_advances_frames_with_a_single_loop_timer`、
+  `powered_off_compositor_is_quiet_for_sixty_seconds`、
+  `launchpad_open_animation_settles_and_stays_quiet`、
+  `status_icons_do_not_spin_when_idle`。
+- `cargo fmt --all -- --check` 和
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- aarch64 release 交叉编译通过；stripped 二进制 `15,291,112` bytes，
+  sha256 `eddcb2d143facb969132d279db694aed360c046b4dedd80f378895364307efa0`。
+  `nekoland-shell`、`nekoland-config`、`nekoland-ipc` 在 qemu-aarch64 下
+  `138` 个测试通过（shell `119`、config `10`、ipc `9`）。
+- 真机未部署：`10.2.0.9` 的 SSH `22` 连续超时；`10.2.0.6` 能 ping 通，
+  但 `adb connect 10.2.0.6:5555` 显示 `offline`。等设备回到 Debian 后需要
+  部署这一版并复测：全屏/子对话框内容偏移、layer 指针归属、Esc 层级、
+  装饰协商与 KDE 回退、多输出输入隔离。
