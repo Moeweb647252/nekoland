@@ -2569,6 +2569,45 @@ mod tests {
     }
 
     #[test]
+    fn a_split_window_cannot_request_fullscreen() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(40.0, 80.0, 340.0, 300.0));
+        let second = canvas_window(&mut shell, output, Rect::new(420.0, 80.0, 340.0, 300.0));
+        {
+            let mut stage = shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap();
+            stage
+                .0
+                .split(
+                    first,
+                    second,
+                    crate::stage::Ratio::ONE_HALF,
+                    Rect::new(0.0, 0.0, 800.0, 600.0),
+                    |_| 0.0,
+                )
+                .unwrap();
+        }
+
+        shell.send(crate::policy::ClientMsg::FullscreenRequest(first, true));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(shell.world().get::<WantsFullscreen>(first).is_none());
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Split { .. }
+        ));
+
+        shell.send(crate::policy::ClientMsg::FullscreenRequest(first, false));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.world().get::<WantsFullscreen>(first).map(|w| w.0),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn power_hold_opens_menu_through_timer_service() {
         let mut shell = shell();
         shell.send(crate::policy::SystemMsg::power_button(true));

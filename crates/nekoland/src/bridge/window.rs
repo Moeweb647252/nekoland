@@ -23,22 +23,22 @@ pub(crate) fn update_foreign_toplevel(state: &mut Nekoland, entity: Entity) {
 }
 
 pub(crate) fn set_fullscreen(state: &mut Nekoland, entity: Entity, on: bool) {
+    if on
+        && let Some(output) = state.shell.world().get::<OnOutput>(entity).map(|on| on.0)
+        && state
+            .shell
+            .world()
+            .get::<OutputStage>(output)
+            .is_some_and(|stage| stage.0.mode.kind() == StageKind::Split)
+    {
+        tracing::debug!("ignoring fullscreen request while split");
+        return;
+    }
     state
         .shell
         .send(nekoland_shell::policy::ClientMsg::FullscreenRequest(
             entity, on,
         ));
-    if let Some(output) = state.shell.world().get::<OnOutput>(entity).map(|on| on.0) {
-        let split = state
-            .shell
-            .world()
-            .get::<OutputStage>(output)
-            .is_some_and(|stage| stage.0.mode.kind() == StageKind::Split);
-        if split {
-            tracing::debug!("ignoring fullscreen request while split");
-            return;
-        }
-    }
     crate::transaction::finish(state, "superseded by fullscreen");
     state.arm_clock_timer();
 }

@@ -507,9 +507,7 @@ fn ingest_client_message(
             destroyed(entity, stages, gestures, pointer, windows, commands)
         }
         ClientMsg::FullscreenRequest(entity, fullscreen) => {
-            commands
-                .entity(entity)
-                .insert(crate::components::WantsFullscreen(fullscreen));
+            fullscreen_request(entity, fullscreen, stages, windows, commands);
         }
         ClientMsg::ActivateRequest(entity) => {
             raise(entity, stacking);
@@ -569,6 +567,33 @@ fn ingest_client_message(
         }
         ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
     }
+}
+
+fn fullscreen_request(
+    entity: Entity,
+    fullscreen: bool,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    windows: &Query<(
+        Entity,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::OnOutput>,
+    )>,
+    commands: &mut Commands,
+) {
+    if fullscreen
+        && let Ok((_, _, Some(output))) = windows.get(entity)
+        && stages
+            .get(output.0)
+            .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Split)
+    {
+        commands
+            .entity(entity)
+            .remove::<crate::components::WantsFullscreen>();
+        return;
+    }
+    commands
+        .entity(entity)
+        .insert(crate::components::WantsFullscreen(fullscreen));
 }
 
 fn queue_client_gesture(
