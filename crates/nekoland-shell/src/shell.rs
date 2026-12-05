@@ -681,61 +681,54 @@ fn active_internal_ui_surface(world: &World) -> Option<Entity> {
     {
         return Some(entity);
     }
-    let menu = world
-        .get_resource::<crate::ui::TopBarMenu>()
-        .and_then(|menu| menu.open)
-        .and_then(|kind| ui_surface_of_kind(world, crate::ui::SurfaceKind::Menu(kind)));
-    if menu.is_some() {
-        return menu;
-    }
-    if world
-        .get_resource::<crate::ui::PowerMenu>()
-        .is_some_and(|menu| menu.open)
-    {
-        return ui_surface_of_kind(world, crate::ui::SurfaceKind::PowerDialog);
-    }
-    let switcher = world
-        .get_resource::<crate::switcher::Switcher>()
-        .is_some_and(|switcher| switcher.visible);
-    if switcher {
-        return ui_surface_of_kind(world, crate::ui::SurfaceKind::Switcher);
-    }
-    let launchpad = world
-        .get_resource::<crate::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0);
-    if launchpad {
-        return ui_surface_of_kind(world, crate::ui::SurfaceKind::Launchpad);
-    }
-    let notification = world
-        .get_resource::<crate::system::NotificationPanel>()
-        .is_some_and(|panel| panel.open || panel.progress > 0.0);
-    if notification {
-        return ui_surface_of_kind(world, crate::ui::SurfaceKind::NotificationCenter);
-    }
-    let control = world
-        .get_resource::<crate::ControlCenter>()
-        .is_some_and(|panel| panel.open || panel.progress > 0.0);
-    if control {
-        return ui_surface_of_kind(world, crate::ui::SurfaceKind::ControlCenter);
-    }
-    let osd = world
-        .get_resource::<crate::ui::Osd>()
-        .is_some_and(|osd| osd.visible);
-    if osd {
-        return ui_surface_of_kind(world, crate::ui::SurfaceKind::Osd);
-    }
-    let overview = world
-        .try_query::<(Entity, &crate::components::OutputStage)>()
+    world
+        .try_query::<(Entity, &crate::ui::UiSurface)>()
         .and_then(|mut query| {
             query
                 .iter(world)
-                .find(|(_, stage)| stage.0.mode.kind() == crate::stage::StageKind::Overview)
-                .map(|(entity, _)| entity)
-        });
-    if overview.is_some() {
-        return ui_surface_of_kind(world, crate::ui::SurfaceKind::WindowList);
+                .filter(|(_, surface)| internal_ui_visible(world, surface.kind))
+                .map(|(entity, surface)| (surface_layer(surface.kind), entity))
+                .max()
+                .map(|(_, entity)| entity)
+        })
+}
+
+fn internal_ui_visible(world: &World, kind: crate::ui::SurfaceKind) -> bool {
+    use crate::ui::SurfaceKind;
+    match kind {
+        SurfaceKind::Menu(kind) => world
+            .get_resource::<crate::ui::TopBarMenu>()
+            .is_some_and(|menu| menu.open == Some(kind)),
+        SurfaceKind::PowerDialog => world
+            .get_resource::<crate::ui::PowerMenu>()
+            .is_some_and(|menu| menu.open),
+        SurfaceKind::Switcher => world
+            .get_resource::<crate::switcher::Switcher>()
+            .is_some_and(|switcher| switcher.visible),
+        SurfaceKind::Launchpad => world
+            .get_resource::<crate::apps::Launchpad>()
+            .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0),
+        SurfaceKind::NotificationCenter => world
+            .get_resource::<crate::system::NotificationPanel>()
+            .is_some_and(|panel| panel.open || panel.progress > 0.0),
+        SurfaceKind::ControlCenter => world
+            .get_resource::<crate::ControlCenter>()
+            .is_some_and(|panel| panel.open || panel.progress > 0.0),
+        SurfaceKind::Osd => world
+            .get_resource::<crate::ui::Osd>()
+            .is_some_and(|osd| osd.visible),
+        SurfaceKind::WindowList => world
+            .try_query::<&crate::components::OutputStage>()
+            .is_some_and(|mut query| {
+                query
+                    .iter(world)
+                    .any(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview)
+            }),
+        SurfaceKind::Banner => world
+            .get_resource::<crate::system::NotificationBanner>()
+            .is_some_and(|banner| banner.visible),
+        SurfaceKind::TopBar | SurfaceKind::TitleBar(_) | SurfaceKind::Osk => false,
     }
-    None
 }
 
 fn ui_surface_of_kind(world: &World, kind: crate::ui::SurfaceKind) -> Option<Entity> {
@@ -1758,6 +1751,68 @@ mod tests {
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
             KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn escape_uses_surface_layer_when_power_dialog_and_menu_are_both_open() {
+        let (mut shell, output, _menu) = with_ui_surface(crate::ui::SurfaceKind::Menu(
+            crate::ui::TopBarMenuKind::System,
+        ));
+        let power = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiSurface {
+                output,
+                kind: crate::ui::SurfaceKind::PowerDialog,
+                rect: Rect::new(200.0, 150.0, 400.0, 300.0),
+                density: crate::ui::Density::Comfortable,
+                opened_by: InputKind::Keyboard,
+            })
+            .id();
+        {
+            let world = shell.app.world_mut();
+            world.resource_mut::<crate::ui::TopBarMenu>().open =
+                Some(crate::ui::TopBarMenuKind::System);
+            world.resource_mut::<crate::ui::PowerMenu>().open = true;
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Ui(power)
+        );
+    }
+
+    #[test]
+    fn escape_routes_to_notification_center_and_switcher() {
+        let (mut shell, _output, notifications) =
+            with_ui_surface(crate::ui::SurfaceKind::NotificationCenter);
+        {
+            let mut panel = shell
+                .app
+                .world_mut()
+                .resource_mut::<crate::system::NotificationPanel>();
+            panel.open = true;
+            panel.progress = 1.0;
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Ui(notifications)
+        );
+
+        let (mut shell, _output, _switcher) = with_ui_surface(crate::ui::SurfaceKind::Switcher);
+        {
+            let mut state = shell
+                .app
+                .world_mut()
+                .resource_mut::<crate::switcher::Switcher>();
+            state.active = true;
+            state.show();
+        }
+        assert_eq!(
+            shell.key_owner(ESCAPE, KeyModifiers::default()),
+            KeyOwner::Switcher
         );
     }
 

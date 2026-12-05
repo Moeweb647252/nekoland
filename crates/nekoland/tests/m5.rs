@@ -530,6 +530,62 @@ fn top_bar_pointer_keyboard_and_outside_click_follow_menu_rules() {
 }
 
 #[test]
+fn escape_closes_control_center_and_power_dialog_before_the_menu() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+    });
+
+    tap_ui_action(&compositor, &dump, "control-center", 0.5, 0);
+    wait_for_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+    });
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+    });
+
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "system", 0.5, 1);
+    wait_for_json(&compositor, |dump| {
+        dump["top_bar_menu"]["open"].as_str() == Some("System")
+    });
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Press),
+        ))
+        .unwrap();
+    compositor.clock_advance(900).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(true)
+    });
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Release),
+        ))
+        .unwrap();
+
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(false)
+    });
+    assert_eq!(
+        dump["top_bar_menu"]["open"].as_str(),
+        Some("System"),
+        "Escape closed the menu before the higher power dialog"
+    );
+
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| dump["top_bar_menu"]["open"].is_null());
+}
+
+#[test]
 fn top_bar_rasterizes_at_output_scale() {
     let compositor = Compositor::start_with_output(&[], "640x480@60:1.5").unwrap();
     let dump = wait_for_json(&compositor, |dump| {

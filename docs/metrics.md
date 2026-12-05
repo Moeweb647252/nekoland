@@ -765,3 +765,15 @@ accept/read/flush 轮次不算空闲唤醒。
   之上/top layer 在其下、`spawn_layer`/`sync_layer` 元数据，以及
   `pointer_events_reach_layer_surfaces_instead_of_the_stage`，验证指针进入和
   点击会送到 layer 客户端。
+
+## Esc 按画面层级选择 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- `active_internal_ui_surface` 不再手写菜单优先顺序，而是收集当前可见的内置界面，
+  按 `surface_layer(kind)` 取最高层。电源对话框（6）现在会在菜单（3）之前拿到 Esc。
+- shell 补了电源对话框和菜单同时打开、通知中心、切换器，以及无界面归客户端的测试；
+  m5 增加进程级用例：依次关闭控制中心、电源对话框，最后才关闭系统菜单。
