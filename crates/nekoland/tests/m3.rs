@@ -330,6 +330,75 @@ fn fullscreen_windows_are_not_corner_clipped() {
 }
 
 #[test]
+fn window_list_thumbnails_are_rounded() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.round-thumbnail",
+                "--title",
+                "Round Thumbnail",
+                "--size",
+                "460x280",
+                "--decoration",
+                "none",
+                "--color",
+                "220,30,30,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.round-thumbnail")
+        })
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Overview,
+        ))
+        .unwrap();
+    compositor.wait_for_stage("overview").unwrap();
+    settle(&compositor, 1_000);
+    let shot = compositor.runtime_dir().join("overview-round.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/overview-round.png"),
+    )
+    .unwrap();
+    let (width, height, pixels) = common::read_png(&shot).unwrap();
+    let is_content = |r: u8, g: u8, b: u8| {
+        r > 90 && u16::from(r) > u16::from(g) * 2 && u16::from(r) > u16::from(b) * 2
+    };
+    let (left, top, right, bottom) = content_bounds(width, height, &pixels, is_content)
+        .expect("window thumbnail did not render");
+    let pixel = |x: i32, y: i32| {
+        let offset = ((y as u32 * width + x as u32) * 4) as usize;
+        let [r, g, b, _] = &pixels[offset..offset + 4] else {
+            panic!("pixel ({x}, {y}) outside the screenshot");
+        };
+        (*r, *g, *b)
+    };
+    let content = |(r, g, b): (u8, u8, u8)| is_content(r, g, b);
+    assert!(content(pixel(left + 5, top + 5)));
+    assert!(content(pixel(right - 5, top + 5)));
+    assert!(content(pixel(left + 5, bottom - 5)));
+    assert!(content(pixel(right - 5, bottom - 5)));
+    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        assert!(
+            !content(pixel(x, y)),
+            "thumbnail corner ({x}, {y}) was not rounded"
+        );
+    }
+}
+
+#[test]
 fn overview_matches_golden_and_shows_window_preview() {
     let compositor = Compositor::start(&[]).unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();

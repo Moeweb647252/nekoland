@@ -167,6 +167,7 @@ smithay::backend::renderer::element::render_elements! {
     Title = RescaleRenderElement<RelocateRenderElement<TextureRenderElement<GlesTexture>>>,
     TextureClipped = CropRenderElement<TextureRenderElement<GlesTexture>>,
     Preview = CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
+    PreviewRounded = CropRenderElement<RelocateRenderElement<RescaleRenderElement<ClippedSurfaceRenderElement>>>,
     Solid = SolidColorRenderElement,
     Shader = RelocateRenderElement<smithay::backend::renderer::gles::element::PixelShaderElement>,
 }

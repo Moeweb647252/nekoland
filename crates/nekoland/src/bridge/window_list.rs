@@ -268,6 +268,11 @@ fn window_previews(
     scale: f64,
 ) -> Vec<NekoElement> {
     let mut elements = Vec::new();
+    let clipped_surface = state
+        .ui
+        .effects
+        .as_ref()
+        .and_then(|effects| effects.clipped_surface().cloned());
     let origin = state
         .ui
         .surface(entity)
@@ -282,19 +287,6 @@ fn window_previews(
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             continue;
         }
-        let rendered: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = handle.render_elements(
-            renderer,
-            Point::<i32, Physical>::from((0, 0)),
-            scale.into(),
-            1.0,
-        );
-        let reference = Rectangle::new(
-            Point::<i32, Physical>::from((0, 0)),
-            Size::<i32, Physical>::from((
-                (geometry.size.w as f64 * scale).round() as i32,
-                (geometry.size.h as f64 * scale).round() as i32,
-            )),
-        );
         let rect = ShellRect::new(
             origin.x + entry.rect.min.x as f64,
             origin.y + entry.rect.min.y as f64,
@@ -302,18 +294,62 @@ fn window_previews(
             entry.rect.height() as f64,
         );
         let crop = super::frame::physical_ui_rect(rect, scale);
-        elements.extend(
-            constrain_render_elements(
-                rendered,
-                Point::<i32, Physical>::from((0, 0)),
+        let origin = Point::<i32, Physical>::from((crop.loc.x, crop.loc.y));
+        let rendered: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            handle.render_elements(renderer, origin, scale.into(), 1.0);
+        let reference = Rectangle::new(
+            Point::<i32, Physical>::from((0, 0)),
+            Size::<i32, Physical>::from((
+                (geometry.size.w as f64 * scale).round() as i32,
+                (geometry.size.h as f64 * scale).round() as i32,
+            )),
+        );
+        let fit = (crop.size.w as f64 / reference.size.w as f64)
+            .min(crop.size.h as f64 / reference.size.h as f64);
+        if let Some(program) = clipped_surface.as_ref()
+            && fit > 0.0
+        {
+            let geometry = handle.geometry();
+            let geometry = Rectangle::<f64, Logical>::new(
+                Point::from((crop.loc.x as f64 / scale, crop.loc.y as f64 / scale)),
+                Size::from((geometry.size.w as f64, geometry.size.h as f64)),
+            );
+            let radius = (12.0 / (scale * fit))
+                .clamp(0.0, geometry.size.w.min(geometry.size.h) * 0.5)
+                as f32;
+            let rounded = rendered.into_iter().map(|element| {
+                super::ClippedSurfaceRenderElement::new(
+                    element,
+                    Scale::from(scale),
+                    geometry,
+                    program.clone(),
+                    [radius; 4],
+                )
+            });
+            let constrained = constrain_render_elements(
+                rounded,
+                origin,
                 crop,
                 reference,
                 ConstrainScaleBehavior::Fit,
                 ConstrainAlign::CENTER,
                 scale,
             )
-            .map(NekoElement::Preview),
-        );
+            .map(NekoElement::PreviewRounded);
+            elements.extend(constrained);
+        } else {
+            let constrained = constrain_render_elements(
+                rendered,
+                origin,
+                crop,
+                reference,
+                ConstrainScaleBehavior::Fit,
+                ConstrainAlign::CENTER,
+                scale,
+            )
+            .map(NekoElement::Preview);
+            elements.extend(constrained);
+        }
     }
     elements
 }
