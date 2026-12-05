@@ -143,9 +143,15 @@ pub(super) fn window_content_offset(
     if size.width <= 0.0 || size.height <= 0.0 {
         return ShellPoint::ZERO;
     }
+    let fullscreen = world
+        .get::<TargetStates>(entity)
+        .is_some_and(|states| states.fullscreen);
+    let parented = world.get::<ParentWindow>(entity).is_some();
     let decorated = world
         .get::<nekoland_shell::components::Decoration>(entity)
-        .is_some_and(|decoration| *decoration == nekoland_shell::components::Decoration::Server);
+        .is_some_and(|decoration| *decoration == nekoland_shell::components::Decoration::Server)
+        && !fullscreen
+        && !parented;
     let title_height = if !decorated {
         0.0
     } else {

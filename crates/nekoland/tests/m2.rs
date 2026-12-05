@@ -1419,6 +1419,12 @@ fn parented_dialog_is_centered_and_rendered_above_parent() {
         pixel[1] > 150 && pixel[0] < 100,
         "dialog did not render above parent: {pixel:?}"
     );
+    let dialog_top = (dialog.rect.x + dialog.rect.width / 2, dialog.rect.y + 4);
+    let pixel = &pixels[(dialog_top.1 as usize * 640 + dialog_top.0 as usize) * 4..][..4];
+    assert!(
+        pixel[1] > 150 && pixel[0] < 100,
+        "parented dialog content was shifted down by a title bar: {pixel:?}"
+    );
     let parent_center = (
         parent.rect.x + parent.rect.width / 8,
         parent.rect.y + parent.rect.height / 2,
@@ -1493,8 +1499,18 @@ fn fullscreen_window_uses_entire_output() {
         .wait_for_outputs(|outputs| outputs[0].work_area.to_array() == [0, 50, 640, 430])
         .unwrap();
     let client = common::ensure_testclient().unwrap();
+    let touch_report = compositor.runtime_dir().join("fullscreen-touch.txt");
     let mut window_child = compositor
-        .spawn_client(&client, &["--app-id", "neko.fullscreen", "--fullscreen"])
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.fullscreen",
+                "--fullscreen",
+                "--touch-report",
+                touch_report.to_str().unwrap(),
+            ],
+        )
         .unwrap();
     compositor
         .wait_for(|windows| {
@@ -1522,6 +1538,53 @@ fn fullscreen_window_uses_entire_output() {
 
     let _ = layer.kill();
     let _ = layer.wait();
+    compositor
+        .wait_for_outputs(|outputs| outputs[0].work_area.to_array() != [0, 50, 640, 430])
+        .unwrap();
+
+    let shot = compositor.runtime_dir().join("fullscreen.png");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        compositor.clock_advance(20).unwrap();
+        compositor.screenshot(Some("headless-1"), &shot).unwrap();
+        let (_, _, pixels) = common::read_png(&shot).unwrap();
+        let pixel = &pixels[(8 * 640 + 8) * 4..][..4];
+        if pixel[1] > 150 && pixel[0] < 100 && pixel[2] < 180 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fullscreen content did not reach the top-left corner: {pixel:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 8.0,
+            y: 20.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if std::fs::read_to_string(&touch_report)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.starts_with("down "))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fullscreen client did not receive the top-edge touch"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
     let _ = window_child.kill();
     let _ = window_child.wait();
 }

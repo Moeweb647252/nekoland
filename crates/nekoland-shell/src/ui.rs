@@ -451,7 +451,6 @@ pub fn sync_ui_surfaces(
     state: UiSurfaceState,
     outputs: Query<(Entity, &OutputMode)>,
     stages: Query<&OutputStage>,
-    windows: Query<&TargetStates>,
     title_windows: Query<
         (
             Entity,
@@ -472,8 +471,8 @@ pub fn sync_ui_surfaces(
     );
     let reveal_visible = state.reveal.visible;
     let active_output = outputs.iter().map(|(entity, _)| entity).next();
-    let output_infos = collect_output_infos(&outputs, &state.devices, &stages, &windows);
     let title_window_infos = collect_title_windows(&title_windows);
+    let output_infos = collect_output_infos(&outputs, &state.devices, &stages, &title_window_infos);
     let mut desired: Vec<SurfaceSpec> = Vec::new();
     for info in &output_infos {
         push_output(
@@ -494,7 +493,7 @@ fn collect_output_infos(
     outputs: &Query<(Entity, &OutputMode)>,
     devices: &InputDevices,
     stages: &Query<&OutputStage>,
-    windows: &Query<&TargetStates>,
+    title_windows: &[TitleWindowInfo],
 ) -> Vec<OutputInfo> {
     let mut output_infos = Vec::new();
     for (output, mode) in outputs {
@@ -503,20 +502,14 @@ fn collect_output_infos(
             .touchscreens
             .values()
             .any(|mapped| *mapped == output);
-        let (kind, recents, fullscreen) =
-            stages
-                .get(output)
-                .ok()
-                .map(|stage| {
-                    (
-                        stage.0.mode.kind(),
-                        stage.0.recents.len(),
-                        stage.0.mode.windows().iter().any(|window| {
-                            windows.get(*window).is_ok_and(|states| states.fullscreen)
-                        }),
-                    )
-                })
-                .unwrap_or((StageKind::Canvas, 0, false));
+        let (kind, recents) = stages
+            .get(output)
+            .ok()
+            .map(|stage| (stage.0.mode.kind(), stage.0.recents.len()))
+            .unwrap_or((StageKind::Canvas, 0));
+        let fullscreen = title_windows
+            .iter()
+            .any(|window| window.output == output && window.fullscreen);
         output_infos.push(OutputInfo {
             output,
             logical,
