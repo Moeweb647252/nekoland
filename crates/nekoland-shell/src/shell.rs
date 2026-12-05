@@ -445,10 +445,15 @@ impl Shell {
                 .copied()
                 .unwrap_or_default()
         };
-        let size = Size::new(
-            (area.width * 0.72).clamp(320.0, (area.width - 48.0).max(320.0)),
-            (area.height * 0.62).clamp(240.0, (area.height - 48.0).max(240.0)),
-        );
+        let parented = self.app.world().get::<ParentWindow>(entity).is_some();
+        let size = if parented {
+            Size::new(0.0, 0.0)
+        } else {
+            Size::new(
+                (area.width * 0.72).clamp(320.0, (area.width - 48.0).max(320.0)),
+                (area.height * 0.62).clamp(240.0, (area.height - 48.0).max(240.0)),
+            )
+        };
         let decoration = {
             let world = self.app.world();
             let wants = world
@@ -487,24 +492,28 @@ impl Shell {
             activated: true,
             ..TargetStates::default()
         };
-        self.app.world_mut().entity_mut(entity).insert((
+        let rect = crate::geometry::Rect::from_size(size, at);
+        let mut entity_mut = self.app.world_mut().entity_mut(entity);
+        entity_mut.insert((
             states,
-            CanvasRect(crate::geometry::Rect::from_size(size, at)),
-            TargetRect(crate::geometry::Rect::from_size(size, at)),
-            LayoutRect(crate::geometry::Rect::from_size(size, at)),
+            TargetRect(rect),
             decoration,
             LastConfigured {
-                rect: crate::geometry::Rect::from_size(size, at),
+                rect,
                 states,
                 decoration,
                 bounds,
             },
         ));
-        Some((
-            Size::new(size.width, (size.height - title_height).max(1.0)),
-            bounds,
-            at,
-        ))
+        if !parented {
+            entity_mut.insert((CanvasRect(rect), LayoutRect(rect)));
+        }
+        let client_size = if parented {
+            Size::new(0.0, 0.0)
+        } else {
+            Size::new(size.width, (size.height - title_height).max(1.0))
+        };
+        Some((client_size, bounds, at))
     }
 
     pub fn touch_owner(&self, output: Entity, point: Point, pressed: usize) -> TouchOwner {

@@ -1663,6 +1663,7 @@ fn right_click_on_the_title_bar_opens_the_window_menu() {
 fn parented_dialog_is_centered_and_rendered_above_parent() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let client = common::ensure_testclient().unwrap();
+    let report = compositor.runtime_dir().join("dialog-configures.txt");
     let mut child = compositor
         .spawn_client(
             &client,
@@ -1675,6 +1676,8 @@ fn parented_dialog_is_centered_and_rendered_above_parent() {
                 "255,0,0,255",
                 "--dialog-color",
                 "0,255,0,255",
+                "--decoration-report",
+                report.to_str().unwrap(),
             ],
         )
         .unwrap();
@@ -1685,6 +1688,18 @@ fn parented_dialog_is_centered_and_rendered_above_parent() {
                 .any(|window| window.app_id == "neko.dialog.dialog")
         })
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let text = std::fs::read_to_string(&report).unwrap_or_default();
+        if text.lines().any(|line| line.starts_with("0x0 ")) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "parented dialog did not receive a 0x0 initial configure: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let parent = windows
         .iter()
         .find(|window| window.app_id == "neko.dialog")

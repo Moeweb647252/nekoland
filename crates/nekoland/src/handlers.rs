@@ -649,8 +649,8 @@ fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
         .map(|(size, bounds, at)| {
             (
                 smithay::utils::Size::<i32, Logical>::from((
-                    size.width.trunc().max(1.0) as i32,
-                    size.height.trunc().max(1.0) as i32,
+                    size.width.trunc().max(0.0) as i32,
+                    size.height.trunc().max(0.0) as i32,
                 )),
                 smithay::utils::Size::<i32, Logical>::from((
                     bounds.width.round().max(1.0) as i32,
