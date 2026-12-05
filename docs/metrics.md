@@ -874,3 +874,19 @@ accept/read/flush 轮次不算空闲唤醒。
   `debian.org/News/`，标题变为 `Debian -- Latest News - Chromium`，确认触摸事件
   已进入 Chromium。截图副本
   `target/test-artifacts/tablet-touch-chromium.png`。
+
+## U3-4 后续：按客户端 window geometry 裁剪 — 2026-12-06
+
+- 首版用 `ClientSize` 作为裁剪几何。真机上 Chromium 的 CSD surface 带阴影边距，
+  结果是左上、右下圆角，右上、左下直角，右侧内容被裁。
+- 改用 smithay `Window::geometry()`（`xdg_surface.set_window_geometry` 的可见外框）
+  作为 shader 的裁剪矩形；窗口内容和圆角使用同一个几何。
+- 最终 aarch64 stripped 二进制 `15,291,136` bytes，sha256
+  `a0de6466fd1d0f5f5ff7408062dc2f7c3a33e21df28f71bd96e5df3137a9000b`。
+  已部署到真机并重启 `neko-getty`，运行进程 sha256 与产物一致（PID `4220`）。
+- 真机截图 `target/test-artifacts/tablet-u34b-noosk.png`：Chromium 窗口四个角
+  均为圆角，右侧标签关闭按钮和页面内容不再被裁。
+- 最终二进制上重新注入触摸点击 Debian.org 书签（`390,245`），标题从
+  `New Tab - Chromium` 变为 `Debian -- Latest News - Chromium`，触控路径正常。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  通过；m2 `24`、m3 `27`、u0 `4` 个测试通过。

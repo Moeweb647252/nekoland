@@ -415,8 +415,14 @@ fn push_scene_windows(
             ((outer_x + content_offset.x) * scale).round() as i32,
             ((outer_y + content_offset.y) * scale).round() as i32,
         ));
-        let content_geometry =
-            window_content_geometry(shell.world(), *window_entity, *rect, outer_x, outer_y);
+        let content_geometry = window_content_geometry(
+            shell.world(),
+            *window_entity,
+            window,
+            *rect,
+            outer_x,
+            outer_y,
+        );
         let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
             content_location,
@@ -549,6 +555,7 @@ fn window_corner_radius(
 fn window_content_geometry(
     world: &bevy_ecs::prelude::World,
     entity: Entity,
+    window: &Window,
     rect: ShellRect,
     outer_x: f64,
     outer_y: f64,
@@ -558,14 +565,13 @@ fn window_content_geometry(
         (rect.width - offset.x).max(1.0),
         (rect.height - offset.y).max(1.0),
     );
-    let size = world
-        .get::<ClientSize>(entity)
-        .map(|client| client.0)
-        .filter(|size| size.width > 0.0 && size.height > 0.0)
-        .map(|size| size.min(available))
-        .unwrap_or(available);
+    let geometry = window.geometry();
+    let size = ShellSize::new(geometry.size.w as f64, geometry.size.h as f64).min(available);
     Rectangle::new(
-        Point::from((outer_x + offset.x, outer_y + offset.y)),
+        Point::from((
+            outer_x + offset.x + geometry.loc.x as f64,
+            outer_y + offset.y + geometry.loc.y as f64,
+        )),
         Size::from((size.width.max(1.0), size.height.max(1.0))),
     )
 }
