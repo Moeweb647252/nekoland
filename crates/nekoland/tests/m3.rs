@@ -518,6 +518,31 @@ fn spawn_decoration_client(
     (child, report)
 }
 
+fn spawn_kde_decoration_client(
+    compositor: &Compositor,
+    app_id: &str,
+    args: &[&str],
+) -> (common::TestChild, std::path::PathBuf) {
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let report = compositor
+        .runtime_dir()
+        .join(format!("{app_id}-kde-decoration.txt"));
+    let mut full = vec![
+        "--app-id".to_owned(),
+        app_id.to_owned(),
+        "--kde-decoration-report".to_owned(),
+        report.to_str().unwrap().to_owned(),
+    ];
+    full.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let child = compositor
+        .spawn_client(
+            &client,
+            &full.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .unwrap();
+    (child, report)
+}
+
 #[test]
 fn decoration_server_before_map_deducts_the_title_bar() {
     let compositor = Compositor::start(&[]).unwrap();
@@ -745,6 +770,157 @@ fn destroying_the_decoration_after_map_falls_back_to_client() {
             Duration::from_secs(2),
         )
         .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn decoration_switches_from_client_to_server_after_map() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.client.server",
+        &["--decoration", "client", "--decoration-after-map", "server"],
+    );
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.client.server")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.decoration.client.server")
+        .unwrap();
+    let configures = decoration_configures(&report, 2);
+    let client = configures
+        .iter()
+        .find(|configure| configure.2 == "client")
+        .expect("missing initial client configure");
+    let server = configures
+        .iter()
+        .rev()
+        .find(|configure| configure.2 == "server")
+        .expect("missing server configure");
+    assert_eq!(client.0, server.0);
+    assert_eq!(client.1, window.rect.height);
+    assert!(client.1 > server.1);
+    compositor
+        .wait_until(
+            |dump| title_bar_height(dump).is_some(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn unset_after_map_falls_back_to_server() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, report) = spawn_decoration_client(
+        &compositor,
+        "neko.decoration.unset",
+        &["--decoration", "client", "--decoration-after-map", "unset"],
+    );
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.unset")
+        })
+        .unwrap();
+    let configures = decoration_configures(&report, 2);
+    assert!(
+        configures.iter().any(|configure| configure.2 == "client"),
+        "missing initial client configure: {configures:?}"
+    );
+    assert_eq!(
+        configures.last().map(|configure| configure.2.as_str()),
+        Some("server"),
+        "unset mode did not return to server decoration: {configures:?}"
+    );
+    compositor
+        .wait_until(
+            |dump| title_bar_height(dump).is_some(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn kde_decoration_client_and_server_modes_are_honored() {
+    for (app_id, request, expect_title_bar) in [
+        ("neko.decoration.kde.client", "client", false),
+        ("neko.decoration.kde.server", "server", true),
+    ] {
+        let compositor = Compositor::start(&[]).unwrap();
+        let (mut child, report) = spawn_kde_decoration_client(
+            &compositor,
+            app_id,
+            &["--decoration", "none", "--kde-decoration", request],
+        );
+        compositor
+            .wait_for(|windows| windows.iter().any(|window| window.app_id == app_id))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let text = std::fs::read_to_string(&report).unwrap_or_default();
+            if text.lines().last() == Some(request) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let modes = std::fs::read_to_string(&report).unwrap_or_default();
+        assert_eq!(
+            modes.lines().last(),
+            Some(request),
+            "KDE decoration did not acknowledge {request}: {modes:?}"
+        );
+        let dump = compositor
+            .wait_until(
+                |dump| title_bar_height(dump).is_some() == expect_title_bar,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        assert_eq!(title_bar_height(&dump).is_some(), expect_title_bar);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[test]
+fn destroying_xdg_decoration_falls_back_to_the_kde_request() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let (mut child, _report) = spawn_kde_decoration_client(
+        &compositor,
+        "neko.decoration.kde.fallback",
+        &[
+            "--decoration",
+            "client",
+            "--decoration-after-map",
+            "none",
+            "--kde-decoration",
+            "server",
+        ],
+    );
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.decoration.kde.fallback")
+        })
+        .unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| title_bar_height(dump).is_some(),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+    assert!(title_bar_height(&dump).is_some());
     let _ = child.kill();
     let _ = child.wait();
 }

@@ -12,6 +12,7 @@ libc.workspace = true
 tempfile.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+wayland-protocols-misc.workspace = true
 wayland-protocols-wlr.workspace = true
 zbus.workspace = true
 

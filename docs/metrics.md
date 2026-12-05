@@ -777,3 +777,17 @@ accept/read/flush 轮次不算空闲唤醒。
   按 `surface_layer(kind)` 取最高层。电源对话框（6）现在会在菜单（3）之前拿到 Esc。
 - shell 补了电源对话框和菜单同时打开、通知中心、切换器，以及无界面归客户端的测试；
   m5 增加进程级用例：依次关闭控制中心、电源对话框，最后才关闭系统菜单。
+
+## U0-28 装饰回退与矩阵 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- `DecorationRuntime` 同时记录 xdg 和 KDE 的请求，xdg 存在时优先；xdg 对象销毁后
+  回退到仍存活的 KDE 请求，不再无条件写 `NoObject`。
+- testclient 增加 KDE server-decoration 支持、模式报告和 `--kde-decoration`；
+  初始装饰请求现在即使配置了 mapped 后请求也会先发送，补出了 client→server 路径。
+- m3 补 client→server、映射后 unset 回 server、KDE client/server、xdg 销毁后
+  回退 KDE server（标题栏重新出现）四个集成用例；m3 共 24 个通过。

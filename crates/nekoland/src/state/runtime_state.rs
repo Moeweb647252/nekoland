@@ -1,8 +1,9 @@
 //! Runtime state grouped by subsystem, kept off the `Nekoland` handle list.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use bevy_ecs::prelude::Entity;
+use nekoland_shell::components::WantsDecoration;
 
 use crate::{
     bridge::{
@@ -37,7 +38,18 @@ pub struct RuntimeState {
 
 #[derive(Default)]
 pub struct DecorationRuntime {
-    pub xdg: HashSet<Entity>,
+    pub xdg: HashMap<Entity, WantsDecoration>,
+    pub kde: HashMap<Entity, WantsDecoration>,
+}
+
+impl DecorationRuntime {
+    pub fn wants(&self, entity: Entity) -> WantsDecoration {
+        self.xdg
+            .get(&entity)
+            .or_else(|| self.kde.get(&entity))
+            .copied()
+            .unwrap_or_default()
+    }
 }
 
 impl std::ops::Deref for RuntimeState {

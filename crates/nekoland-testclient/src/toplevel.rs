@@ -21,6 +21,10 @@ use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
+use wayland_protocols_misc::server_decoration::client::{
+    org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
+    org_kde_kwin_server_decoration_manager::OrgKdeKwinServerDecorationManager,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecorationRequest {
@@ -57,6 +61,8 @@ pub struct ToplevelConfig {
     pub decoration_report: Option<std::path::PathBuf>,
     pub decoration: DecorationRequest,
     pub decoration_after_map: Option<DecorationRequest>,
+    pub kde_decoration: Option<DecorationRequest>,
+    pub kde_decoration_report: Option<std::path::PathBuf>,
     pub move_on_touch: bool,
     pub move_after_up: bool,
     pub resize_on_touch: Option<xdg_toplevel::ResizeEdge>,
@@ -92,6 +98,8 @@ impl Default for ToplevelConfig {
             decoration_report: None,
             decoration: DecorationRequest::Server,
             decoration_after_map: None,
+            kde_decoration: None,
+            kde_decoration_report: None,
             move_on_touch: false,
             move_after_up: false,
             resize_on_touch: None,
@@ -168,6 +176,9 @@ struct State {
     decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     decoration_mode: Option<String>,
+    kde_decoration_manager: Option<OrgKdeKwinServerDecorationManager>,
+    kde_decoration: Option<OrgKdeKwinServerDecoration>,
+    kde_decoration_mode: Option<String>,
     decoration_after_map_done: bool,
     initial_commit_sent: bool,
     wm_dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
@@ -223,6 +234,9 @@ impl ToplevelClient {
             decoration_manager: None,
             decoration: None,
             decoration_mode: None,
+            kde_decoration_manager: None,
+            kde_decoration: None,
+            kde_decoration_mode: None,
             decoration_after_map_done: false,
             initial_commit_sent: false,
             wm_dialog: None,
@@ -390,6 +404,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     );
                     state.init_decoration(qh);
                 }
+                "org_kde_kwin_server_decoration_manager"
+                    if state.config.kde_decoration.is_some() =>
+                {
+                    state.kde_decoration_manager = Some(
+                        registry.bind::<OrgKdeKwinServerDecorationManager, _, _>(name, 1, qh, ()),
+                    );
+                    state.init_kde_decoration(qh);
+                }
                 "xdg_wm_dialog_v1" => {
                     state.wm_dialog = Some(registry.bind::<xdg_wm_dialog_v1::XdgWmDialogV1, _, _>(
                         name,
@@ -505,6 +527,7 @@ impl State {
         if self.config.decoration != DecorationRequest::None {
             self.init_decoration(qh);
         } else {
+            self.init_kde_decoration(qh);
             self.commit_initial_surface();
         }
     }
@@ -519,10 +542,32 @@ impl State {
             return;
         };
         self.decoration = Some(manager.get_toplevel_decoration(toplevel, qh, ()));
-        if self.config.decoration_after_map.is_none() {
-            self.apply_decoration_request(self.config.decoration);
-        }
+        self.apply_decoration_request(self.config.decoration);
         self.commit_initial_surface();
+    }
+
+    fn init_kde_decoration(&mut self, qh: &QueueHandle<Self>) {
+        if self.kde_decoration.is_some() {
+            return;
+        }
+        let (Some(manager), Some(base_surface), Some(_)) = (
+            self.kde_decoration_manager.as_ref(),
+            self.base_surface.as_ref(),
+            self.xdg_surface.as_ref(),
+        ) else {
+            return;
+        };
+        let decoration = manager.create(base_surface, qh, ());
+        match self.config.kde_decoration {
+            Some(DecorationRequest::Client) => {
+                decoration.request_mode(wayland_protocols_misc::server_decoration::client::org_kde_kwin_server_decoration::Mode::Client);
+            }
+            Some(DecorationRequest::Server) => {
+                decoration.request_mode(wayland_protocols_misc::server_decoration::client::org_kde_kwin_server_decoration::Mode::Server);
+            }
+            _ => {}
+        }
+        self.kde_decoration = Some(decoration);
     }
 
     fn apply_decoration_request(&mut self, request: DecorationRequest) {
@@ -1042,6 +1087,7 @@ wayland_client::delegate_noop!(State: ignore xdg_wm_dialog_v1::XdgWmDialogV1);
 wayland_client::delegate_noop!(State: ignore xdg_dialog_v1::XdgDialogV1);
 wayland_client::delegate_noop!(State: ignore xdg_positioner::XdgPositioner);
 wayland_client::delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+wayland_client::delegate_noop!(State: ignore OrgKdeKwinServerDecorationManager);
 
 impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ()> for State {
     fn event(
@@ -1063,6 +1109,36 @@ impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ()> for Sta
                 }
                 .to_owned(),
             );
+        }
+    }
+}
+
+impl Dispatch<OrgKdeKwinServerDecoration, ()> for State {
+    fn event(
+        state: &mut Self,
+        _decoration: &OrgKdeKwinServerDecoration,
+        event: wayland_protocols_misc::server_decoration::client::org_kde_kwin_server_decoration::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_protocols_misc::server_decoration::client::org_kde_kwin_server_decoration::Event::Mode { mode } = event
+            && let WEnum::Value(mode) = mode
+        {
+            let mode = match mode {
+                wayland_protocols_misc::server_decoration::client::org_kde_kwin_server_decoration::Mode::Client => "client",
+                wayland_protocols_misc::server_decoration::client::org_kde_kwin_server_decoration::Mode::Server => "server",
+                _ => "unknown",
+            };
+            state.kde_decoration_mode = Some(mode.to_owned());
+            if let Some(path) = &state.config.kde_decoration_report {
+                use std::io::Write;
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| writeln!(file, "{mode}"));
+            }
         }
     }
 }
@@ -1195,6 +1271,20 @@ pub fn main() -> anyhow::Result<()> {
                 config.decoration_after_map = Some(parse_decoration(
                     &args.next().context("--decoration-after-map")?,
                 )?);
+            }
+            "--kde-decoration" => {
+                let request = parse_decoration(&args.next().context("--kde-decoration")?)?;
+                if !matches!(
+                    request,
+                    DecorationRequest::None | DecorationRequest::Client | DecorationRequest::Server
+                ) {
+                    anyhow::bail!("KDE decoration only accepts none, client or server");
+                }
+                config.kde_decoration = (request != DecorationRequest::None).then_some(request);
+            }
+            "--kde-decoration-report" => {
+                config.kde_decoration_report =
+                    Some(args.next().context("--kde-decoration-report")?.into());
             }
             "--move" => config.move_on_touch = true,
             "--move-after-up" => config.move_after_up = true,
