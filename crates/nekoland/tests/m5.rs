@@ -1463,6 +1463,22 @@ fn status_bar_uses_bundled_icons_and_updates_clock() {
             .iter()
             .any(|node| { node["text"].as_str() == Some("73%") })
     );
+    let stats = compositor.stats().unwrap();
+    assert!(
+        stats.armed_timers.iter().any(|timer| timer == "Clock"),
+        "clock was not re-armed after the first minute: {:?}",
+        stats.armed_timers
+    );
+    compositor.clock_advance(60_000).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes.iter().any(|node| {
+                node["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("00:02"))
+            })
+        })
+    });
     let shot = compositor.runtime_dir().join("status-bar.png");
     compositor.screenshot(Some("headless-1"), &shot).unwrap();
     let (_, _, pixels) = common::read_png(&shot).unwrap();

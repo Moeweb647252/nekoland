@@ -18,12 +18,21 @@ pub(crate) fn process_activity(state: &mut Nekoland) {
 }
 
 pub(crate) fn arm_clock_timer(state: &mut Nekoland) {
-    let power = state
+    let power_state = state
         .shell
         .world()
         .get_resource::<nekoland_shell::system::Power>()
         .map(|power| power.state)
         .unwrap_or_default();
+    let locked = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::SessionLock>()
+        .is_some_and(|lock| lock.state != nekoland_shell::system::LockState::Unlocked);
+    let power_off = matches!(
+        power_state,
+        nekoland_shell::system::PowerState::Off | nekoland_shell::system::PowerState::Suspending
+    );
     let reveal_visible = state
         .shell
         .world()
@@ -35,19 +44,23 @@ pub(crate) fn arm_clock_timer(state: &mut Nekoland) {
             .world()
             .get::<nekoland_shell::components::OutputStage>(*entity)
             .is_some_and(|stage| match &stage.0.mode {
-                StageMode::Single(window) => state
-                    .shell
-                    .world()
-                    .get::<TargetStates>(*window)
-                    .is_none_or(|states| !states.fullscreen || reveal_visible),
+                StageMode::Single(window) => {
+                    let fullscreen = state
+                        .shell
+                        .world()
+                        .get::<TargetStates>(*window)
+                        .is_some_and(|states| states.fullscreen);
+                    nekoland_shell::ui::top_bar_visible(
+                        locked,
+                        power_off,
+                        fullscreen,
+                        reveal_visible,
+                    )
+                }
                 StageMode::Canvas | StageMode::Overview { .. } | StageMode::Split { .. } => true,
             })
     });
-    if !matches!(
-        power,
-        nekoland_shell::system::PowerState::Off | nekoland_shell::system::PowerState::Suspending
-    ) && visible
-    {
+    if !locked && !power_off && visible {
         if !state.timers.has(&nekoland_shell::ops::TimerKey::Clock) {
             let now = state.clock_now();
             let delay = match state.clock.kind {

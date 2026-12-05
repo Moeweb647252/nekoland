@@ -40,7 +40,6 @@ pub(crate) fn set_fullscreen(state: &mut Nekoland, entity: Entity, on: bool) {
             entity, on,
         ));
     crate::transaction::finish(state, "superseded by fullscreen");
-    state.arm_clock_timer();
 }
 
 pub(crate) fn focus_window(state: &mut Nekoland, entity: Entity) {

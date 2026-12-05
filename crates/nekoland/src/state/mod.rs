@@ -300,7 +300,6 @@ fn start_services(state: &mut Nekoland, config: &nekoland_config::Config) -> any
     crate::xwayland::start(state);
     state.power.last_activity = state.clock_now();
     crate::power::arm_idle(state);
-    state.arm_clock_timer();
     crate::bridge::run_startup_services(state);
     Ok(())
 }
@@ -476,6 +475,7 @@ impl Nekoland {
         crate::bridge::sync_fcitx_osk_mode(self);
         crate::bridge::sync_accelerometer(self);
         self.shell_out.clear();
+        self.arm_clock_timer();
         self.rearm_timer();
         let _ = self.dh.flush_clients();
         self.debug.stats.loop_iterations = self.debug.stats.loop_iterations.saturating_add(1);
