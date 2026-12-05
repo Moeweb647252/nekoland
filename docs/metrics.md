@@ -862,3 +862,15 @@ accept/read/flush 轮次不算空闲唤醒。
   通过；`cargo test --workspace --no-fail-fast` 通过，共 `287` 个测试
   （单元 `25`、m0 `17`、m2 `24`、m3 `27`、m4 `8`、m5 `25`、m6 `10`、
   u0 `4`、config `10`、ipc `9`、shell `120`、ui `8`）。
+- aarch64 release 交叉编译通过；stripped 二进制 `15,291,136` bytes，
+  sha256 `15707b0540beb8a0b9982201da2901ca21d11eeb0623e8e76ee557b980eed71b`。
+  `nekoland-shell`、`nekoland-config`、`nekoland-ipc` 在 qemu-aarch64 下
+  `139` 个测试通过（shell `120`、config `10`、ipc `9`）。
+- 已部署到真机 `10.2.0.9:/opt/nekoland/bin/nekoland` 并重启 `neko-getty`；
+  运行进程 sha256 与产物一致（PID `3812`）。重启后 RSS `124,044 KiB`，
+  DSI-1 `1200x2000@90`，Chromium 通过 IPC `spawn` 启动。
+  真机截图 `target/test-artifacts/tablet-u34-chromium.png` 可见 Chromium
+  窗口四角圆角；注入触摸点击 Debian.org 书签后页面导航到
+  `debian.org/News/`，标题变为 `Debian -- Latest News - Chromium`，确认触摸事件
+  已进入 Chromium。截图副本
+  `target/test-artifacts/tablet-touch-chromium.png`。
