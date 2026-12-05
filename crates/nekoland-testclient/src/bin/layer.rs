@@ -4,8 +4,8 @@ use anyhow::Context;
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_display, wl_registry, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_display, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -25,6 +25,9 @@ struct State {
     surface: Option<wl_surface::WlSurface>,
     buffer: Option<wl_buffer::WlBuffer>,
     frame_report: Option<FrameReport>,
+    seat: Option<wl_seat::WlSeat>,
+    pointer: Option<wayland_client::protocol::wl_pointer::WlPointer>,
+    pointer_report: Option<std::path::PathBuf>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -57,6 +60,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                             (),
                         ),
                     );
+                }
+                "wl_seat" => {
+                    state.seat = Some(registry.bind::<wl_seat::WlSeat, _, _>(name, 7, qh, ()));
                 }
                 _ => {}
             }
@@ -122,6 +128,57 @@ wayland_client::delegate_noop!(State: ignore wl_shm::WlShm);
 wayland_client::delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(State: ignore wl_buffer::WlBuffer);
 
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities { capabilities } = event
+            && let wayland_client::WEnum::Value(capabilities) = capabilities
+            && capabilities.contains(wl_seat::Capability::Pointer)
+        {
+            state.pointer = Some(seat.get_pointer(qh, ()));
+        }
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _pointer: &wayland_client::protocol::wl_pointer::WlPointer,
+        event: wayland_client::protocol::wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(path) = state.pointer_report.as_ref() else {
+            return;
+        };
+        use std::io::Write;
+        let line = match event {
+            wayland_client::protocol::wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            } => format!("enter {surface_x:.1} {surface_y:.1}"),
+            wayland_client::protocol::wl_pointer::Event::Leave { .. } => "leave".to_owned(),
+            wayland_client::protocol::wl_pointer::Event::Button { button, state, .. } => {
+                format!("button {button} {state:?}")
+            }
+            _ => return,
+        };
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{line}"));
+    }
+}
+
 impl Dispatch<wl_callback::WlCallback, ()> for State {
     fn event(
         state: &mut Self,
@@ -156,6 +213,7 @@ impl Dispatch<wl_callback::WlCallback, ()> for State {
 fn main() -> anyhow::Result<()> {
     let mut exclusive = 50;
     let mut frame_report = None;
+    let mut pointer_report = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -163,6 +221,11 @@ fn main() -> anyhow::Result<()> {
             "--frame-report" => {
                 frame_report = Some(std::path::PathBuf::from(
                     args.next().context("--frame-report")?,
+                ));
+            }
+            "--pointer-report" => {
+                pointer_report = Some(std::path::PathBuf::from(
+                    args.next().context("--pointer-report")?,
                 ));
             }
             other => anyhow::bail!("unknown argument {other}"),
@@ -186,6 +249,9 @@ fn main() -> anyhow::Result<()> {
             last: std::time::Instant::now(),
             frames: 0,
         }),
+        seat: None,
+        pointer: None,
+        pointer_report,
     };
     for _ in 0..3 {
         queue.roundtrip(&mut state)?;

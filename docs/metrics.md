@@ -746,3 +746,22 @@ accept/read/flush 轮次不算空闲唤醒。
   `handle.cancel`，也不清空其他输出的 `forwarded`。
 - 新增两个单测：第二个输出上的全局 grab 起点会选中并把坐标换成
   `[60, 120]`；两个输出各有前序触点时，接管列表只包含目标输出。
+
+## layer surface 归属 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`，仍是 02 §6 的原表；`spawn_layer` 和
+  `sync_layer` 只扩展了签名，没有新增写方法。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- shell 增加 `LayerInfo { namespace, level, keyboard }`、
+  `LayerLevel` 和 `KeyboardInteractivity`；`spawn_layer` 写初始值，
+  `sync_layer` 同时写 `OnOutput`、`LayoutRect`、层级和键盘交互模式。
+- 触摸和指针按 05 §3 命中：overlay layer 在输入法/OSK/弹出层之前，top layer
+  在顶栏之后、舞台和窗口之前，bottom/background 在窗口之后。窗口列表打开时
+  空白区域归舞台。
+- 测试：shell 116 个通过；m2 24 个通过。新增 layer 层级命中、overlay 在弹出层
+  之上/top layer 在其下、`spawn_layer`/`sync_layer` 元数据，以及
+  `pointer_events_reach_layer_surfaces_instead_of_the_stage`，验证指针进入和
+  点击会送到 layer 客户端。

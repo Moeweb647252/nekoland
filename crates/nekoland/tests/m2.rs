@@ -1114,6 +1114,60 @@ fn layer_only_output_keeps_estimated_frame_callbacks_running() {
 }
 
 #[test]
+fn pointer_events_reach_layer_surfaces_instead_of_the_stage() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let layer = common::ensure_testclient_by_name("layer").unwrap();
+    let report = compositor.runtime_dir().join("layer-pointer.txt");
+    let mut child = compositor
+        .spawn_client(
+            &layer,
+            &[
+                "--exclusive",
+                "50",
+                "--pointer-report",
+                report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for_outputs(|outputs| outputs[0].work_area.to_array() == [0, 50, 640, 430])
+        .unwrap();
+
+    for command in [
+        nekoland_ipc::PointerCommand::Motion { x: 100.0, y: 40.0 },
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Tap,
+        },
+    ] {
+        compositor
+            .msg(nekoland_ipc::Command::Inject(
+                nekoland_ipc::InjectCommand::Pointer(command),
+            ))
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let text = std::fs::read_to_string(&report).unwrap_or_default();
+        if text.lines().any(|line| line.starts_with("enter "))
+            && text.lines().any(|line| line.starts_with("button "))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "layer surface did not receive pointer events: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn client_side_decoration_move_to_the_left_edge_enters_split() {
     let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
     let client = common::ensure_testclient().unwrap();

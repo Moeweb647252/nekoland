@@ -190,8 +190,24 @@ impl Shell {
             .id()
     }
 
-    pub fn spawn_layer(&mut self, _namespace: String) -> Entity {
-        self.app.world_mut().spawn(()).id()
+    pub fn spawn_layer(
+        &mut self,
+        namespace: String,
+        output: Entity,
+        level: LayerLevel,
+        keyboard: KeyboardInteractivity,
+    ) -> Entity {
+        self.app
+            .world_mut()
+            .spawn((
+                LayerInfo {
+                    namespace,
+                    level,
+                    keyboard,
+                },
+                OnOutput(output),
+            ))
+            .id()
     }
 
     pub fn despawn(&mut self, entity: Entity) {
@@ -315,20 +331,37 @@ impl Shell {
         }
     }
 
-    pub fn sync_layer(&mut self, entity: Entity, rect: Rect) {
+    pub fn sync_layer(
+        &mut self,
+        entity: Entity,
+        output: Entity,
+        rect: Rect,
+        level: LayerLevel,
+        keyboard: KeyboardInteractivity,
+    ) {
         if self.app.world().get_entity(entity).is_err() {
             return;
         }
-        if self
-            .app
-            .world()
+        let world = self.app.world_mut();
+        if world
+            .get::<OnOutput>(entity)
+            .is_none_or(|current| current.0 != output)
+        {
+            world.entity_mut(entity).insert(OnOutput(output));
+        }
+        if world
             .get::<LayoutRect>(entity)
             .is_none_or(|current| current.0 != rect)
         {
-            self.app
-                .world_mut()
-                .entity_mut(entity)
-                .insert(LayoutRect(rect));
+            world.entity_mut(entity).insert(LayoutRect(rect));
+        }
+        if world
+            .get::<LayerInfo>(entity)
+            .is_none_or(|current| current.level != level || current.keyboard != keyboard)
+            && let Some(mut info) = world.get_mut::<LayerInfo>(entity)
+        {
+            info.level = level;
+            info.keyboard = keyboard;
         }
     }
 
@@ -497,14 +530,17 @@ impl Shell {
         if touch_is_shell_busy(world, output) {
             return TouchOwner::Gesture;
         }
-        if touch_on_osk(world, display, point) {
-            return TouchOwner::Osk;
-        }
         if pressed >= 2 {
             return TouchOwner::TakeOver;
         }
         if touch_in_shell_zone(world, display, point) {
             return TouchOwner::Gesture;
+        }
+        if touch_on_layer(world, output, point, LayerLevel::Overlay) {
+            return TouchOwner::Client;
+        }
+        if touch_on_osk(world, display, point) {
+            return TouchOwner::Osk;
         }
         if let Some(entity) = touch_on_popup(world, output, point) {
             return entity;
@@ -512,7 +548,13 @@ impl Shell {
         if let Some(entity) = touch_on_launchpad(world, output, point) {
             return entity;
         }
-        if touch_on_thumbnail(world, output, point).is_some() {
+        if let Some(entity) = touch_on_top_band(world, output, point) {
+            return TouchOwner::Ui(entity);
+        }
+        if touch_on_layer(world, output, point, LayerLevel::Top) {
+            return TouchOwner::Client;
+        }
+        if stage_is_overview(world, output) {
             return TouchOwner::Stage;
         }
         if let Some(entity) = touch_on_title_bar(world, output, point) {
@@ -524,11 +566,13 @@ impl Shell {
         if let Some(owner) = touch_on_window(world, output, point) {
             return owner;
         }
-        if touch_on_non_window_rect(world, output, point) {
-            return TouchOwner::Client;
-        }
         if touch_on_divider(world, output, point) {
             return TouchOwner::Stage;
+        }
+        if touch_on_layer(world, output, point, LayerLevel::Bottom)
+            || touch_on_layer(world, output, point, LayerLevel::Background)
+        {
+            return TouchOwner::Client;
         }
         TouchOwner::Stage
     }
@@ -554,6 +598,9 @@ impl Shell {
         if let Some(entity) = touch_on_power_dialog(world, output, point) {
             return entity;
         }
+        if touch_on_layer(world, output, point, LayerLevel::Overlay) {
+            return TouchOwner::Client;
+        }
         if touch_on_osk(world, display, point) {
             return TouchOwner::Osk;
         }
@@ -563,7 +610,13 @@ impl Shell {
         if let Some(entity) = touch_on_launchpad(world, output, point) {
             return entity;
         }
-        if touch_on_thumbnail(world, output, point).is_some() {
+        if let Some(entity) = touch_on_top_band(world, output, point) {
+            return TouchOwner::Ui(entity);
+        }
+        if touch_on_layer(world, output, point, LayerLevel::Top) {
+            return TouchOwner::Client;
+        }
+        if stage_is_overview(world, output) {
             return TouchOwner::Stage;
         }
         if let Some(entity) = touch_on_title_bar(world, output, point) {
@@ -577,6 +630,11 @@ impl Shell {
         }
         if touch_on_divider(world, output, point) {
             return TouchOwner::Stage;
+        }
+        if touch_on_layer(world, output, point, LayerLevel::Bottom)
+            || touch_on_layer(world, output, point, LayerLevel::Background)
+        {
+            return TouchOwner::Client;
         }
         TouchOwner::Stage
     }
@@ -810,23 +868,42 @@ fn touch_on_launchpad(world: &World, output: Entity, point: Point) -> Option<Tou
     (surface.output == output && surface.rect.contains(point)).then_some(TouchOwner::Ui(entity))
 }
 
-fn touch_on_thumbnail(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
-    let overview = world
-        .get::<crate::components::OutputStage>(output)
-        .is_some_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
-    if !overview {
-        return None;
-    }
+fn stage_is_overview(world: &World, output: Entity) -> bool {
     world
-        .try_query::<(
-            &crate::components::ThumbnailRect,
-            &crate::components::OnOutput,
-        )>()
+        .get::<crate::components::OutputStage>(output)
+        .is_some_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview)
+}
+
+fn touch_on_layer(world: &World, output: Entity, point: Point, level: LayerLevel) -> bool {
+    world
+        .try_query::<(Entity, &LayerInfo, &OnOutput, &LayoutRect)>()
         .and_then(|mut query| {
             query
                 .iter(world)
-                .any(|(rect, on)| on.0 == output && rect.0.contains(point))
-                .then_some(TouchOwner::Stage)
+                .filter(|(_, info, on, _)| info.level == level && on.0 == output)
+                .map(|(entity, _, _, rect)| (entity, rect.0))
+                .max_by_key(|(entity, _)| *entity)
+                .map(|(_, rect)| rect.contains(point))
+        })
+        .unwrap_or(false)
+}
+
+fn touch_on_top_band(world: &World, output: Entity, point: Point) -> Option<Entity> {
+    world
+        .try_query::<(Entity, &crate::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(world)
+                .filter(|(_, surface)| {
+                    surface.output == output
+                        && surface.rect.contains(point)
+                        && matches!(
+                            surface.kind,
+                            crate::ui::SurfaceKind::TopBar | crate::ui::SurfaceKind::Banner
+                        )
+                })
+                .map(|(entity, _)| entity)
+                .max()
         })
 }
 
@@ -953,18 +1030,6 @@ fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchO
         }
     }
     None
-}
-
-fn touch_on_non_window_rect(world: &World, output: Entity, point: Point) -> bool {
-    world
-        .try_query::<(Entity, &crate::components::OnOutput, &LayoutRect)>()
-        .is_some_and(|mut query| {
-            query.iter(world).any(|(entity, on, rect)| {
-                on.0 == output
-                    && rect.0.contains(point)
-                    && world.get::<crate::components::Window>(entity).is_none()
-            })
-        })
 }
 
 fn touch_on_divider(world: &World, output: Entity, point: Point) -> bool {
@@ -1238,6 +1303,134 @@ mod tests {
         assert_eq!(
             shell.touch_owner(output, Point::new(100.0, 100.0), 0),
             TouchOwner::Dismiss(entity)
+        );
+    }
+
+    fn layer(shell: &mut Shell, output: Entity, level: LayerLevel, rect: Rect) -> Entity {
+        shell
+            .app
+            .world_mut()
+            .spawn((
+                LayerInfo {
+                    namespace: format!("test.{level:?}"),
+                    level,
+                    keyboard: KeyboardInteractivity::None,
+                },
+                OnOutput(output),
+                LayoutRect(rect),
+            ))
+            .id()
+    }
+
+    #[test]
+    fn spawn_and_sync_layer_keep_runtime_metadata() {
+        let (mut shell, output) = output_shell();
+        let entity = shell.spawn_layer(
+            "test.metadata".to_owned(),
+            output,
+            LayerLevel::Top,
+            KeyboardInteractivity::Exclusive,
+        );
+        let info = shell.world().get::<LayerInfo>(entity).unwrap();
+        assert_eq!(info.namespace, "test.metadata");
+        assert_eq!(info.level, LayerLevel::Top);
+        assert_eq!(info.keyboard, KeyboardInteractivity::Exclusive);
+        assert_eq!(shell.world().get::<OnOutput>(entity).unwrap().0, output);
+
+        shell.sync_layer(
+            entity,
+            output,
+            Rect::new(10.0, 20.0, 30.0, 40.0),
+            LayerLevel::Overlay,
+            KeyboardInteractivity::OnDemand,
+        );
+        let info = shell.world().get::<LayerInfo>(entity).unwrap();
+        assert_eq!(info.level, LayerLevel::Overlay);
+        assert_eq!(info.keyboard, KeyboardInteractivity::OnDemand);
+        assert_eq!(
+            shell.world().get::<LayoutRect>(entity).unwrap().0,
+            Rect::new(10.0, 20.0, 30.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn layer_surfaces_are_hit_at_their_screen_level() {
+        let (mut shell, output) = output_shell();
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Overlay,
+            Rect::new(100.0, 100.0, 120.0, 80.0),
+        );
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Top,
+            Rect::new(300.0, 100.0, 120.0, 80.0),
+        );
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Bottom,
+            Rect::new(500.0, 100.0, 120.0, 80.0),
+        );
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Background,
+            Rect::new(500.0, 300.0, 120.0, 80.0),
+        );
+
+        for point in [
+            Point::new(160.0, 140.0),
+            Point::new(360.0, 140.0),
+            Point::new(560.0, 140.0),
+            Point::new(560.0, 340.0),
+        ] {
+            assert_eq!(shell.pointer_owner(output, point), TouchOwner::Client);
+            assert_eq!(shell.touch_owner(output, point, 0), TouchOwner::Client);
+        }
+    }
+
+    #[test]
+    fn overlay_layer_is_above_popups_and_top_layer_is_below_them() {
+        let (mut shell, output) = output_shell();
+        let popup = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiSurface {
+                output,
+                kind: crate::ui::SurfaceKind::ControlCenter,
+                rect: Rect::new(480.0, 40.0, 300.0, 220.0),
+                density: crate::ui::Density::Compact,
+                opened_by: InputKind::Touch,
+            })
+            .id();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ControlCenter>()
+            .open = true;
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Overlay,
+            Rect::new(500.0, 60.0, 80.0, 80.0),
+        );
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Top,
+            Rect::new(650.0, 60.0, 80.0, 80.0),
+        );
+
+        assert_eq!(
+            shell.touch_owner(output, Point::new(520.0, 80.0), 0),
+            TouchOwner::Client
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(680.0, 80.0), 0),
+            TouchOwner::Ui(popup)
         );
     }
 

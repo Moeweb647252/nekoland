@@ -7,6 +7,30 @@ use crate::{
     stage::Stage,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayerLevel {
+    #[default]
+    Background,
+    Bottom,
+    Top,
+    Overlay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyboardInteractivity {
+    #[default]
+    None,
+    Exclusive,
+    OnDemand,
+}
+
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
+pub struct LayerInfo {
+    pub namespace: String,
+    pub level: LayerLevel,
+    pub keyboard: KeyboardInteractivity,
+}
+
 /// Opaque smithay handle stored by the runtime. The shell only needs its
 /// identity and never inspects it, which keeps R-CRATE-1 intact.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Default)]

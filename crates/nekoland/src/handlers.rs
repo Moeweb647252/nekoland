@@ -114,7 +114,7 @@ impl WlrLayerShellHandler for Nekoland {
         &mut self,
         surface: WlrLayerSurface,
         wl_output: Option<wl_output::WlOutput>,
-        _layer: smithay::wayland::shell::wlr_layer::Layer,
+        layer_kind: smithay::wayland::shell::wlr_layer::Layer,
         namespace: String,
     ) {
         let output = wl_output
@@ -124,20 +124,25 @@ impl WlrLayerShellHandler for Nekoland {
         let Some(output) = output else {
             return;
         };
+        let Some(output_entity) = self
+            .outputs
+            .iter()
+            .find_map(|(entity, candidate)| (*candidate == output).then_some(*entity))
+        else {
+            return;
+        };
         let layer = LayerSurface::new(surface, namespace);
         let _ = layer_map_for_output(&output).map_layer(&layer);
-        let layer_entity = self.shell.spawn_layer(layer.namespace().to_owned());
+        let level = shell_layer_level(layer_kind);
+        let keyboard = shell_layer_keyboard(layer.cached_state().keyboard_interactivity);
+        let layer_entity =
+            self.shell
+                .spawn_layer(layer.namespace().to_owned(), output_entity, level, keyboard);
         self.handles.layers.insert(layer_entity, layer);
         self.shell
             .send(nekoland_shell::policy::ClientMsg::LayerMapped(layer_entity));
-        let output_entity = self
-            .outputs
-            .iter()
-            .find_map(|(entity, candidate)| (*candidate == output).then_some(*entity));
-        if let Some(output_entity) = output_entity {
-            sync_layer_work_area(self, output_entity);
-            self.queue_redraw(output_entity);
-        }
+        sync_layer_work_area(self, output_entity);
+        self.queue_redraw(output_entity);
     }
 
     fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
@@ -247,18 +252,48 @@ fn ensure_layer_configured(state: &mut Nekoland, surface: &WlSurface) {
         .map(|(entity, _)| *entity)
     {
         let geometry = layer.geometry();
+        let level = shell_layer_level(layer.layer());
+        let keyboard = shell_layer_keyboard(layer.cached_state().keyboard_interactivity);
         state.shell.sync_layer(
             entity,
+            output_entity,
             nekoland_shell::geometry::Rect::new(
                 geometry.loc.x as f64,
                 geometry.loc.y as f64,
                 geometry.size.w as f64,
                 geometry.size.h as f64,
             ),
+            level,
+            keyboard,
         );
     }
     sync_layer_work_area(state, output_entity);
     state.queue_redraw(output_entity);
+}
+
+fn shell_layer_level(
+    layer: smithay::wayland::shell::wlr_layer::Layer,
+) -> nekoland_shell::components::LayerLevel {
+    use nekoland_shell::components::LayerLevel;
+    use smithay::wayland::shell::wlr_layer::Layer;
+    match layer {
+        Layer::Background => LayerLevel::Background,
+        Layer::Bottom => LayerLevel::Bottom,
+        Layer::Top => LayerLevel::Top,
+        Layer::Overlay => LayerLevel::Overlay,
+    }
+}
+
+fn shell_layer_keyboard(
+    keyboard: smithay::wayland::shell::wlr_layer::KeyboardInteractivity,
+) -> nekoland_shell::components::KeyboardInteractivity {
+    use nekoland_shell::components::KeyboardInteractivity;
+    use smithay::wayland::shell::wlr_layer::KeyboardInteractivity as WlrKeyboardInteractivity;
+    match keyboard {
+        WlrKeyboardInteractivity::None => KeyboardInteractivity::None,
+        WlrKeyboardInteractivity::Exclusive => KeyboardInteractivity::Exclusive,
+        WlrKeyboardInteractivity::OnDemand => KeyboardInteractivity::OnDemand,
+    }
 }
 
 impl PointerConstraintsHandler for Nekoland {}
