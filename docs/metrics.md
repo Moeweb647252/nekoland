@@ -715,3 +715,19 @@ accept/read/flush 轮次不算空闲唤醒。
   （shell 113 个）。
 - 说明：07 §3.4 的圆角着色器仍未实现，按同一节的“着色器做好之前先用直角”先保留
   直角；这需要单独做 04 §9 的纹理 shader，不在 U0-28 的协议路径里。
+
+## U0-27 后续：帧回调集合与状态机 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 估算 VBlank 的等待判定改成和实际发送集合一致：锁定时检查锁屏 surface；
+  未锁定时检查窗口、layer surface 和输入法 popup。发送路径也补上输入法 popup，
+  锁屏和 layer 改用 surface tree 发送。
+- 状态机补了 `rendered()` 和 `WaitingForVBlank` 标脏后 `redraw_needed = true`
+  的单测。
+- 新增 `layer_only_output_keeps_estimated_frame_callbacks_running`：只有 layer、
+  没有窗口时仍连续收到帧回调，客户端退出后不留下估算 VBlank timer。
+- 验证：`cargo test -p nekoland --lib bridge::tests`（5 个）和上述 m2 用例通过。

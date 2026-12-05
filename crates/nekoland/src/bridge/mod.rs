@@ -437,6 +437,30 @@ mod tests {
     }
 
     #[test]
+    fn rendered_waits_for_vblank_and_new_damage_sets_the_redraw_flag() {
+        let mut redraw = RedrawState::Queued;
+        redraw.rendered();
+        assert_eq!(
+            redraw,
+            RedrawState::WaitingForVBlank {
+                redraw_needed: false
+            }
+        );
+
+        redraw.queue();
+        assert_eq!(
+            redraw,
+            RedrawState::WaitingForVBlank {
+                redraw_needed: true
+            }
+        );
+        assert!(redraw.on_vblank());
+        assert_eq!(redraw, RedrawState::Idle);
+        redraw.queue();
+        assert_eq!(redraw, RedrawState::Queued);
+    }
+
+    #[test]
     fn redraw_state_resets_do_not_leave_estimated_timers_armed() {
         let key = estimated_key();
         let mut redraw = RedrawState::WaitingForEstimatedVBlankAndQueued(key.clone());

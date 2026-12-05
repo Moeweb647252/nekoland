@@ -1067,6 +1067,53 @@ fn layer_shell_exclusive_zone_shrinks_work_area_and_renders() {
 }
 
 #[test]
+fn layer_only_output_keeps_estimated_frame_callbacks_running() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let layer = common::ensure_testclient_by_name("layer").unwrap();
+    let report = compositor.runtime_dir().join("layer-frames.txt");
+    let mut child = compositor
+        .spawn_client(
+            &layer,
+            &[
+                "--exclusive",
+                "50",
+                "--frame-report",
+                report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    let count_frames = || {
+        std::fs::read_to_string(&report)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && count_frames() < 3 {
+        compositor.clock_advance(16).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        count_frames() >= 3,
+        "layer surface stopped receiving frame callbacks without a window"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+    for _ in 0..20 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let stats = compositor.stats().unwrap();
+    assert!(
+        !stats
+            .armed_timers
+            .iter()
+            .any(|timer| timer.starts_with("EstimatedVBlank")),
+        "idle layer output left an estimated vblank timer armed: {:?}",
+        stats.armed_timers
+    );
+}
+
+#[test]
 fn client_side_decoration_move_to_the_left_edge_enters_split() {
     let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
     let client = common::ensure_testclient().unwrap();

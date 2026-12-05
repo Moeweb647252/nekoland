@@ -4,10 +4,17 @@ use anyhow::Context;
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
     protocol::{
-        wl_buffer, wl_compositor, wl_display, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_display, wl_registry, wl_shm, wl_shm_pool,
+        wl_surface,
     },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+
+struct FrameReport {
+    path: std::path::PathBuf,
+    last: std::time::Instant,
+    frames: u64,
+}
 
 struct State {
     running: bool,
@@ -17,6 +24,7 @@ struct State {
     layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     surface: Option<wl_surface::WlSurface>,
     buffer: Option<wl_buffer::WlBuffer>,
+    frame_report: Option<FrameReport>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -75,13 +83,16 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for State {
         event: zwlr_layer_surface_v1::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
                 layer.ack_configure(serial);
                 state.configured = true;
                 if let (Some(surface), Some(buffer)) = (&state.surface, &state.buffer) {
+                    if state.frame_report.is_some() {
+                        surface.frame(qh, ());
+                    }
                     surface.attach(Some(buffer), 0, 0);
                     surface.damage(0, 0, 640, 50);
                     surface.commit();
@@ -111,12 +122,49 @@ wayland_client::delegate_noop!(State: ignore wl_shm::WlShm);
 wayland_client::delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(State: ignore wl_buffer::WlBuffer);
 
+impl Dispatch<wl_callback::WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event
+            && let Some(frame) = state.frame_report.as_mut()
+        {
+            let now = std::time::Instant::now();
+            let interval = now.saturating_duration_since(frame.last);
+            frame.last = now;
+            frame.frames = frame.frames.saturating_add(1);
+            use std::io::Write;
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&frame.path)
+                .and_then(|mut file| writeln!(file, "{} {}", frame.frames, interval.as_micros()));
+        }
+        if let (Some(surface), Some(buffer)) = (&state.surface, &state.buffer) {
+            surface.frame(qh, ());
+            surface.attach(Some(buffer), 0, 0);
+            surface.commit();
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let mut exclusive = 50;
+    let mut frame_report = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--exclusive" => exclusive = args.next().context("--exclusive")?.parse()?,
+            "--frame-report" => {
+                frame_report = Some(std::path::PathBuf::from(
+                    args.next().context("--frame-report")?,
+                ));
+            }
             other => anyhow::bail!("unknown argument {other}"),
         }
     }
@@ -133,6 +181,11 @@ fn main() -> anyhow::Result<()> {
         layer_shell: None,
         surface: None,
         buffer: None,
+        frame_report: frame_report.map(|path| FrameReport {
+            path,
+            last: std::time::Instant::now(),
+            frames: 0,
+        }),
     };
     for _ in 0..3 {
         queue.roundtrip(&mut state)?;

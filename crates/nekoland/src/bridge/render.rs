@@ -688,7 +688,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
     let time = frame_clock_now(state, entity);
     let start = std::time::Instant::now();
-    let waiting_for_frame = output_waiting_for_frame(&windows, locked);
+    let waiting_for_frame = output_waiting_for_frame(state, entity, &windows, locked);
     let visuals = FrameVisuals {
         windows,
         layers,
@@ -896,23 +896,90 @@ fn frame_snapshot(
     (if animating { snapshot } else { None }, animating)
 }
 
+fn surface_waiting_for_frame(surface: &WlSurface) -> bool {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        !states
+            .cached_state
+            .get::<smithay::wayland::compositor::SurfaceAttributes>()
+            .current()
+            .frame_callbacks
+            .is_empty()
+    })
+}
+
 fn output_waiting_for_frame(
+    state: &Nekoland,
+    output_entity: Entity,
     windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
     locked: bool,
 ) -> bool {
-    !locked
-        && windows.iter().any(|(_, window, _, _, _)| {
-            window.wl_surface().is_some_and(|surface| {
-                smithay::wayland::compositor::with_states(&surface, |states| {
-                    !states
-                        .cached_state
-                        .get::<smithay::wayland::compositor::SurfaceAttributes>()
-                        .current()
-                        .frame_callbacks
-                        .is_empty()
-                })
-            })
-        })
+    if locked {
+        return state
+            .lock
+            .surfaces
+            .get(&output_entity)
+            .is_some_and(|surface| surface_waiting_for_frame(surface.wl_surface()));
+    }
+    if state
+        .shell
+        .world()
+        .get::<OutputPower>(output_entity)
+        .is_some_and(|power| power.0 == PowerLevel::Off)
+    {
+        return false;
+    }
+    if windows.iter().any(|(_, window, _, _, _)| {
+        window
+            .wl_surface()
+            .is_some_and(|surface| surface_waiting_for_frame(&surface))
+    }) {
+        return true;
+    }
+    let Some((_, output)) = state
+        .outputs
+        .iter()
+        .find(|(entity, _)| *entity == output_entity)
+    else {
+        return false;
+    };
+    if layer_map_for_output(output)
+        .layers()
+        .any(|layer| surface_waiting_for_frame(layer.wl_surface()))
+    {
+        return true;
+    }
+    state.session.ime_popups.iter().any(|popup| {
+        popup.alive()
+            && ime_popup_on_output(popup, output, windows)
+            && surface_waiting_for_frame(popup.wl_surface())
+    })
+}
+
+fn ime_popup_on_output(
+    popup: &smithay::wayland::input_method::PopupSurface,
+    output: &smithay::output::Output,
+    windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+) -> bool {
+    let Some(parent) = popup.get_parent() else {
+        return false;
+    };
+    if windows.iter().any(|(_, window, _, _, _)| {
+        window
+            .wl_surface()
+            .is_some_and(|surface| surface.as_ref() == &parent.surface)
+    }) {
+        return true;
+    }
+    if layer_map_for_output(output)
+        .layers()
+        .any(|layer| layer.wl_surface() == &parent.surface)
+    {
+        return true;
+    }
+    smithay::wayland::compositor::with_states(&parent.surface, |states| {
+        smithay::desktop::utils::surface_primary_scanout_output(&parent.surface, states)
+            .is_some_and(|surface_output| &surface_output == output)
+    })
 }
 
 fn submit_frame(
@@ -1277,18 +1344,14 @@ fn send_frame_callbacks(
         .unwrap_or(OutputPower(PowerLevel::On));
     if locked {
         if let Some(lock_surface) = state.lock.surfaces.get(&output_entity) {
-            smithay::wayland::compositor::with_states(lock_surface.wl_surface(), |states| {
-                let mut attributes = states
-                    .cached_state
-                    .get::<smithay::wayland::compositor::SurfaceAttributes>();
-                tracing::debug!(
-                    callbacks = attributes.current().frame_callbacks.len(),
-                    "sending locked frame callbacks"
-                );
-                for callback in attributes.current().frame_callbacks.drain(..) {
-                    callback.done(time.as_millis() as u32);
-                }
-            });
+            smithay::desktop::utils::send_frames_surface_tree(
+                lock_surface.wl_surface(),
+                output,
+                time,
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+            tracing::debug!("sent locked frame callbacks");
         }
         return;
     }
@@ -1304,6 +1367,20 @@ fn send_frame_callbacks(
         layer.send_frame(output, time, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });
+    }
+    for popup in state
+        .session
+        .ime_popups
+        .iter()
+        .filter(|popup| popup.alive() && ime_popup_on_output(popup, output, windows))
+    {
+        smithay::desktop::utils::send_frames_surface_tree(
+            popup.wl_surface(),
+            output,
+            time,
+            Some(Duration::ZERO),
+            |_, _| Some(output.clone()),
+        );
     }
     let _ = output_name;
 }
