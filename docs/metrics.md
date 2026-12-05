@@ -890,3 +890,35 @@ accept/read/flush 轮次不算空闲唤醒。
   `New Tab - Chromium` 变为 `Debian -- Latest News - Chromium`，触控路径正常。
 - 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`
   通过；m2 `24`、m3 `27`、u0 `4` 个测试通过。
+
+## U3-3/U4-3/U4-4 收口与默认横屏 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- U3-3：拖到顶边时先保留拖动窗口，只写 `SnapPreview { maximized: true }`；
+  松手后才发 `StageCmd::Maximize`。m3 新增
+  `dragging_to_the_top_edge_previews_maximize_before_release`。
+- U4-3：窗口列表缩略图使用 `ClippedSurfaceRenderElement`，圆角 12；修正
+  `constrain_render_elements` 的缩放原点，缩略图不再被左/上裁剪。m3 新增
+  `window_list_thumbnails_are_rounded`，并更新 `overview.png`。
+- U4-4：Super 释放由切换器接管并提交选中窗口；补 shell 单测和 m2
+  `super_tab_switches_to_previous_window_without_opening_launchpad`。
+- 默认横屏：`OutputSettings::default().transform = Rotate90`，未配置的输出也
+  使用该默认值；headless 测试和显式 `--config` 用例显式写 `normal`，避免
+  虚拟输出被旋转。`tests/config/default.toml` 与 spec 10 同步。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  通过；`cargo test --workspace --no-fail-fast` 通过，共 `293` 个测试
+  （单元 `25`、m0 `17`、m2 `25`、m3 `29`、m4 `8`、m5 `25`、m6 `10`、
+  u0 `4`、config `11`、ipc `9`、shell `122`、ui `8`）。
+- aarch64 release 交叉编译通过；stripped 二进制 `15,291,136` bytes，
+  sha256 `de852092e0ab6e83833b30d023ffdd1e4e2ac51fb58bcd34e697641da3ed3f20`。
+  已部署到 `10.2.0.9:/opt/nekoland/bin/nekoland` 并重启 `neko-getty`，
+  运行进程 PID `5199`，sha256 与产物一致。
+- 真机 IPC：DSI-1 `mode = 1200x2000@90`、`transform = "90"`、
+  `work_area = [0, 36, 2000, 1164]`；Chromium 初始窗口
+  `rect = [237, 241, 1440, 721]`，确认逻辑空间是横屏。raw 截图
+  `target/test-artifacts/tablet-landscape-default.png` 已抓取；旋转输出截图
+  仍需按 DRM transform 做一次本地旋转后查看。
