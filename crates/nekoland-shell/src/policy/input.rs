@@ -258,6 +258,7 @@ fn begin_touch(
         touch,
         &mut output_gesture,
         pointer,
+        stages,
         windows,
         stage_cmds,
         layout_cmds,
@@ -329,7 +330,7 @@ fn begin_touch(
     if let Some(drag) = drag {
         output_gesture.kind = OutputGestureKind::WindowDrag(drag);
         pointer.touchpad = None;
-        begin_window_drag(drag, stage_cmds, layout_cmds);
+        begin_window_drag(drag, stages, stage_cmds, layout_cmds);
         return;
     }
     if pointer.touchpad.is_none() {
@@ -387,6 +388,7 @@ fn begin_pending_client_drag(
     touch: &OwnedTouch,
     output_gesture: &mut OutputGesture,
     pointer: &mut PointerGestures,
+    stages: &Query<&OutputStage>,
     windows: &Query<(
         Entity,
         &LayoutRect,
@@ -421,7 +423,7 @@ fn begin_pending_client_drag(
     output_gesture.pending = None;
     output_gesture.kind = OutputGestureKind::WindowDrag(drag);
     pointer.touchpad = None;
-    begin_window_drag(drag, stage_cmds, layout_cmds);
+    begin_window_drag(drag, stages, stage_cmds, layout_cmds);
     true
 }
 
@@ -579,21 +581,50 @@ fn begin_edge(
 
 fn begin_window_drag(
     drag: WindowDrag,
+    stages: &Query<&OutputStage>,
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
 ) {
-    stage_cmds.write(StageCmd::FocusFloating {
-        output: drag.output,
-        window: drag.window,
-    });
-    stage_cmds.write(StageCmd::Raise {
-        output: drag.output,
-        window: drag.window,
-    });
+    focus_title_bar_window(drag, stages, stage_cmds);
     layout_cmds.write(LayoutCmd::Preview {
         window: drag.window,
         preview: None,
         output: drag.output,
+    });
+}
+
+fn focus_title_bar_window(
+    drag: WindowDrag,
+    stages: &Query<&OutputStage>,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+) {
+    match stages.get(drag.output).map(|stage| &stage.0.mode) {
+        Ok(StageMode::Canvas) => {
+            stage_cmds.write(StageCmd::FocusFloating {
+                output: drag.output,
+                window: drag.window,
+            });
+        }
+        Ok(StageMode::Split { first, second, .. }) => {
+            let side = if *first == drag.window {
+                Some(Side::First)
+            } else if *second == drag.window {
+                Some(Side::Second)
+            } else {
+                None
+            };
+            if let Some(side) = side {
+                stage_cmds.write(StageCmd::FocusSide {
+                    output: drag.output,
+                    side,
+                });
+            }
+        }
+        Ok(StageMode::Single(_) | StageMode::Overview { .. }) | Err(_) => {}
+    }
+    stage_cmds.write(StageCmd::Raise {
+        output: drag.output,
+        window: drag.window,
     });
 }
 
@@ -1311,7 +1342,7 @@ fn handle_pointer(
                     kind,
                 };
                 gestures.window_drag = Some(drag);
-                begin_window_drag(drag, stage_cmds, layout_cmds);
+                begin_window_drag(drag, stages, stage_cmds, layout_cmds);
                 return;
             }
             if let Some(drag) = gestures
@@ -1427,14 +1458,7 @@ fn begin_pointer_button(
         pos,
     ) {
         gestures.window_drag = Some(drag);
-        stage_cmds.write(StageCmd::FocusFloating {
-            output,
-            window: drag.window,
-        });
-        stage_cmds.write(StageCmd::Raise {
-            output,
-            window: drag.window,
-        });
+        focus_title_bar_window(drag, stages, stage_cmds);
     }
 }
 
@@ -1908,10 +1932,7 @@ fn finish_window_drag(
             *last_title_click = None;
         } else {
             *last_title_click = Some((drag.window, drag.start, now));
-            stage_cmds.write(StageCmd::FocusFloating {
-                output: drag.output,
-                window: drag.window,
-            });
+            focus_title_bar_window(drag, stages, stage_cmds);
         }
         return;
     }
@@ -2032,6 +2053,15 @@ mod tests {
         }
     }
 
+    fn pointer(output: Entity, pos: Point, pressed: bool) -> OwnedPointer {
+        OwnedPointer::Button {
+            output,
+            pos,
+            button: crate::ui::PointerButton::Primary,
+            pressed,
+        }
+    }
+
     fn gesture_kind(app: &bevy_app::App, output: Entity) -> OutputGestureKind {
         app.world()
             .get::<OutputGesture>(output)
@@ -2129,5 +2159,95 @@ mod tests {
         assert_eq!(after.source, GestureSource::Touch(TouchSlot(0)));
         assert_eq!(after.window, before.window);
         assert_eq!(after.start, before.start);
+    }
+
+    #[test]
+    fn title_bar_touch_keeps_the_single_stage() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        let pos = Point::new(150.0, 101.0);
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Down, pos));
+        app.update();
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Single(window)
+        );
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Up, pos));
+        app.update();
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Single(window)
+        );
+    }
+
+    #[test]
+    fn title_bar_pointer_click_keeps_the_single_stage() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        let pos = Point::new(150.0, 101.0);
+
+        app.world_mut().write_message(pointer(output, pos, true));
+        app.update();
+        app.world_mut().write_message(pointer(output, pos, false));
+        app.update();
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Single(window)
+        );
+    }
+
+    #[test]
+    fn title_bar_press_focuses_but_keeps_split() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let first = spawn_window_on(&mut app, output, Rect::new(50.0, 100.0, 300.0, 300.0));
+        let second = spawn_window_on(&mut app, output, Rect::new(430.0, 100.0, 300.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .split(
+                first,
+                second,
+                crate::stage::Ratio::ONE_HALF,
+                Rect::new(0.0, 0.0, 800.0, 600.0),
+                |_| 0.0,
+            )
+            .unwrap();
+        let pos = Point::new(480.0, 101.0);
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Down, pos));
+        app.update();
+        let mode = &app.world().get::<OutputStage>(output).unwrap().0.mode;
+        assert!(matches!(
+            mode,
+            StageMode::Split {
+                focused: Side::Second,
+                ..
+            }
+        ));
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Up, pos));
+        app.update();
+        let mode = &app.world().get::<OutputStage>(output).unwrap().0.mode;
+        assert!(matches!(mode, StageMode::Split { .. }));
     }
 }
