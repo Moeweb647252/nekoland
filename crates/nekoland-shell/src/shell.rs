@@ -783,7 +783,12 @@ fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<En
             let surfaces = query
                 .iter(world)
                 .filter(|(_, surface)| surface.output == output && surface.rect.contains(point))
-                .filter(|(_, surface)| !matches!(surface.kind, crate::ui::SurfaceKind::TitleBar(_)))
+                .filter(|(_, surface)| {
+                    !matches!(
+                        surface.kind,
+                        crate::ui::SurfaceKind::TitleBar(_) | crate::ui::SurfaceKind::Osk
+                    )
+                })
                 .map(|(entity, surface)| (surface_layer(surface.kind), entity))
                 .collect::<Vec<_>>();
             let mut surfaces = surfaces;
@@ -1248,6 +1253,38 @@ mod tests {
             .world_mut()
             .resource_mut::<crate::osk::Osk>()
             .visible = true;
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 560.0), 0),
+            TouchOwner::Osk
+        );
+    }
+
+    #[test]
+    fn osk_full_screen_surface_only_owns_keyboard_rect() {
+        let (mut shell, output) = output_shell();
+        canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 800.0, 600.0));
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::osk::Osk>()
+            .visible = true;
+        shell.app.world_mut().spawn(crate::ui::UiSurface {
+            output,
+            kind: crate::ui::SurfaceKind::Osk,
+            rect: Rect::new(0.0, 0.0, 800.0, 600.0),
+            density: crate::ui::Density::Comfortable,
+            opened_by: InputKind::Touch,
+        });
+
+        let above_keyboard = Point::new(400.0, 100.0);
+        assert_eq!(
+            shell.touch_owner(output, above_keyboard, 0),
+            TouchOwner::Client
+        );
+        assert_eq!(
+            shell.pointer_owner(output, above_keyboard),
+            TouchOwner::Client
+        );
         assert_eq!(
             shell.touch_owner(output, Point::new(400.0, 560.0), 0),
             TouchOwner::Osk
