@@ -318,20 +318,6 @@ impl TtyBackend {
         self.outputs.iter().find(|output| output.crtc == crtc)
     }
 
-    pub fn output_entity(&self, state: &Nekoland, name: &str) -> Option<bevy_ecs::prelude::Entity> {
-        state
-            .outputs
-            .iter()
-            .find(|(entity, _)| {
-                state
-                    .shell
-                    .world()
-                    .get::<nekoland_shell::components::OutputInfo>(*entity)
-                    .is_some_and(|info| info.name == name)
-            })
-            .map(|(entity, _)| *entity)
-    }
-
     pub fn install_sources(
         &mut self,
         handle: &LoopHandle<'static, Nekoland>,
