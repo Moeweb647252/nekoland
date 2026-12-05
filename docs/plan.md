@@ -79,8 +79,9 @@
     对应回归测试。全量 `283` 个测试和 aarch64 qemu 测试通过；stripped 二进制
     `15,291,112` bytes，sha256
     `eddcb2d143facb969132d279db694aed360c046b4dedd80f378895364307efa0`。
-    真机当前不可达（`10.2.0.9` SSH 超时，`10.2.0.6` ADB offline），这一版
-    还没部署；设备回到 Debian 后先部署并做最终复测。
+    已部署到真机 `10.2.0.9:/opt/nekoland/bin/nekoland` 并重启 tty1 会话；
+    运行进程 sha256 与产物一致，IPC、DSI-1 输出、Chromium 和屏幕键盘画面
+    均已确认。多输出和 KDE 装饰客户端在真机上不可复测，由 headless 集成测试覆盖。
 
 ## 1. 前提
 

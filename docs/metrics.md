@@ -827,7 +827,12 @@ accept/read/flush 轮次不算空闲唤醒。
   sha256 `eddcb2d143facb969132d279db694aed360c046b4dedd80f378895364307efa0`。
   `nekoland-shell`、`nekoland-config`、`nekoland-ipc` 在 qemu-aarch64 下
   `138` 个测试通过（shell `119`、config `10`、ipc `9`）。
-- 真机未部署：`10.2.0.9` 的 SSH `22` 连续超时；`10.2.0.6` 能 ping 通，
-  但 `adb connect 10.2.0.6:5555` 显示 `offline`。等设备回到 Debian 后需要
-  部署这一版并复测：全屏/子对话框内容偏移、layer 指针归属、Esc 层级、
-  装饰协商与 KDE 回退、多输出输入隔离。
+- 已部署到真机 `10.2.0.9:/opt/nekoland/bin/nekoland`，运行进程
+  `/proc/1278/exe` 的 sha256 与构建产物一致。重启 `neko-getty` 后
+  autologin 重新启动了 compositor；IPC 返回 DSI-1 `1200x2000@90`、
+  stage `canvas`、Chromium 窗口和 335 帧渲染记录，RSS `117,516 KiB`。
+  真机截图 `/tmp/nekoland-after.png`（1200×2000）可见顶栏、Chromium
+  New Tab 和停靠屏幕键盘；本地副本 sha256
+  `0c1b6c5c316e0d3a561587471d384d216be12cba0f462a735c314aa24f9c70a5`。
+  这轮没有在真机上复测多输出（设备只有一个 DSI 输出）和 KDE 装饰客户端；
+  对应行为由 headless 集成测试覆盖。
