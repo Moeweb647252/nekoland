@@ -567,9 +567,6 @@ impl Shell {
         if stage_is_overview(world, output) {
             return TouchOwner::Stage;
         }
-        if let Some(entity) = touch_on_title_bar(world, output, point) {
-            return entity;
-        }
         if let Some(entity) = touch_on_ui_surface(world, output, point) {
             return TouchOwner::Ui(entity);
         }
@@ -628,9 +625,6 @@ impl Shell {
         }
         if stage_is_overview(world, output) {
             return TouchOwner::Stage;
-        }
-        if let Some(entity) = touch_on_title_bar(world, output, point) {
-            return entity;
         }
         if let Some(entity) = touch_on_ui_surface(world, output, point) {
             return TouchOwner::Ui(entity);
@@ -891,15 +885,11 @@ fn stage_is_overview(world: &World, output: Entity) -> bool {
 fn touch_on_layer(world: &World, output: Entity, point: Point, level: LayerLevel) -> bool {
     world
         .try_query::<(Entity, &LayerInfo, &OnOutput, &LayoutRect)>()
-        .and_then(|mut query| {
-            query
-                .iter(world)
-                .filter(|(_, info, on, _)| info.level == level && on.0 == output)
-                .map(|(entity, _, _, rect)| (entity, rect.0))
-                .max_by_key(|(entity, _)| *entity)
-                .map(|(_, rect)| rect.contains(point))
+        .is_some_and(|mut query| {
+            query.iter(world).any(|(_, info, on, rect)| {
+                info.level == level && on.0 == output && rect.0.contains(point)
+            })
         })
-        .unwrap_or(false)
 }
 
 fn touch_on_top_band(world: &World, output: Entity, point: Point) -> Option<Entity> {
@@ -921,23 +911,7 @@ fn touch_on_top_band(world: &World, output: Entity, point: Point) -> Option<Enti
         })
 }
 
-fn touch_on_title_bar(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
-    let mut bars: Vec<(Entity, Rect)> = world
-        .try_query::<(Entity, &crate::ui::UiSurface)>()
-        .map(|mut query| {
-            query
-                .iter(world)
-                .filter(|(_, surface)| {
-                    surface.output == output
-                        && matches!(surface.kind, crate::ui::SurfaceKind::TitleBar(_))
-                        && surface.rect.contains(point)
-                })
-                .map(|(entity, surface)| (entity, surface.rect))
-                .collect()
-        })
-        .unwrap_or_default();
-    bars.sort_by_key(|(entity, _)| *entity);
-    let (entity, rect) = bars.pop()?;
+fn title_bar_owner(entity: Entity, rect: Rect, point: Point) -> TouchOwner {
     let button_size = (rect.height - 8.0).max(16.0);
     let local_x = point.x - rect.x;
     let local_y = point.y - rect.y;
@@ -950,9 +924,9 @@ fn touch_on_title_bar(world: &World, output: Entity, point: Point) -> Option<Tou
     let maximize = Rect::new(close.x - button_size - 4.0, 4.0, button_size, button_size);
     let local = Point::new(local_x, local_y);
     if close.contains(local) || maximize.contains(local) {
-        Some(TouchOwner::Ui(entity))
+        TouchOwner::Ui(entity)
     } else {
-        Some(TouchOwner::Stage)
+        TouchOwner::Stage
     }
 }
 
@@ -1026,10 +1000,30 @@ fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchO
         })
         .unwrap_or_default();
     windows.sort_by_key(|(entity, stacking)| (*stacking, *entity));
+    let title_bars: Vec<(Entity, Rect, Entity)> = world
+        .try_query::<(Entity, &crate::ui::UiSurface)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .filter_map(|(entity, surface)| {
+                    let crate::ui::SurfaceKind::TitleBar(window) = surface.kind else {
+                        return None;
+                    };
+                    (surface.output == output).then_some((entity, surface.rect, window))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     for (entity, _) in windows.into_iter().rev() {
         let Some(rect) = world.get::<LayoutRect>(entity).map(|rect| rect.0) else {
             continue;
         };
+        if let Some((bar, bar_rect, _)) = title_bars
+            .iter()
+            .find(|(_, bar_rect, window)| *window == entity && bar_rect.contains(point))
+        {
+            return Some(title_bar_owner(*bar, *bar_rect, point));
+        }
         let edge = metrics.resize_edge as f64;
         let local = Point::new(point.x - rect.x, point.y - rect.y);
         let resize = local.x <= edge
@@ -1548,6 +1542,56 @@ mod tests {
             assert_eq!(shell.pointer_owner(output, point), TouchOwner::Client);
             assert_eq!(shell.touch_owner(output, point, 0), TouchOwner::Client);
         }
+    }
+
+    #[test]
+    fn a_lower_entity_layer_is_still_hit_in_the_same_level() {
+        let (mut shell, output) = output_shell();
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Top,
+            Rect::new(100.0, 100.0, 120.0, 80.0),
+        );
+        layer(
+            &mut shell,
+            output,
+            LayerLevel::Top,
+            Rect::new(400.0, 300.0, 120.0, 80.0),
+        );
+
+        assert_eq!(
+            shell.touch_owner(output, Point::new(160.0, 140.0), 0),
+            TouchOwner::Client
+        );
+    }
+
+    #[test]
+    fn title_bar_hits_follow_window_stacking() {
+        let (mut shell, output) = output_shell();
+        let top = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 800.0, 600.0));
+        let lower = canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 300.0, 200.0));
+        {
+            let world = shell.app.world_mut();
+            world.entity_mut(top).insert(Stacking(10));
+            world.entity_mut(lower).insert(Stacking(1));
+            world.spawn(crate::ui::UiSurface {
+                output,
+                kind: crate::ui::SurfaceKind::TitleBar(lower),
+                rect: Rect::new(100.0, 100.0, 300.0, 200.0),
+                density: crate::ui::Density::Compact,
+                opened_by: InputKind::Pointer,
+            });
+        }
+
+        assert_eq!(
+            shell.touch_owner(output, Point::new(350.0, 110.0), 0),
+            TouchOwner::Client
+        );
+        assert_eq!(
+            shell.pointer_owner(output, Point::new(350.0, 110.0)),
+            TouchOwner::Client
+        );
     }
 
     #[test]
