@@ -77,6 +77,7 @@ pub struct TouchParams<'w, 's> {
     notification_panel: ResMut<'w, crate::system::NotificationPanel>,
     reveal: ResMut<'w, crate::system::StatusBarReveal>,
     launchpad: ResMut<'w, crate::apps::Launchpad>,
+    window_list: ResMut<'w, crate::components::WindowListState>,
     outputs: Query<'w, 's, Entity, With<OutputStage>>,
     modes: Query<'w, 's, &'static OutputMode>,
     stages: Query<'w, 's, &'static OutputStage>,
@@ -154,6 +155,7 @@ pub fn begin_touch_gestures(params: TouchParams) {
         notification_panel,
         mut reveal,
         launchpad: _,
+        window_list: _,
         outputs,
         modes,
         stages,
@@ -959,6 +961,7 @@ pub fn end_touch_gestures(params: TouchParams) {
         mut notification_panel,
         reveal: _,
         mut launchpad,
+        mut window_list,
         outputs: _,
         modes,
         stages,
@@ -985,6 +988,7 @@ pub fn end_touch_gestures(params: TouchParams) {
             &areas,
             &windows,
             &mut launchpad,
+            &mut window_list,
             &mut stage_cmds,
             &mut layout_cmds,
             &mut input_cmds,
@@ -1013,6 +1017,7 @@ fn end_touch(
         Option<&SizeHints>,
     )>,
     launchpad: &mut crate::apps::Launchpad,
+    window_list: &mut crate::components::WindowListState,
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
@@ -1025,7 +1030,19 @@ fn end_touch(
         return;
     };
     if touch.phase == TouchPhase::Cancel {
-        cancel_touch(touch, &mut output_gesture, pointer, layout_cmds, input_cmds);
+        let overview = stages
+            .get(touch.output)
+            .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
+        cancel_touch(
+            touch,
+            &mut output_gesture,
+            pointer,
+            launchpad,
+            window_list,
+            overview,
+            layout_cmds,
+            input_cmds,
+        );
         return;
     }
     finish_gesture(
@@ -1061,6 +1078,9 @@ fn cancel_touch(
     touch: &OwnedTouch,
     output_gesture: &mut OutputGesture,
     pointer: &mut PointerGestures,
+    launchpad: &mut crate::apps::Launchpad,
+    window_list: &mut crate::components::WindowListState,
+    overview: bool,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
 ) {
@@ -1083,8 +1103,22 @@ fn cancel_touch(
         OutputGestureKind::Edge(edge) if edge.slot() == touch.slot => {
             output_gesture.kind = OutputGestureKind::Idle;
         }
-        OutputGestureKind::CanvasPan(_) | OutputGestureKind::MultiFinger(_) => {
+        OutputGestureKind::CanvasPan(canvas) if canvas.slots.contains(&touch.slot) => {
+            let mut canvas = canvas.clone();
+            canvas.slots.retain(|slot| *slot != touch.slot);
+            output_gesture.kind = if canvas.slots.is_empty() {
+                OutputGestureKind::Idle
+            } else {
+                OutputGestureKind::CanvasPan(canvas)
+            };
+        }
+        OutputGestureKind::MultiFinger(drag) if drag.slots.contains(&touch.slot) => {
             output_gesture.kind = OutputGestureKind::Idle;
+            launchpad.set_progress(if launchpad.open { 1.0 } else { 0.0 });
+            let progress = if overview { 1.0 } else { 0.0 };
+            if window_list.progress != progress {
+                window_list.progress = progress;
+            }
         }
         _ => {}
     }
@@ -2274,6 +2308,119 @@ mod tests {
             gesture_kind(&app, output),
             OutputGestureKind::Thumbnail(_)
         ));
+    }
+
+    #[test]
+    fn cancelling_a_non_member_touch_keeps_canvas_pan() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        for slot in 0..3 {
+            app.world_mut().write_message(touch(
+                output,
+                slot,
+                TouchPhase::Down,
+                Point::new(200.0 + slot as f64 * 100.0, 200.0),
+            ));
+            app.update();
+        }
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::CanvasPan(_)
+        ));
+
+        app.world_mut().write_message(touch(
+            output,
+            9,
+            TouchPhase::Cancel,
+            Point::new(400.0, 400.0),
+        ));
+        app.update();
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::CanvasPan(_)
+        ));
+
+        for slot in 0..3 {
+            app.world_mut().write_message(touch(
+                output,
+                slot,
+                TouchPhase::Cancel,
+                Point::new(200.0 + slot as f64 * 100.0, 200.0),
+            ));
+            app.update();
+        }
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::Idle
+        ));
+    }
+
+    #[test]
+    fn cancelling_a_multi_finger_member_aborts_and_resets_progress() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        for slot in 0..4 {
+            let x = if slot == 3 {
+                300.0
+            } else {
+                200.0 + slot as f64 * 100.0
+            };
+            app.world_mut().write_message(touch(
+                output,
+                slot,
+                TouchPhase::Down,
+                Point::new(x, 200.0),
+            ));
+            app.update();
+        }
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::MultiFinger(_)
+        ));
+        app.world_mut()
+            .resource_mut::<crate::apps::Launchpad>()
+            .set_progress(0.6);
+        app.world_mut()
+            .resource_mut::<crate::components::WindowListState>()
+            .progress = 0.5;
+
+        app.world_mut().write_message(touch(
+            output,
+            9,
+            TouchPhase::Cancel,
+            Point::new(400.0, 400.0),
+        ));
+        app.update();
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::MultiFinger(_)
+        ));
+        assert_eq!(
+            app.world().resource::<crate::apps::Launchpad>().progress,
+            0.6
+        );
+
+        app.world_mut().write_message(touch(
+            output,
+            1,
+            TouchPhase::Cancel,
+            Point::new(300.0, 200.0),
+        ));
+        app.update();
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::Idle
+        ));
+        assert_eq!(
+            app.world().resource::<crate::apps::Launchpad>().progress,
+            0.0
+        );
+        assert_eq!(
+            app.world()
+                .resource::<crate::components::WindowListState>()
+                .progress,
+            0.0
+        );
     }
 
     #[test]
