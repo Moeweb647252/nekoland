@@ -283,6 +283,7 @@ pub enum ThumbnailAction {
 pub struct PointerGestures {
     pub window_drag: Option<WindowDrag>,
     pub divider: Option<DividerDrag>,
+    pub pointer_button: Option<crate::ui::PointerButton>,
     pub last_title_click: Option<(Entity, ShellPoint, Duration)>,
     pub pointer: Option<(Entity, ShellPoint)>,
     pub touchpad: Option<TouchpadState>,

@@ -598,6 +598,18 @@ fn focus_title_bar_window(
     stages: &Query<&OutputStage>,
     stage_cmds: &mut MessageWriter<StageCmd>,
 ) {
+    focus_title_bar_window_keep_order(drag, stages, stage_cmds);
+    stage_cmds.write(StageCmd::Raise {
+        output: drag.output,
+        window: drag.window,
+    });
+}
+
+fn focus_title_bar_window_keep_order(
+    drag: WindowDrag,
+    stages: &Query<&OutputStage>,
+    stage_cmds: &mut MessageWriter<StageCmd>,
+) {
     match stages.get(drag.output).map(|stage| &stage.0.mode) {
         Ok(StageMode::Canvas) => {
             stage_cmds.write(StageCmd::FocusFloating {
@@ -622,10 +634,6 @@ fn focus_title_bar_window(
         }
         Ok(StageMode::Single(_) | StageMode::Overview { .. }) | Err(_) => {}
     }
-    stage_cmds.write(StageCmd::Raise {
-        output: drag.output,
-        window: drag.window,
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1270,6 +1278,8 @@ pub fn handle_pointer_gestures(
     mut gestures: ResMut<PointerGestures>,
     config: Res<crate::ShellConfig>,
     devices: Res<InputDevices>,
+    clock: Res<crate::time::FrameClock>,
+    mut menu: ResMut<crate::ui::TopBarMenu>,
     stages: Query<&OutputStage>,
     areas: Query<&WorkArea>,
     windows: Query<(
@@ -1290,6 +1300,8 @@ pub fn handle_pointer_gestures(
             &mut gestures,
             &config,
             &devices,
+            &clock,
+            &mut menu,
             &stages,
             &areas,
             &windows,
@@ -1307,6 +1319,8 @@ fn handle_pointer(
     gestures: &mut PointerGestures,
     config: &crate::ShellConfig,
     devices: &InputDevices,
+    clock: &crate::time::FrameClock,
+    menu: &mut crate::ui::TopBarMenu,
     stages: &Query<&OutputStage>,
     areas: &Query<&WorkArea>,
     windows: &Query<(
@@ -1363,13 +1377,13 @@ fn handle_pointer(
         OwnedPointer::Button {
             output,
             pos,
-            button: _,
+            button,
             pressed,
         } => {
             if *pressed {
                 begin_pointer_button(
-                    gestures, config, devices, stages, areas, windows, stacking, *output, *pos,
-                    stage_cmds,
+                    gestures, config, devices, stages, areas, windows, stacking, menu, *output,
+                    *pos, *button, stage_cmds,
                 );
             } else {
                 end_pointer_button(
@@ -1378,6 +1392,8 @@ fn handle_pointer(
                     areas,
                     windows,
                     *pos,
+                    *button,
+                    clock.now,
                     stage_cmds,
                     layout_cmds,
                 );
@@ -1421,11 +1437,16 @@ fn begin_pointer_button(
         Option<&SizeHints>,
     )>,
     stacking: &Query<(Entity, &Stacking)>,
+    menu: &mut crate::ui::TopBarMenu,
     output: Entity,
     pos: Point,
+    button: crate::ui::PointerButton,
     stage_cmds: &mut MessageWriter<StageCmd>,
 ) {
-    if gestures.window_drag.is_some() || gestures.divider.is_some() {
+    if gestures.pointer_button.is_some()
+        || gestures.window_drag.is_some()
+        || gestures.divider.is_some()
+    {
         return;
     }
     let metrics = UiMetrics::of(Density::resolve(
@@ -1436,6 +1457,29 @@ fn begin_pointer_button(
             .any(|mapped| *mapped == output),
         false,
     ));
+    if button == crate::ui::PointerButton::Secondary {
+        if let Some(drag) = window_drag_at(
+            windows,
+            stages,
+            stacking,
+            metrics,
+            output,
+            GestureSource::Pointer,
+            pos,
+        ) && drag.kind == WindowDragKind::Move
+        {
+            focus_title_bar_window_keep_order(drag, stages, stage_cmds);
+            menu.set(
+                Some(crate::ui::TopBarMenuKind::Window),
+                crate::ui::InputKind::Pointer,
+            );
+            gestures.last_title_click = None;
+        }
+        return;
+    }
+    if button != crate::ui::PointerButton::Primary {
+        return;
+    }
     if let Ok(area) = areas.get(output).map(|area| area.0)
         && let Ok(stage) = stages.get(output)
         && let Some(divider) = recognizer::divider_begin(&stage.0.mode, area, pos)
@@ -1446,6 +1490,7 @@ fn begin_pointer_button(
             vertical: divider.vertical,
             position: pos,
         });
+        gestures.pointer_button = Some(button);
         return;
     }
     if let Some(drag) = window_drag_at(
@@ -1458,6 +1503,7 @@ fn begin_pointer_button(
         pos,
     ) {
         gestures.window_drag = Some(drag);
+        gestures.pointer_button = Some(button);
         focus_title_bar_window(drag, stages, stage_cmds);
     }
 }
@@ -1475,9 +1521,15 @@ fn end_pointer_button(
         Option<&SizeHints>,
     )>,
     pos: Point,
+    button: crate::ui::PointerButton,
+    now: std::time::Duration,
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
 ) {
+    if gestures.pointer_button != Some(button) {
+        return;
+    }
+    gestures.pointer_button = None;
     if let Some(drag) = gestures
         .window_drag
         .filter(|drag| drag.source == GestureSource::Pointer)
@@ -1486,7 +1538,7 @@ fn end_pointer_button(
         finish_window_drag(
             drag,
             pos,
-            std::time::Duration::ZERO,
+            now,
             &mut gestures.last_title_click,
             windows,
             stages,
@@ -2066,13 +2118,22 @@ mod tests {
         }
     }
 
-    fn pointer(output: Entity, pos: Point, pressed: bool) -> OwnedPointer {
+    fn pointer_button(
+        output: Entity,
+        pos: Point,
+        button: crate::ui::PointerButton,
+        pressed: bool,
+    ) -> OwnedPointer {
         OwnedPointer::Button {
             output,
             pos,
-            button: crate::ui::PointerButton::Primary,
+            button,
             pressed,
         }
+    }
+
+    fn pointer(output: Entity, pos: Point, pressed: bool) -> OwnedPointer {
+        pointer_button(output, pos, crate::ui::PointerButton::Primary, pressed)
     }
 
     fn gesture_kind(app: &bevy_app::App, output: Entity) -> OutputGestureKind {
@@ -2222,6 +2283,194 @@ mod tests {
         assert_eq!(
             app.world().get::<OutputStage>(output).unwrap().0.mode,
             StageMode::Single(window)
+        );
+    }
+
+    #[test]
+    fn secondary_title_bar_press_opens_the_window_menu_without_raising() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        let pos = Point::new(150.0, 101.0);
+
+        app.world_mut().write_message(pointer_button(
+            output,
+            pos,
+            crate::ui::PointerButton::Secondary,
+            true,
+        ));
+        app.update();
+        app.world_mut().write_message(pointer_button(
+            output,
+            pos,
+            crate::ui::PointerButton::Secondary,
+            false,
+        ));
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<crate::ui::TopBarMenu>().open,
+            Some(crate::ui::TopBarMenuKind::Window)
+        );
+        assert!(
+            app.world()
+                .resource::<PointerGestures>()
+                .window_drag
+                .is_none()
+        );
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Single(window)
+        );
+        assert_eq!(
+            app.world()
+                .get::<crate::components::Stacking>(window)
+                .unwrap()
+                .0,
+            1
+        );
+    }
+
+    #[test]
+    fn middle_title_bar_press_is_ignored() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        let pos = Point::new(150.0, 101.0);
+
+        app.world_mut().write_message(pointer_button(
+            output,
+            pos,
+            crate::ui::PointerButton::Middle,
+            true,
+        ));
+        app.update();
+        app.world_mut().write_message(pointer_button(
+            output,
+            pos,
+            crate::ui::PointerButton::Middle,
+            false,
+        ));
+        app.update();
+
+        assert!(
+            app.world()
+                .resource::<PointerGestures>()
+                .window_drag
+                .is_none()
+        );
+        assert_eq!(app.world().resource::<crate::ui::TopBarMenu>().open, None);
+    }
+
+    #[test]
+    fn only_the_pressed_pointer_button_finishes_the_drag() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let _window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        let pos = Point::new(150.0, 101.0);
+
+        app.world_mut().write_message(pointer(output, pos, true));
+        app.update();
+        assert!(
+            app.world()
+                .resource::<PointerGestures>()
+                .window_drag
+                .is_some()
+        );
+
+        app.world_mut().write_message(pointer_button(
+            output,
+            pos,
+            crate::ui::PointerButton::Secondary,
+            false,
+        ));
+        app.update();
+        assert!(
+            app.world()
+                .resource::<PointerGestures>()
+                .window_drag
+                .is_some()
+        );
+
+        app.world_mut().write_message(pointer(output, pos, false));
+        app.update();
+        assert!(
+            app.world()
+                .resource::<PointerGestures>()
+                .window_drag
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn slow_second_title_bar_click_does_not_maximize() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        let pos = Point::new(150.0, 101.0);
+
+        app.world_mut().write_message(pointer(output, pos, true));
+        app.update();
+        app.world_mut().write_message(pointer(output, pos, false));
+        app.update();
+
+        app.world_mut()
+            .resource_mut::<crate::time::FrameClock>()
+            .now = std::time::Duration::from_millis(400);
+        app.world_mut().write_message(pointer(output, pos, true));
+        app.update();
+        app.world_mut().write_message(pointer(output, pos, false));
+        app.update();
+
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Single(window)
+        );
+    }
+
+    #[test]
+    fn quick_second_title_bar_click_still_toggles_maximize() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        let pos = Point::new(150.0, 101.0);
+
+        app.world_mut().write_message(pointer(output, pos, true));
+        app.update();
+        app.world_mut().write_message(pointer(output, pos, false));
+        app.update();
+
+        app.world_mut()
+            .resource_mut::<crate::time::FrameClock>()
+            .now = std::time::Duration::from_millis(100);
+        app.world_mut().write_message(pointer(output, pos, true));
+        app.update();
+        app.world_mut().write_message(pointer(output, pos, false));
+        app.update();
+
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Canvas
         );
     }
 

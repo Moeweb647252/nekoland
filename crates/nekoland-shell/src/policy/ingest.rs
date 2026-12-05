@@ -679,6 +679,11 @@ fn destroyed(
         .is_some_and(|drag| drag.window == entity)
     {
         pointer.window_drag = None;
+        pointer.pointer_button = None;
+    }
+    if pointer.divider.is_some_and(|drag| drag.output == entity) {
+        pointer.divider = None;
+        pointer.pointer_button = None;
     }
     if pointer
         .last_title_click

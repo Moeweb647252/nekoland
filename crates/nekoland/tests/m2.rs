@@ -1537,6 +1537,66 @@ fn window_menu_request_opens_the_window_menu() {
 }
 
 #[test]
+fn right_click_on_the_title_bar_opens_the_window_menu() {
+    use nekoland_ipc::{ButtonAction, PointerCommand};
+
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.pointer.menu", "--decoration", "server"],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.pointer.menu")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.pointer.menu")
+        .unwrap();
+    let rect = window.rect;
+    let x = rect.x as f64 + rect.width as f64 * 0.5;
+    let y = rect.y as f64 + 10.0;
+
+    for command in [
+        PointerCommand::Motion { x, y },
+        PointerCommand::Button {
+            button: "right".to_owned(),
+            action: ButtonAction::Tap,
+        },
+    ] {
+        compositor
+            .msg(nekoland_ipc::Command::Inject(
+                nekoland_ipc::InjectCommand::Pointer(command),
+            ))
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+    }
+
+    compositor
+        .wait_until(
+            |dump| dump["top_bar_menu"]["open"].as_str() == Some("Window"),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    let after = compositor
+        .windows()
+        .unwrap()
+        .into_iter()
+        .find(|window| window.app_id == "neko.pointer.menu")
+        .unwrap();
+    assert_eq!(after.rect, rect, "right click moved the window");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn parented_dialog_is_centered_and_rendered_above_parent() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let client = common::ensure_testclient().unwrap();
