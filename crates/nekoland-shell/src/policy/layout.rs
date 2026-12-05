@@ -221,6 +221,11 @@ pub fn sync_layout_rects(
 pub fn queue_layout_transactions(
     areas: Query<Entity, Changed<WorkArea>>,
     fullscreen: Query<(Entity, &OnOutput), Changed<WantsFullscreen>>,
+    stages: Query<Entity, Changed<OutputStage>>,
+    windows: Query<
+        (&OnOutput, &TargetRect, Option<&LayoutRect>),
+        (With<Window>, Without<Unmapped>),
+    >,
     mut transaction: ResMut<crate::ops::PendingTransaction>,
 ) {
     if transaction.reason.is_some() {
@@ -234,6 +239,20 @@ pub fn queue_layout_transactions(
     if let Some((_, output)) = fullscreen.iter().next() {
         transaction.reason = Some("fullscreen".to_owned());
         transaction.output = Some(output.0);
+        return;
+    }
+    for output in &stages {
+        let resized = windows.iter().any(|(on, target, layout)| {
+            on.0 == output
+                && layout.is_some_and(|layout| {
+                    target.0.width != layout.0.width || target.0.height != layout.0.height
+                })
+        });
+        if resized {
+            transaction.reason = Some("stage".to_owned());
+            transaction.output = Some(output);
+            return;
+        }
     }
 }
 

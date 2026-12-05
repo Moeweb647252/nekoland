@@ -339,6 +339,69 @@ fn transaction_deadline_releases_unresponsive_client() {
     let _ = second.wait();
 }
 
+#[test]
+fn maximizing_waits_for_the_client_to_ack_the_new_size() {
+    let compositor = common::Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.maximize.late", "--ignore-configure"],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.maximize.late")
+        })
+        .unwrap();
+    let id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.maximize.late")
+        .unwrap()
+        .id;
+    let dump = compositor.msg(Command::Dump).unwrap();
+    let (initial_target, initial_layout) = window_rects(&dump, id);
+    assert_eq!(initial_target, initial_layout);
+    assert_ne!(initial_target.width, 1280);
+
+    compositor
+        .msg(Command::Stage(StageCommand::Single { id }))
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let dump = loop {
+        let dump = compositor.msg(Command::Dump).unwrap();
+        if window_rects(&dump, id).0.width == 1280 {
+            break dump;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "window was not maximized"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let (target, layout) = window_rects(&dump, id);
+    assert_eq!(layout, initial_layout);
+
+    compositor.clock_advance(299).unwrap();
+    let dump = compositor.msg(Command::Dump).unwrap();
+    assert_eq!(window_rects(&dump, id).1, initial_layout);
+
+    compositor.clock_advance(1).unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .find(|window| window.id == id)
+                .is_some_and(|window| window.rect == target)
+        })
+        .unwrap();
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn bottom_swipe(compositor: &common::Compositor, start: (f64, f64), end: (f64, f64)) {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Down {
