@@ -903,6 +903,7 @@ pub fn timer_power(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn timer_ui(
     mut timers: MessageReader<crate::time::TimerFired>,
     mut osd: ResMut<Osd>,
@@ -910,12 +911,29 @@ pub fn timer_ui(
     mut reveal: ResMut<StatusBarReveal>,
     mut switcher: ResMut<crate::switcher::Switcher>,
     mut ops: ResMut<PendingOps>,
-    outputs: Query<Entity, With<crate::components::OutputStage>>,
+    power: Res<Power>,
+    lock: Res<crate::system::SessionLock>,
+    outputs: Query<(Entity, &crate::components::OutputStage)>,
+    window_states: Query<&crate::components::TargetStates>,
     mut redraw: ResMut<crate::ops::RedrawRequest>,
 ) {
     for crate::time::TimerFired(key) in timers.read() {
         match key {
-            TimerKey::Clock => {}
+            TimerKey::Clock => {
+                let locked = lock.state != crate::system::LockState::Unlocked;
+                let power_off = matches!(power.state, PowerState::Off | PowerState::Suspending);
+                for (output, stage) in &outputs {
+                    let fullscreen = match &stage.0.mode {
+                        crate::stage::StageMode::Single(window) => window_states
+                            .get(*window)
+                            .is_ok_and(|states| states.fullscreen),
+                        _ => false,
+                    };
+                    if crate::ui::top_bar_visible(locked, power_off, fullscreen, reveal.visible) {
+                        redraw.queue(output);
+                    }
+                }
+            }
             TimerKey::OsdHide => osd.visible = false,
             TimerKey::NotificationHide => {
                 banner.visible = false;
@@ -928,7 +946,6 @@ pub fn timer_ui(
             TimerKey::UiRepaint(entity) => ops.push(Op::UiRepaint(*entity)),
             _ => {}
         }
-        queue_all_redraws(&outputs, &mut redraw);
     }
 }
 

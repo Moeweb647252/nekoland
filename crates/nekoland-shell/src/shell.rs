@@ -2683,6 +2683,86 @@ mod tests {
     }
 
     #[test]
+    fn ui_timers_without_visible_changes_do_not_redraw() {
+        let (mut shell, _output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        for timer in [
+            TimerKey::GesturePause(9),
+            TimerKey::LongPress(9),
+            TimerKey::KeyRepeat,
+        ] {
+            shell.send(crate::time::TimerFired(timer));
+        }
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.redraw.is_empty(),
+            "timer without a UI change queued a redraw: {:?}",
+            out.redraw
+        );
+    }
+
+    #[test]
+    fn clock_timer_redraws_only_a_visible_top_bar() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        shell.send(crate::time::TimerFired(TimerKey::Clock));
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(out.redraw, vec![output]);
+
+        let window = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 800.0, 600.0));
+        {
+            let world = shell.app.world_mut();
+            world
+                .get_mut::<OutputStage>(output)
+                .unwrap()
+                .0
+                .activate_single(window);
+            world.entity_mut(window).insert(WantsFullscreen(true));
+        }
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        shell.send(crate::time::TimerFired(TimerKey::Clock));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.redraw.is_empty(),
+            "clock redrew a hidden top bar: {:?}",
+            out.redraw
+        );
+    }
+
+    #[test]
+    fn ui_repaint_timer_targets_its_surface_without_redrawing_every_output() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        let surface = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiSurface {
+                output,
+                kind: crate::ui::SurfaceKind::ControlCenter,
+                rect: Rect::new(0.0, 0.0, 320.0, 200.0),
+                density: crate::ui::Density::Compact,
+                opened_by: InputKind::Pointer,
+            })
+            .id();
+        shell.send(crate::time::TimerFired(TimerKey::UiRepaint(surface)));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(out.redraw.is_empty());
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, Op::UiRepaint(entity) if *entity == surface))
+        );
+    }
+
+    #[test]
     fn power_hold_opens_menu_through_timer_service() {
         let mut shell = shell();
         shell.send(crate::policy::SystemMsg::power_button(true));
