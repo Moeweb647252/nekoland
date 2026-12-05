@@ -464,7 +464,9 @@ fn begin_multi_finger(
     let can_upgrade = match &output_gesture.kind {
         OutputGestureKind::Idle => true,
         OutputGestureKind::CanvasPan(canvas) => {
-            let delta = centroid_now - canvas.start;
+            let current =
+                centroid_for_slots(&output_gesture.active, &canvas.slots).unwrap_or(canvas.last);
+            let delta = current - canvas.start;
             (delta.x * delta.x + delta.y * delta.y).sqrt() <= 10.0
         }
         _ => false,
@@ -778,14 +780,17 @@ pub fn update_canvas_pan(
         let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
             continue;
         };
-        let centroid_now = centroid(&output_gesture.active);
-        let OutputGestureKind::CanvasPan(canvas) = &mut output_gesture.kind else {
-            continue;
+        let slots = match &output_gesture.kind {
+            OutputGestureKind::CanvasPan(canvas) => canvas.slots.clone(),
+            _ => continue,
         };
-        if !canvas.slots.contains(&touch.slot) {
+        if !slots.contains(&touch.slot) {
             continue;
         }
-        let Some(centroid_now) = centroid_now else {
+        let Some(centroid_now) = centroid_for_slots(&output_gesture.active, &slots) else {
+            continue;
+        };
+        let OutputGestureKind::CanvasPan(canvas) = &mut output_gesture.kind else {
             continue;
         };
         let delta = centroid_now - canvas.last;
@@ -813,14 +818,17 @@ pub fn update_multi_finger_touch(
         let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
             continue;
         };
-        let centroid_now = centroid(&output_gesture.active);
-        let OutputGestureKind::MultiFinger(drag) = &mut output_gesture.kind else {
-            continue;
+        let slots = match &output_gesture.kind {
+            OutputGestureKind::MultiFinger(drag) => drag.slots.clone(),
+            _ => continue,
         };
-        if !drag.slots.contains(&touch.slot) {
+        if !slots.contains(&touch.slot) {
             continue;
         }
-        let Some(centroid_now) = centroid_now else {
+        let Some(centroid_now) = centroid_for_slots(&output_gesture.active, &slots) else {
+            continue;
+        };
+        let OutputGestureKind::MultiFinger(drag) = &mut output_gesture.kind else {
             continue;
         };
         let sample = TouchSample {
@@ -1836,6 +1844,19 @@ fn centroid(touches: &[OwnedTouch]) -> Option<Point> {
     ))
 }
 
+fn centroid_for_slots(touches: &[OwnedTouch], slots: &[TouchSlot]) -> Option<Point> {
+    let mut sum = Point::ZERO;
+    let mut count = 0usize;
+    for touch in touches {
+        if slots.contains(&touch.slot) {
+            sum.x += touch.pos.x;
+            sum.y += touch.pos.y;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| Point::new(sum.x / count as f64, sum.y / count as f64))
+}
+
 #[allow(clippy::type_complexity)]
 fn window_drag_at(
     windows: &Query<(
@@ -2360,16 +2381,11 @@ mod tests {
         let mut app = app();
         let output = spawn_output(&mut app, 800.0, 600.0);
         for slot in 0..4 {
-            let x = if slot == 3 {
-                300.0
-            } else {
-                200.0 + slot as f64 * 100.0
-            };
             app.world_mut().write_message(touch(
                 output,
                 slot,
                 TouchPhase::Down,
-                Point::new(x, 200.0),
+                Point::new(200.0 + slot as f64 * 100.0, 200.0),
             ));
             app.update();
         }
@@ -2420,6 +2436,58 @@ mod tests {
                 .resource::<crate::components::WindowListState>()
                 .progress,
             0.0
+        );
+    }
+
+    #[test]
+    fn an_extra_touch_does_not_distort_the_multi_finger_centroid() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        for slot in 0..4 {
+            app.world_mut().write_message(touch(
+                output,
+                slot,
+                TouchPhase::Down,
+                Point::new(200.0 + slot as f64 * 100.0, 200.0),
+            ));
+            app.update();
+        }
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::MultiFinger(_)
+        ));
+        app.world_mut()
+            .write_message(touch(output, 4, TouchPhase::Down, Point::new(700.0, 500.0)));
+        app.update();
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::MultiFinger(_)
+        ));
+        app.world_mut()
+            .resource_mut::<crate::ops::PendingOps>()
+            .take();
+
+        app.world_mut().write_message(touch(
+            output,
+            0,
+            TouchPhase::Motion,
+            Point::new(300.0, 200.0),
+        ));
+        app.update();
+        let ops = app
+            .world_mut()
+            .resource_mut::<crate::ops::PendingOps>()
+            .take();
+        let progress = ops
+            .iter()
+            .find_map(|op| match op {
+                crate::ops::Op::GestureProgress(progress) => Some(progress),
+                _ => None,
+            })
+            .expect("multi-finger motion produced no progress");
+        assert!(
+            (progress.distance.x - 25.0).abs() < 0.01,
+            "extra touch distorted the centroid: {progress:?}"
         );
     }
 
