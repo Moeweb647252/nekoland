@@ -503,7 +503,9 @@ fn ingest_client_message(
         ClientMsg::Unmapped(entity) | ClientMsg::MinimizeRequest(entity) => {
             unmap(entity, stages, windows, commands)
         }
-        ClientMsg::Destroyed(entity) => destroyed(entity, stages, gestures, pointer, windows),
+        ClientMsg::Destroyed(entity) => {
+            destroyed(entity, stages, gestures, pointer, windows, commands)
+        }
         ClientMsg::FullscreenRequest(entity, fullscreen) => {
             commands
                 .entity(entity)
@@ -653,8 +655,15 @@ fn destroyed(
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
+    commands: &mut Commands,
 ) {
     for mut gesture in gestures {
+        if gesture
+            .pending
+            .is_some_and(|pending| pending.window == entity)
+        {
+            gesture.pending = None;
+        }
         match &gesture.kind {
             super::OutputGestureKind::WindowDrag(drag) if drag.window == entity => {
                 gesture.kind = super::OutputGestureKind::Idle;
@@ -677,10 +686,20 @@ fn destroyed(
     {
         pointer.last_title_click = None;
     }
-    if let Ok((_, _, output)) = windows.get(entity)
-        && let Some(output) = output
-        && let Ok(mut stage) = stages.get_mut(output.0)
+    if pointer
+        .pending_client_gesture
+        .is_some_and(|pending| pending.window == entity)
     {
+        pointer.pending_client_gesture = None;
+    }
+    for (child, parent, _) in windows {
+        if parent.is_some_and(|parent| parent.0 == entity) {
+            commands
+                .entity(child)
+                .remove::<crate::components::ParentWindow>();
+        }
+    }
+    for mut stage in stages {
         stage.0.remove(entity);
     }
 }

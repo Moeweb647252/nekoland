@@ -2242,6 +2242,141 @@ mod tests {
     }
 
     #[test]
+    fn destroying_a_single_window_removes_it_from_the_stage() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 240.0, 180.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 200.0, 240.0, 180.0));
+        {
+            let mut stage = shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap();
+            stage.0.recents = vec![
+                crate::stage::RecentItem::Single(first),
+                crate::stage::RecentItem::Single(second),
+            ];
+            stage.0.mode = crate::stage::StageMode::Single(first);
+        }
+
+        shell.despawn(first);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        let stage = shell.world().get::<OutputStage>(output).unwrap();
+        assert_eq!(stage.0.mode, crate::stage::StageMode::Single(second));
+        assert!(!stage.0.recents.iter().any(|item| item.contains(first)));
+    }
+
+    #[test]
+    fn destroying_a_split_window_promotes_the_other_side() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 240.0, 180.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 200.0, 240.0, 180.0));
+        {
+            let mut stage = shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap();
+            stage.0.recents = vec![crate::stage::RecentItem::Split {
+                first,
+                second,
+                ratio: crate::stage::Ratio::ONE_HALF,
+            }];
+            stage.0.mode = crate::stage::StageMode::Split {
+                first,
+                second,
+                ratio: crate::stage::Ratio::ONE_HALF,
+                focused: crate::stage::Side::First,
+            };
+        }
+
+        shell.despawn(first);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        let stage = shell.world().get::<OutputStage>(output).unwrap();
+        assert_eq!(stage.0.mode, crate::stage::StageMode::Single(second));
+        assert!(!stage.0.recents.iter().any(|item| item.contains(first)));
+    }
+
+    #[test]
+    fn destroying_a_canvas_window_removes_its_recent_entry() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 240.0, 180.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 200.0, 240.0, 180.0));
+        {
+            let mut stage = shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap();
+            stage.0.recents = vec![
+                crate::stage::RecentItem::Single(first),
+                crate::stage::RecentItem::Single(second),
+            ];
+            stage.0.mode = crate::stage::StageMode::Canvas;
+        }
+
+        shell.despawn(first);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        let stage = shell.world().get::<OutputStage>(output).unwrap();
+        assert_eq!(stage.0.mode, crate::stage::StageMode::Canvas);
+        assert!(!stage.0.recents.iter().any(|item| item.contains(first)));
+        assert!(stage.0.recents.iter().any(|item| item.contains(second)));
+    }
+
+    #[test]
+    fn destroying_an_overview_window_leaves_the_remaining_window_single() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 240.0, 180.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 200.0, 240.0, 180.0));
+        {
+            let mut stage = shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap();
+            stage.0.recents = vec![
+                crate::stage::RecentItem::Single(first),
+                crate::stage::RecentItem::Single(second),
+            ];
+            stage.0.mode = crate::stage::StageMode::Overview {
+                from: Box::new(crate::stage::StageMode::Single(first)),
+            };
+        }
+
+        shell.despawn(first);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        let stage = shell.world().get::<OutputStage>(output).unwrap();
+        assert_eq!(stage.0.mode, crate::stage::StageMode::Single(second));
+        assert!(!stage.0.recents.iter().any(|item| item.contains(first)));
+    }
+
+    #[test]
+    fn destroying_a_parent_window_clears_the_surviving_childs_parent() {
+        let (mut shell, output) = output_shell();
+        let parent = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 400.0, 300.0));
+        let child = shell.spawn_window();
+        {
+            let world = shell.app.world_mut();
+            world.entity_mut(child).remove::<Unmapped>().insert((
+                OnOutput(output),
+                ParentWindow(parent),
+                LayoutRect(Rect::new(140.0, 120.0, 240.0, 180.0)),
+                TargetStates::default(),
+            ));
+        }
+
+        shell.despawn(parent);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        assert!(shell.world().get_entity(child).is_ok());
+        assert!(shell.world().get::<ParentWindow>(child).is_none());
+    }
+
+    #[test]
     fn power_hold_opens_menu_through_timer_service() {
         let mut shell = shell();
         shell.send(crate::policy::SystemMsg::power_button(true));
