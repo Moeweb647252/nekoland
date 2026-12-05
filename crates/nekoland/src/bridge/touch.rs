@@ -210,6 +210,12 @@ fn take_over(
         .filter(|(candidate, candidate_output)| {
             **candidate_output == output && **candidate != slot.0
         })
+        .filter(|(candidate, _)| {
+            state
+                .touch_owners
+                .get(candidate)
+                .is_none_or(|owner| *owner != nekoland_shell::TouchOwner::Osk)
+        })
         .filter_map(|(candidate, _)| {
             state
                 .touch_positions

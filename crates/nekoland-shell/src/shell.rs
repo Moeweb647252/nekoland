@@ -511,6 +511,16 @@ impl Shell {
         let Some(mode) = world.get::<OutputMode>(output) else {
             return TouchOwner::Client;
         };
+        let osk_pressed = world
+            .get_resource::<crate::osk::Osk>()
+            .map(|osk| {
+                osk.touches
+                    .values()
+                    .filter(|touch| touch.output == output)
+                    .count()
+            })
+            .unwrap_or(0);
+        let pressed = pressed.saturating_sub(osk_pressed);
         let display = mode.logical_size();
         if point.x < 0.0 || point.y < 0.0 || point.x >= display.width || point.y >= display.height {
             return TouchOwner::Client;
@@ -530,9 +540,6 @@ impl Shell {
         if touch_is_shell_busy(world, output) {
             return TouchOwner::Gesture;
         }
-        if pressed >= 2 {
-            return TouchOwner::TakeOver;
-        }
         if touch_in_shell_zone(world, display, point) {
             return TouchOwner::Gesture;
         }
@@ -541,6 +548,9 @@ impl Shell {
         }
         if touch_on_osk(world, display, point) {
             return TouchOwner::Osk;
+        }
+        if pressed >= 2 {
+            return TouchOwner::TakeOver;
         }
         if let Some(entity) = touch_on_popup(world, output, point) {
             return entity;
@@ -1253,6 +1263,42 @@ mod tests {
         assert_eq!(
             shell.touch_owner(output, Point::new(400.0, 560.0), 0),
             TouchOwner::Osk
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 560.0), 2),
+            TouchOwner::Osk
+        );
+    }
+
+    #[test]
+    fn osk_touches_do_not_count_toward_multi_finger_takeover() {
+        let (mut shell, output) = output_shell();
+        {
+            let mut osk = shell.app.world_mut().resource_mut::<crate::osk::Osk>();
+            osk.visible = true;
+            for slot in 0..2 {
+                osk.touches.insert(
+                    slot,
+                    crate::osk::OskTouch {
+                        output,
+                        start: Point::new(400.0, 560.0),
+                        last: Point::new(400.0, 560.0),
+                        started: Duration::from_millis(0),
+                        key: None,
+                        drag: false,
+                        form_button: false,
+                        form_picker: false,
+                        form_choice: None,
+                        candidate: false,
+                        valid: true,
+                    },
+                );
+            }
+        }
+
+        assert_eq!(
+            shell.touch_owner(output, Point::new(700.0, 500.0), 2),
+            TouchOwner::Stage
         );
     }
 

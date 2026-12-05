@@ -65,7 +65,10 @@ pub fn begin_osk_touches(
     mut ops: ResMut<PendingOps>,
 ) {
     for touch in touches.read() {
-        if touch.phase != TouchPhase::Down || !osk.visible {
+        if touch.phase != TouchPhase::Down
+            || !osk.visible
+            || touch.owner != crate::shell::TouchOwner::Osk
+        {
             continue;
         }
         let screen = screen(&modes, touch.output);
@@ -247,8 +250,7 @@ mod tests {
     use super::*;
     use crate::{ShellConfig, components::OutputMode, geometry::Size, shell_app};
 
-    #[test]
-    fn form_button_touch_toggles_the_picker() {
+    fn visible_osk_app() -> (bevy_app::App, Entity, Rect) {
         let mut app = shell_app();
         app.finish();
         app.cleanup();
@@ -267,6 +269,17 @@ mod tests {
             osk.apply_config(&ShellConfig::default().0);
         }
         let screen = Rect::new(0.0, 0.0, 800.0, 480.0);
+        (app, output, screen)
+    }
+
+    fn key_center(visual: &crate::osk::OskGeometry, key: usize) -> Point {
+        let rect = visual.keys[key].rect;
+        Point::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)
+    }
+
+    #[test]
+    fn form_button_touch_toggles_the_picker() {
+        let (mut app, output, screen) = visible_osk_app();
         let visual = {
             let osk = app.world().resource::<Osk>();
             geometry(screen, osk)
@@ -287,5 +300,51 @@ mod tests {
             app.update();
         }
         assert!(app.world().resource::<Osk>().form_picker_open);
+    }
+
+    #[test]
+    fn three_osk_touches_are_independent() {
+        let (mut app, output, screen) = visible_osk_app();
+        let points = {
+            let osk = app.world().resource::<Osk>();
+            let visual = geometry(screen, osk);
+            [
+                key_center(&visual, 0),
+                key_center(&visual, 1),
+                key_center(&visual, 2),
+            ]
+        };
+        for (slot, point) in points.into_iter().enumerate() {
+            app.world_mut().write_message(OwnedTouch {
+                slot: TouchSlot(slot as u32),
+                phase: TouchPhase::Down,
+                pos: point,
+                output,
+                time: std::time::Duration::from_millis(10),
+                owner: crate::TouchOwner::Osk,
+            });
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Osk>().touches.len(), 3);
+    }
+
+    #[test]
+    fn a_touch_owned_by_something_else_does_not_press_an_osk_key() {
+        let (mut app, output, screen) = visible_osk_app();
+        let point = {
+            let osk = app.world().resource::<Osk>();
+            let visual = geometry(screen, osk);
+            key_center(&visual, 0)
+        };
+        app.world_mut().write_message(OwnedTouch {
+            slot: TouchSlot(0),
+            phase: TouchPhase::Down,
+            pos: point,
+            output,
+            time: std::time::Duration::from_millis(10),
+            owner: crate::TouchOwner::Gesture,
+        });
+        app.update();
+        assert!(app.world().resource::<Osk>().touches.is_empty());
     }
 }
