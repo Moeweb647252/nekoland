@@ -1076,6 +1076,9 @@ fn cancel_touch(
         OutputGestureKind::Divider(drag) if drag.source == GestureSource::Touch(touch.slot) => {
             output_gesture.kind = OutputGestureKind::Idle;
         }
+        OutputGestureKind::Thumbnail(drag) if drag.slot == touch.slot => {
+            output_gesture.kind = OutputGestureKind::Idle;
+        }
         OutputGestureKind::Edge(edge) if edge.slot() == touch.slot => {
             output_gesture.kind = OutputGestureKind::Idle;
         }
@@ -2233,6 +2236,43 @@ mod tests {
         assert_eq!(after.source, GestureSource::Touch(TouchSlot(0)));
         assert_eq!(after.window, before.window);
         assert_eq!(after.start, before.start);
+    }
+
+    #[test]
+    fn cancelling_a_thumbnail_drag_frees_the_output() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 240.0, 180.0));
+        app.world_mut()
+            .entity_mut(window)
+            .insert(crate::components::ThumbnailRect(Rect::new(
+                100.0, 100.0, 240.0, 180.0,
+            )));
+        let pos = Point::new(150.0, 150.0);
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Down, pos));
+        app.update();
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::Thumbnail(_)
+        ));
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Cancel, pos));
+        app.update();
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::Idle
+        ));
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Down, pos));
+        app.update();
+        assert!(matches!(
+            gesture_kind(&app, output),
+            OutputGestureKind::Thumbnail(_)
+        ));
     }
 
     #[test]
