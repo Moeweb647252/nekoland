@@ -428,13 +428,20 @@ fn touch_cancel(
     output: Entity,
 ) {
     let now = state.clock_now();
-    let active: Vec<(u32, ShellPoint, nekoland_shell::TouchOwner)> = state
+    let active: Vec<(u32, ShellPoint, Entity, nekoland_shell::TouchOwner)> = state
         .touch_owners
         .iter()
         .filter(|(slot, _)| state.touch_positions.contains_key(slot))
-        .map(|(slot, owner)| (*slot, state.touch_positions[slot], *owner))
+        .map(|(slot, owner)| {
+            (
+                *slot,
+                state.touch_positions[slot],
+                state.touch_outputs.get(slot).copied().unwrap_or(output),
+                *owner,
+            )
+        })
         .collect();
-    for (slot, pos, owner) in active {
+    for (slot, pos, slot_output, owner) in active {
         match owner {
             nekoland_shell::TouchOwner::Ui(entity) => {
                 state
@@ -443,7 +450,7 @@ fn touch_cancel(
                 if let Some((_, drag)) = state.ui.take_ui_touch(TouchSlot(slot)) {
                     super::ui_surface::touch_event(
                         state,
-                        output,
+                        slot_output,
                         entity,
                         slot,
                         drag.last.x,
@@ -481,7 +488,7 @@ fn touch_cancel(
                     TouchSlot(slot),
                     TouchPhase::Cancel,
                     pos,
-                    output,
+                    slot_output,
                     now,
                     owner,
                 )
