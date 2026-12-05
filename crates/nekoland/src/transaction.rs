@@ -1,8 +1,8 @@
 use std::{collections::HashMap, time::Duration};
 
-use bevy_ecs::prelude::{Entity, With};
+use bevy_ecs::prelude::{Entity, With, Without};
 use nekoland_shell::{
-    components::{LayoutRect, OnOutput, TargetRect, Window},
+    components::{LayoutRect, OnOutput, TargetRect, Unmapped, Window},
     geometry::Rect,
     ops::TimerKey,
 };
@@ -57,33 +57,19 @@ pub fn begin(
         finish(state, "superseded");
     }
 
-    let windows: Vec<(Entity, Rect, Rect, Option<WlSurface>)> = {
-        let world = state.shell.world();
-        world
-            .try_query_filtered::<(Entity, &TargetRect, Option<&LayoutRect>), (
-                With<Window>,
-                With<OnOutput>,
-            )>()
-            .map(|mut query| {
-                query
-                    .iter(world)
-                    .filter_map(|(entity, target, layout)| {
-                        let on_output = world.get::<OnOutput>(entity)?;
-                        if on_output.0 != output {
-                            return None;
-                        }
-                        let handle = state.handles.windows.get(&entity)?;
-                        Some((
-                            entity,
-                            target.0,
-                            layout.map(|layout| layout.0).unwrap_or(target.0),
-                            handle.wl_surface().map(|surface| surface.into_owned()),
-                        ))
-                    })
-                    .collect()
+    let windows: Vec<(Entity, Rect, Rect, Option<WlSurface>)> =
+        transaction_candidates(state.shell.world(), output)
+            .into_iter()
+            .filter_map(|(entity, target, layout)| {
+                let handle = state.handles.windows.get(&entity)?;
+                Some((
+                    entity,
+                    target,
+                    layout,
+                    handle.wl_surface().map(|surface| surface.into_owned()),
+                ))
             })
-            .unwrap_or_default()
-    };
+            .collect();
 
     let mut members = HashMap::new();
     for (entity, target, layout, surface) in windows {
@@ -125,6 +111,32 @@ pub fn begin(
         transform,
         members,
     });
+}
+
+fn transaction_candidates(
+    world: &bevy_ecs::world::World,
+    output: Entity,
+) -> Vec<(Entity, Rect, Rect)> {
+    world
+        .try_query_filtered::<(Entity, &TargetRect, Option<&LayoutRect>), (
+            With<Window>,
+            With<OnOutput>,
+            Without<Unmapped>,
+        )>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .filter_map(|(entity, target, layout)| {
+                    let on_output = world.get::<OnOutput>(entity)?;
+                    (on_output.0 == output).then_some((
+                        entity,
+                        target.0,
+                        layout.map(|layout| layout.0).unwrap_or(target.0),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn record_configures(
@@ -221,14 +233,24 @@ pub fn deadline(state: &mut Nekoland, id: u64) {
 }
 
 pub fn remove_window(state: &mut Nekoland, entity: Entity) {
-    let empty = if let Some(active) = state.transaction.transactions.active.as_mut() {
-        active.members.remove(&entity);
-        active.members.is_empty()
-    } else {
-        false
+    remove_member(state, entity, "member destroyed");
+}
+
+pub fn unmap_window(state: &mut Nekoland, entity: Entity) {
+    remove_member(state, entity, "member unmapped");
+}
+
+fn remove_member(state: &mut Nekoland, entity: Entity, why: &str) {
+    let Some(active) = state.transaction.transactions.active.as_mut() else {
+        return;
     };
-    if empty {
-        finish(state, "member destroyed");
+    let Some(member) = active.members.remove(&entity) else {
+        return;
+    };
+    member.barrier.signal();
+    let done = active.members.is_empty() || active.members.values().all(|member| member.ready);
+    if done {
+        finish(state, why);
     }
 }
 
@@ -394,5 +416,46 @@ pub(crate) fn apply_output_transform(
         && snapshot.output == output_entity
     {
         snapshot.started = Some(now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::prelude::World;
+
+    #[test]
+    fn transaction_candidates_skip_unmapped_windows() {
+        let mut world = World::new();
+        let output = world.spawn_empty().id();
+        let other_output = world.spawn_empty().id();
+        let target = Rect::new(10.0, 20.0, 300.0, 200.0);
+        let layout = Rect::new(0.0, 0.0, 100.0, 80.0);
+        let mapped = world
+            .spawn((
+                Window,
+                OnOutput(output),
+                TargetRect(target),
+                LayoutRect(layout),
+            ))
+            .id();
+        world.spawn((
+            Window,
+            OnOutput(output),
+            TargetRect(target),
+            LayoutRect(layout),
+            Unmapped,
+        ));
+        world.spawn((
+            Window,
+            OnOutput(other_output),
+            TargetRect(target),
+            LayoutRect(layout),
+        ));
+
+        assert_eq!(
+            transaction_candidates(&world, output),
+            vec![(mapped, target, layout)]
+        );
     }
 }

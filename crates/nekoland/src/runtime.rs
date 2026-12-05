@@ -216,6 +216,7 @@ fn enter_mapped_window(state: &mut Nekoland, entity: Entity) -> bool {
 
 fn leave_mapped_window(state: &mut Nekoland, entity: Entity) {
     let output = output_of(state, entity);
+    crate::transaction::unmap_window(state, entity);
     state
         .shell
         .send(nekoland_shell::policy::ClientMsg::Unmapped(entity));
