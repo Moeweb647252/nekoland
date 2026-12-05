@@ -598,6 +598,54 @@ mod tests {
     }
 
     #[test]
+    fn super_tab_release_selects_previous_window() {
+        let mut app = shell_app();
+        app.finish();
+        app.cleanup();
+        let output = app
+            .world_mut()
+            .spawn(crate::components::OutputStage(crate::stage::Stage::new()))
+            .id();
+        let first = app.world_mut().spawn_empty().id();
+        let second = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .get_mut::<crate::components::OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(first);
+        app.world_mut()
+            .get_mut::<crate::components::OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(second);
+        app.world_mut().write_message(KeyPress {
+            keysym: 0xff09,
+            pressed: true,
+            shift: false,
+            alt: false,
+            ctrl: false,
+            logo: true,
+        });
+        app.update();
+        assert!(app.world().resource::<Switcher>().active);
+        app.world_mut().write_message(KeyPress {
+            keysym: 0xffeb,
+            pressed: false,
+            shift: false,
+            alt: false,
+            ctrl: false,
+            logo: false,
+        });
+        app.update();
+        let stage = app
+            .world()
+            .get::<crate::components::OutputStage>(output)
+            .unwrap();
+        assert_eq!(stage.0.mode.focused(), Some(first));
+        assert!(!app.world().resource::<Switcher>().active);
+    }
+
+    #[test]
     fn power_hold_opens_menu_and_release_does_not_toggle() {
         let mut app = shell_app();
         app.finish();

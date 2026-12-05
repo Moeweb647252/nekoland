@@ -115,6 +115,8 @@ pub fn handle_key_presses(
     const KEY_ESCAPE: u32 = 0xff1b;
     const KEY_ALT_L: u32 = 0xffe9;
     const KEY_ALT_R: u32 = 0xffea;
+    const KEY_SUPER_L: u32 = 0xffeb;
+    const KEY_SUPER_R: u32 = 0xffec;
     for press in presses.read() {
         let modifier = if press.alt {
             Some(crate::switcher::SwitcherModifier::Alt)
@@ -146,6 +148,17 @@ pub fn handle_key_presses(
         if (press.keysym == KEY_ALT_L || press.keysym == KEY_ALT_R)
             && !press.pressed
             && let Some(index) = switcher.release(crate::switcher::SwitcherModifier::Alt)
+        {
+            ops.push(crate::ops::Op::DisarmTimer(
+                crate::ops::TimerKey::SwitcherShow,
+            ));
+            if let Some((output, _)) = stages.iter().next() {
+                stage_cmds.write(StageCmd::SelectRecent { output, index });
+            }
+        }
+        if (press.keysym == KEY_SUPER_L || press.keysym == KEY_SUPER_R)
+            && !press.pressed
+            && let Some(index) = switcher.release(crate::switcher::SwitcherModifier::Super)
         {
             ops.push(crate::ops::Op::DisarmTimer(
                 crate::ops::TimerKey::SwitcherShow,

@@ -1048,6 +1048,65 @@ fn alt_tab_switches_to_previous_window() {
 }
 
 #[test]
+fn super_tab_switches_to_previous_window_without_opening_launchpad() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut first = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.super-red", "--color", "255,0,0,255"],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.super-red")
+        })
+        .unwrap();
+    let mut second = compositor
+        .spawn_client(
+            &client,
+            &["--app-id", "neko.super-blue", "--color", "0,0,255,255"],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.super-blue")
+        })
+        .unwrap();
+    bring_to_single(&compositor, "neko.super-blue");
+
+    key_event(&compositor, "Super_L", true);
+    key_event(&compositor, "Tab", true);
+    key_event(&compositor, "Tab", false);
+    key_event(&compositor, "Super_L", false);
+
+    compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.app_id == "neko.super-red"
+                    && window.states.iter().any(|state| state == "activated")
+            })
+        })
+        .unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["switcher"]["active"].as_bool(), Some(false));
+    assert_eq!(
+        dump["launchpad"]["open"].as_bool(),
+        Some(false),
+        "releasing Super after Super+Tab opened Launchpad"
+    );
+
+    let _ = first.kill();
+    let _ = first.wait();
+    let _ = second.kill();
+    let _ = second.wait();
+}
+
+#[test]
 fn layer_shell_exclusive_zone_shrinks_work_area_and_renders() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let layer = common::ensure_testclient_by_name("layer").unwrap();

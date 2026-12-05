@@ -298,6 +298,11 @@ pub(crate) fn handle_key_binding(
         return false;
     }
     if owner == nekoland_shell::KeyOwner::Switcher {
+        if key_state == KeyState::Pressed {
+            state
+                .shell
+                .send(nekoland_shell::policy::SystemMsg::KeyPressed);
+        }
         state.shell.send(nekoland_shell::policy::KeyPress {
             keysym: raw.into(),
             pressed: key_state == KeyState::Pressed,

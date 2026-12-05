@@ -1077,9 +1077,12 @@ fn switcher_owns(keysym: u32, mods: KeyModifiers) -> bool {
     const KEY_TAB: u32 = 0xff09;
     const KEY_ALT_L: u32 = 0xffe9;
     const KEY_ALT_R: u32 = 0xffea;
+    const KEY_SUPER_L: u32 = 0xffeb;
+    const KEY_SUPER_R: u32 = 0xffec;
     keysym == KEY_TAB
         || keysym == KEY_ESCAPE
         || ((keysym == KEY_ALT_L || keysym == KEY_ALT_R) && !mods.alt)
+        || ((keysym == KEY_SUPER_L || keysym == KEY_SUPER_R) && !mods.logo)
 }
 
 #[cfg(test)]
@@ -1807,6 +1810,20 @@ mod tests {
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
             KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn super_release_is_owned_by_the_active_switcher() {
+        let (mut shell, _output) = output_shell();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::switcher::Switcher>()
+            .active = true;
+        assert_eq!(
+            shell.key_owner(0xffeb, KeyModifiers::default()),
+            KeyOwner::Switcher
         );
     }
 
