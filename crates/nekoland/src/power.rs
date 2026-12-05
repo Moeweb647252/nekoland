@@ -22,23 +22,6 @@ pub fn output_power_level(state: &Nekoland) -> PowerLevel {
 }
 
 pub fn set_state(state: &mut Nekoland, next: PowerState) {
-    let previous = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .map(|power| power.state)
-        .unwrap_or_default();
-    if next == PowerState::Off && previous != PowerState::Off {
-        set_last_activity(state);
-    }
-    if next == PowerState::Active
-        && matches!(
-            previous,
-            PowerState::Off | PowerState::Suspending | PowerState::Dimmed
-        )
-    {
-        set_last_activity(state);
-    }
     let outputs: Vec<Entity> = state.outputs.iter().map(|(entity, _)| *entity).collect();
     for output in outputs {
         if next == PowerState::Off || next == PowerState::Suspending {
@@ -61,11 +44,6 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
     state.queue_all_outputs();
     sync_status_subscription(state);
     arm_idle(state);
-}
-
-fn set_last_activity(state: &mut Nekoland) {
-    let now = state.clock_now();
-    state.power.last_activity = now;
 }
 
 fn sync_status_subscription(state: &mut Nekoland) {
@@ -106,7 +84,14 @@ pub fn arm_idle(state: &mut Nekoland) {
         .get_resource::<nekoland_shell::system::Power>()
         .map(|power| power.state)
         .unwrap_or_default();
-    let idle_for = state.clock_now().saturating_sub(state.power.last_activity);
+    let last_activity = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::Power>()
+        .map(|power| power.last_activity)
+        .filter(|last_activity| !last_activity.is_zero())
+        .unwrap_or(state.power.last_activity);
+    let idle_for = state.clock_now().saturating_sub(last_activity);
     let timeout = match power_state {
         PowerState::Active if config.dim_after > 0 => {
             Some(Duration::from_secs(config.dim_after as u64).saturating_sub(idle_for))
@@ -125,45 +110,5 @@ pub fn arm_idle(state: &mut Nekoland) {
     }
     if let Some(timeout) = timeout {
         state.arm_timer_after(nekoland_shell::ops::TimerKey::Idle, timeout);
-    }
-}
-
-pub fn idle_timer(state: &mut Nekoland) {
-    let power = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .map(|power| power.state)
-        .unwrap_or_default();
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.power.clone())
-        .unwrap_or_default();
-    let idle_for = state.clock_now().saturating_sub(state.power.last_activity);
-    match power {
-        PowerState::Active
-            if config.dim_after > 0 && idle_for >= Duration::from_secs(config.dim_after as u64) =>
-        {
-            set_state(state, PowerState::Dimmed);
-            arm_idle(state);
-        }
-        PowerState::Dimmed
-            if config.off_after > 0 && idle_for >= Duration::from_secs(config.off_after as u64) =>
-        {
-            set_state(state, PowerState::Off);
-            if config.lock_on_off && crate::bridge::locker_configured(state) {
-                crate::bridge::start_locker(state);
-            }
-            arm_idle(state);
-        }
-        PowerState::Off
-            if config.suspend_after > 0
-                && idle_for >= Duration::from_secs(config.suspend_after as u64) =>
-        {
-            set_state(state, PowerState::Suspending);
-        }
-        _ => arm_idle(state),
     }
 }

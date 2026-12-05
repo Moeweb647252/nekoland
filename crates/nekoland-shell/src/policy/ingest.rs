@@ -35,6 +35,7 @@ pub fn ingest_power_messages(
     mut top_bar: ResMut<TopBarMenu>,
     mut window_list: ResMut<crate::components::WindowListState>,
     config: Res<crate::ShellConfig>,
+    clock: Res<crate::time::FrameClock>,
     mut ops: ResMut<PendingOps>,
 ) {
     for message in messages.read() {
@@ -49,7 +50,7 @@ pub fn ingest_power_messages(
             }
             SystemMsg::PowerButton { pressed: false } => {
                 if input.power_button_down && !input.power_hold_fired && !menu.open {
-                    toggle_power(&mut power, &config, &mut ops);
+                    toggle_power(&mut power, &config, clock.now, &mut ops);
                 }
                 input.power_button_down = false;
                 input.power_hold_fired = false;
@@ -58,15 +59,18 @@ pub fn ingest_power_messages(
             SystemMsg::Lid(closed) => {
                 devices.lid_closed = *closed;
                 if *closed {
+                    power.last_activity = clock.now;
                     power.state = PowerState::Off;
                     ops.push(Op::SetPower(PowerState::Off));
                 } else if power.state == PowerState::Off {
+                    power.last_activity = clock.now;
                     power.state = PowerState::Active;
                     ops.push(Op::SetPower(PowerState::Active));
                 }
             }
             SystemMsg::PrepareForSleep(sleeping) => {
                 if *sleeping {
+                    power.last_activity = clock.now;
                     if config.0.power.lock_on_off
                         && !config.0.lock.command.is_empty()
                         && session.state == crate::system::LockState::Unlocked
@@ -76,6 +80,7 @@ pub fn ingest_power_messages(
                     power.state = PowerState::Suspending;
                     ops.push(Op::SetPower(PowerState::Suspending));
                 } else if matches!(power.state, PowerState::Off | PowerState::Suspending) {
+                    power.last_activity = clock.now;
                     power.state = PowerState::Active;
                     ops.push(Op::SetPower(PowerState::Active));
                 }
@@ -249,12 +254,18 @@ pub fn ingest_device_messages(
     }
 }
 
-fn toggle_power(power: &mut Power, config: &crate::ShellConfig, ops: &mut PendingOps) {
+fn toggle_power(
+    power: &mut Power,
+    config: &crate::ShellConfig,
+    now: std::time::Duration,
+    ops: &mut PendingOps,
+) {
     let next = if matches!(power.state, PowerState::Off | PowerState::Suspending) {
         PowerState::Active
     } else {
         PowerState::Off
     };
+    power.last_activity = now;
     power.state = next;
     ops.push(Op::SetPower(next));
     if next == PowerState::Off && config.0.power.lock_on_off && !config.0.lock.command.is_empty() {
@@ -444,6 +455,7 @@ pub fn ingest_activity(
     for UserActivity(at) in activity.read() {
         power.last_activity = power.last_activity.max(*at);
         if power.state == PowerState::Dimmed && !clock.now.is_zero() {
+            power.state = PowerState::Active;
             ops.push(Op::SetPower(PowerState::Active));
         }
     }
@@ -1038,9 +1050,13 @@ fn handle_idle(
         _ => None,
     };
     let next = next.unwrap_or(power.state);
+    if next == power.state {
+        return;
+    }
     if next == PowerState::Off && power.state != PowerState::Off {
         power.last_activity = clock.now;
     }
+    power.state = next;
     ops.push(Op::SetPower(next));
     if next == PowerState::Off && config.0.power.lock_on_off && !config.0.lock.command.is_empty() {
         ops.push(Op::StartLocker);

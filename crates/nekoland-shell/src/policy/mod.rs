@@ -742,6 +742,90 @@ mod tests {
     }
 
     #[test]
+    fn idle_and_activity_write_the_shell_power_state() {
+        let mut app = shell_app();
+        app.finish();
+        app.cleanup();
+        {
+            let mut config = app.world_mut().resource_mut::<crate::ShellConfig>();
+            config.0.power.dim_after = 10;
+            config.0.power.off_after = 50;
+            let mut power = app.world_mut().resource_mut::<crate::system::Power>();
+            power.state = PowerState::Active;
+            power.last_activity = Duration::ZERO;
+            app.world_mut()
+                .resource_mut::<crate::time::FrameClock>()
+                .now = Duration::from_secs(20);
+        }
+        app.world_mut().write_message(TimerFired(TimerKey::Idle));
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::system::Power>().state,
+            PowerState::Dimmed
+        );
+        assert!(
+            app.world()
+                .resource::<PendingOps>()
+                .0
+                .contains(&Op::SetPower(PowerState::Dimmed))
+        );
+
+        app.world_mut()
+            .resource_mut::<crate::time::FrameClock>()
+            .now = Duration::from_secs(70);
+        app.world_mut().write_message(TimerFired(TimerKey::Idle));
+        app.update();
+        let power = *app.world().resource::<crate::system::Power>();
+        assert_eq!(power.state, PowerState::Off);
+        assert_eq!(power.last_activity, Duration::from_secs(70));
+
+        app.world_mut()
+            .write_message(UserActivity(Duration::from_secs(71)));
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::system::Power>().state,
+            PowerState::Off
+        );
+    }
+
+    #[test]
+    fn activity_clears_dimmed_but_not_off() {
+        let mut app = shell_app();
+        app.finish();
+        app.cleanup();
+        {
+            let mut power = app.world_mut().resource_mut::<crate::system::Power>();
+            power.state = PowerState::Dimmed;
+            power.last_activity = Duration::from_secs(100);
+            app.world_mut()
+                .resource_mut::<crate::time::FrameClock>()
+                .now = Duration::from_secs(101);
+        }
+        app.world_mut()
+            .write_message(UserActivity(Duration::from_secs(101)));
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::system::Power>().state,
+            PowerState::Active
+        );
+        assert!(
+            app.world()
+                .resource::<PendingOps>()
+                .0
+                .contains(&Op::SetPower(PowerState::Active))
+        );
+
+        app.world_mut().resource_mut::<crate::system::Power>().state = PowerState::Off;
+        app.world_mut()
+            .write_message(UserActivity(Duration::from_secs(102)));
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::system::Power>().state,
+            PowerState::Off
+        );
+    }
+
+    #[test]
     fn osd_banner_and_reveal_expire_in_shell() {
         let mut app = shell_app();
         app.finish();
