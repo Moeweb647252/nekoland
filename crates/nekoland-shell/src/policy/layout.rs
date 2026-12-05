@@ -1,6 +1,8 @@
 //! PolicySet::Layout: change-driven projection of stage/workspace to windows.
 //! No exclusive systems and no re-entrant layout (02 R-ECS-7, R-ECS-9).
 
+use std::collections::HashMap;
+
 use bevy_ecs::prelude::*;
 
 use crate::{
@@ -41,13 +43,22 @@ type LayoutWindow<'a> = (
     Entity,
     &'a OnOutput,
     Option<&'a ParentWindow>,
-    Option<&'a CanvasRect>,
+    Option<&'a mut CanvasRect>,
     Option<&'a ClientSize>,
     Option<&'a SizeHints>,
     Option<&'a TargetStates>,
     Option<&'a WantsFullscreen>,
     &'a mut TargetRect,
 );
+
+struct ChildLayout {
+    entity: Entity,
+    parent: Entity,
+    hints: Option<SizeHints>,
+    client: Option<ClientSize>,
+    area: Rect,
+    viewport: CanvasViewport,
+}
 
 pub fn layout_windows(
     mut commands: Commands,
@@ -63,9 +74,22 @@ pub fn layout_windows(
 ) {
     stats.last_updates = stats.last_updates.saturating_add(1);
     stats.max_updates = stats.max_updates.max(stats.last_updates);
-    let targets: Vec<(Entity, Rect)> = windows.iter().map(|row| (row.0, row.8.0)).collect();
-    let mut desired = Vec::new();
+    let mut desired = HashMap::new();
+    let mut children = Vec::new();
     for (entity, on, parent, canvas, client, hints, states, wants, target) in windows.iter_mut() {
+        if let Some(parent) = parent {
+            if let Ok((_, _, area, _, viewport)) = outputs.get(on.0) {
+                children.push(ChildLayout {
+                    entity,
+                    parent: parent.0,
+                    hints: hints.copied(),
+                    client: client.copied(),
+                    area: area.0,
+                    viewport: *viewport,
+                });
+            }
+            continue;
+        }
         let Some(output) = outputs.iter().find(|(candidate, ..)| *candidate == on.0) else {
             continue;
         };
@@ -78,19 +102,6 @@ pub fn layout_windows(
         );
         let fullscreen =
             wants.is_some_and(|wants| wants.0) || states.is_some_and(|states| states.fullscreen);
-        if let Some(parent) = parent {
-            let Some((_, parent_rect)) =
-                targets.iter().find(|(candidate, _)| *candidate == parent.0)
-            else {
-                continue;
-            };
-            let rect = child_dialog_rect(*parent_rect, area.0, hints.copied(), client.copied());
-            commands
-                .entity(entity)
-                .insert(CanvasRect(canvas_from_target(rect, *viewport)));
-            desired.push((entity, rect));
-            continue;
-        }
         match &stage.0.mode {
             StageMode::Canvas => {
                 let canvas_rect = canvas
@@ -101,10 +112,10 @@ pub fn layout_windows(
                 } else {
                     target_from_canvas(canvas_rect, *viewport)
                 };
-                desired.push((entity, target));
+                desired.insert(entity, target);
             }
             StageMode::Single(window) if *window == entity => {
-                desired.push((entity, if fullscreen { full } else { area.0 }));
+                desired.insert(entity, if fullscreen { full } else { area.0 });
             }
             StageMode::Split {
                 first,
@@ -119,15 +130,48 @@ pub fn layout_windows(
                 } else {
                     second_rect
                 };
-                desired.push((entity, target));
+                desired.insert(entity, target);
                 let _ = focused;
             }
             _ => {}
         }
     }
+
+    let mut child_canvas = HashMap::new();
+    let mut pending = children;
+    while !pending.is_empty() {
+        let mut next = Vec::new();
+        let mut progressed = false;
+        for child in pending {
+            let Some(parent_rect) = desired.get(&child.parent).copied() else {
+                next.push(child);
+                continue;
+            };
+            let rect = child_dialog_rect(parent_rect, child.area, child.hints, child.client);
+            desired.insert(child.entity, rect);
+            child_canvas.insert(child.entity, canvas_from_target(rect, child.viewport));
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+        pending = next;
+    }
+
     for (entity, rect) in desired {
-        if let Ok((_, _, _, _, _, _, _, _, mut target)) = windows.get_mut(entity) {
+        if let Ok((_, _, _, canvas, _, _, _, _, mut target)) = windows.get_mut(entity) {
             target.set_if_neq(TargetRect(rect));
+            let Some(canvas_rect) = child_canvas.get(&entity).copied() else {
+                continue;
+            };
+            match canvas {
+                Some(mut canvas) => {
+                    canvas.set_if_neq(CanvasRect(canvas_rect));
+                }
+                None => {
+                    commands.entity(entity).insert(CanvasRect(canvas_rect));
+                }
+            }
         }
     }
 }

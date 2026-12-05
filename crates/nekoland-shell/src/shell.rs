@@ -2410,6 +2410,107 @@ mod tests {
         assert_eq!(stats.last_updates, 0);
     }
 
+    fn layout_window(
+        shell: &mut Shell,
+        output: Entity,
+        parent: Option<Entity>,
+        target: Rect,
+        canvas: Option<Rect>,
+    ) -> Entity {
+        let window = shell.spawn_window();
+        let mut entity = shell.app.world_mut().entity_mut(window);
+        entity.remove::<Unmapped>().insert((
+            OnOutput(output),
+            LayoutRect(target),
+            TargetRect(target),
+        ));
+        if let Some(parent) = parent {
+            entity.insert(ParentWindow(parent));
+        }
+        if let Some(canvas) = canvas {
+            entity.insert(CanvasRect(canvas));
+        }
+        window
+    }
+
+    fn update_until_layout_idle(shell: &mut Shell) {
+        let mut idle_rounds = 0;
+        for _ in 0..12 {
+            shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+            let stats = *shell.world().resource::<crate::ops::LayoutStats>();
+            if stats.last_updates == 0 {
+                idle_rounds += 1;
+                if idle_rounds == 2 {
+                    return;
+                }
+            } else {
+                idle_rounds = 0;
+            }
+        }
+        panic!("layout did not converge");
+    }
+
+    #[test]
+    fn child_layout_tracks_parent_without_repeating() {
+        for child_count in [1, 100] {
+            let (mut shell, output) = output_shell();
+            let parent_canvas = Rect::new(100.0, 80.0, 400.0, 300.0);
+            let parent =
+                layout_window(&mut shell, output, None, parent_canvas, Some(parent_canvas));
+            let children = (0..child_count)
+                .map(|_| {
+                    let child = layout_window(
+                        &mut shell,
+                        output,
+                        Some(parent),
+                        Rect::new(0.0, 0.0, 200.0, 150.0),
+                        None,
+                    );
+                    shell
+                        .app
+                        .world_mut()
+                        .entity_mut(child)
+                        .insert(ClientSize(Size::new(200.0, 150.0)));
+                    child
+                })
+                .collect::<Vec<_>>();
+            update_until_layout_idle(&mut shell);
+
+            let moved = Rect::new(260.0, 150.0, 400.0, 300.0);
+            shell
+                .app
+                .world_mut()
+                .get_mut::<CanvasRect>(parent)
+                .unwrap()
+                .0 = moved;
+            shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+            assert_eq!(shell.world().get::<TargetRect>(parent).unwrap().0, moved);
+            let child_target = Rect::new(360.0, 225.0, 200.0, 150.0);
+            for child in &children {
+                assert_eq!(
+                    shell.world().get::<TargetRect>(*child).unwrap().0,
+                    child_target
+                );
+            }
+
+            update_until_layout_idle(&mut shell);
+            shell
+                .app
+                .world_mut()
+                .entity_mut(children[0])
+                .remove::<ParentWindow>();
+            update_until_layout_idle(&mut shell);
+            shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+            assert_eq!(
+                shell
+                    .world()
+                    .resource::<crate::ops::LayoutStats>()
+                    .last_updates,
+                0
+            );
+        }
+    }
+
     #[test]
     fn ui_action_closes_control_center_in_shell() {
         let mut shell = shell();
