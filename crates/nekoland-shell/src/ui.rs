@@ -59,6 +59,17 @@ impl Density {
     }
 }
 
+pub fn power_dialog_panel(output: Size, confirm: bool) -> Rect {
+    let width = if confirm { 360.0_f64 } else { 420.0 }.min(output.width - 32.0);
+    let height = 190.0_f64.min(output.height - 32.0);
+    Rect::new(
+        (output.width - width) * 0.5,
+        (output.height - height) * 0.5,
+        width,
+        height,
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SurfaceKind {
     TopBar,

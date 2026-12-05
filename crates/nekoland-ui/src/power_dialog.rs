@@ -41,11 +41,7 @@ pub fn paint_power_dialog(
     }
     let metrics = Metrics::of(view.density);
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
-    let panel = if view.confirm.is_some() {
-        centered_panel(screen, 360.0, 190.0)
-    } else {
-        centered_panel(screen, 420.0, 190.0)
-    };
+    let panel = power_dialog_panel(view);
     let background = ui.interact(
         screen,
         Id::unique("power-dialog-background"),
@@ -61,7 +57,6 @@ pub fn paint_power_dialog(
     let painter = ui.painter().clone();
     painter.rect_filled(screen, 0, egui::Color32::from_black_alpha(150));
     if let Some(action) = view.confirm {
-        let panel = centered_panel(screen, 360.0, 190.0);
         painter.rect_filled(panel, CornerRadius::same(16), theme.surface_1);
         painter.rect_stroke(
             panel,
@@ -116,7 +111,7 @@ pub fn paint_power_dialog(
         return;
     }
 
-    let panel = centered_panel(screen, 420.0, 190.0);
+    let panel = power_dialog_panel(view);
     painter.rect_filled(panel, CornerRadius::same(16), theme.surface_1);
     painter.rect_stroke(
         panel,
@@ -159,12 +154,15 @@ pub fn paint_power_dialog(
     );
 }
 
-fn centered_panel(screen: Rect, width: f32, height: f32) -> Rect {
-    let size = Vec2::new(
-        width.min(screen.width() - 32.0),
-        height.min(screen.height() - 32.0),
+fn power_dialog_panel(view: &PowerDialogView) -> Rect {
+    let panel = nekoland_shell::ui::power_dialog_panel(
+        nekoland_shell::geometry::Size::new(view.width as f64, view.height as f64),
+        view.confirm.is_some(),
     );
-    Rect::from_center_size(screen.center(), size)
+    Rect::from_min_size(
+        Pos2::new(panel.x as f32, panel.y as f32),
+        Vec2::new(panel.width as f32, panel.height as f32),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -586,6 +586,49 @@ fn escape_closes_control_center_and_power_dialog_before_the_menu() {
 }
 
 #[test]
+fn touching_outside_the_power_dialog_closes_it() {
+    let compositor = Compositor::start(&[]).unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Press),
+        ))
+        .unwrap();
+    compositor.clock_advance(900).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(true)
+    });
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Release),
+        ))
+        .unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| {
+                surfaces
+                    .iter()
+                    .any(|surface| surface["kind"] == "PowerDialog")
+            })
+    });
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 10.0,
+            y: 10.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(false)
+    });
+}
+
+#[test]
 fn top_bar_rasterizes_at_output_scale() {
     let compositor = Compositor::start_with_output(&[], "640x480@60:1.5").unwrap();
     let dump = wait_for_json(&compositor, |dump| {

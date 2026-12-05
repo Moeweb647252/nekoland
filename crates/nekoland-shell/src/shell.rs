@@ -526,7 +526,7 @@ impl Shell {
             return TouchOwner::Client;
         }
         if touch_is_locked(world) {
-            if let Some(entity) = touch_on_power_dialog(world, output, point) {
+            if let Some(entity) = touch_on_power_dialog(world, output, point, false) {
                 return entity;
             }
             if touch_on_osk(world, display, point) {
@@ -534,7 +534,7 @@ impl Shell {
             }
             return TouchOwner::LockSurface;
         }
-        if let Some(entity) = touch_on_power_dialog(world, output, point) {
+        if let Some(entity) = touch_on_power_dialog(world, output, point, true) {
             return entity;
         }
         if touch_is_shell_busy(world, output) {
@@ -597,7 +597,7 @@ impl Shell {
             return TouchOwner::Client;
         }
         if touch_is_locked(world) {
-            if let Some(entity) = touch_on_power_dialog(world, output, point) {
+            if let Some(entity) = touch_on_power_dialog(world, output, point, false) {
                 return entity;
             }
             if touch_on_osk(world, display, point) {
@@ -605,7 +605,7 @@ impl Shell {
             }
             return TouchOwner::LockSurface;
         }
-        if let Some(entity) = touch_on_power_dialog(world, output, point) {
+        if let Some(entity) = touch_on_power_dialog(world, output, point, true) {
             return entity;
         }
         if touch_on_layer(world, output, point, LayerLevel::Overlay) {
@@ -803,16 +803,28 @@ fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<En
     surfaces.pop().map(|(_, entity)| entity)
 }
 
-fn touch_on_power_dialog(world: &World, output: Entity, _point: Point) -> Option<TouchOwner> {
-    if !world
-        .get_resource::<crate::ui::PowerMenu>()
-        .is_some_and(|menu| menu.open)
-    {
+fn touch_on_power_dialog(
+    world: &World,
+    output: Entity,
+    point: Point,
+    dismiss_outside: bool,
+) -> Option<TouchOwner> {
+    let menu = world.get_resource::<crate::ui::PowerMenu>()?;
+    if !menu.open {
         return None;
     }
     let entity = ui_surface_of_kind(world, crate::ui::SurfaceKind::PowerDialog)?;
     let surface = world.get::<crate::ui::UiSurface>(entity)?;
-    (surface.output == output).then_some(TouchOwner::Ui(entity))
+    if surface.output != output {
+        return None;
+    }
+    let mode = world.get::<OutputMode>(output)?;
+    let panel = crate::ui::power_dialog_panel(mode.logical_size(), menu.confirm.is_some());
+    if panel.contains(point) {
+        Some(TouchOwner::Ui(entity))
+    } else {
+        dismiss_outside.then_some(TouchOwner::Dismiss(entity))
+    }
 }
 
 fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
@@ -1300,6 +1312,79 @@ mod tests {
             shell.touch_owner(output, Point::new(700.0, 500.0), 2),
             TouchOwner::Stage
         );
+    }
+
+    #[test]
+    fn power_dialog_owns_only_its_panel_and_dismisses_outside() {
+        let (mut shell, output, entity) = with_ui_surface(crate::ui::SurfaceKind::PowerDialog);
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::PowerMenu>()
+            .open = true;
+
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 300.0), 0),
+            TouchOwner::Ui(entity)
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(100.0, 100.0), 0),
+            TouchOwner::Dismiss(entity)
+        );
+        assert_eq!(
+            shell.pointer_owner(output, Point::new(100.0, 100.0)),
+            TouchOwner::Dismiss(entity)
+        );
+
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::PowerMenu>()
+            .confirm = Some(crate::ui::PowerAction::Suspend);
+        assert_eq!(
+            shell.touch_owner(output, Point::new(200.0, 300.0), 0),
+            TouchOwner::Dismiss(entity)
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 300.0), 0),
+            TouchOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn locked_power_dialog_outside_belongs_to_the_lock_surface() {
+        let (mut shell, output, entity) = with_ui_surface(crate::ui::SurfaceKind::PowerDialog);
+        {
+            let world = shell.app.world_mut();
+            world.resource_mut::<crate::ui::PowerMenu>().open = true;
+            world.resource_mut::<crate::system::SessionLock>().state =
+                crate::system::LockState::Locked;
+        }
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 300.0), 0),
+            TouchOwner::Ui(entity)
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(100.0, 100.0), 0),
+            TouchOwner::LockSurface
+        );
+    }
+
+    #[test]
+    fn dismissing_the_power_dialog_closes_it() {
+        let (mut shell, output, entity) = with_ui_surface(crate::ui::SurfaceKind::PowerDialog);
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::PowerMenu>()
+            .open = true;
+        shell.send(crate::policy::Dismiss {
+            output,
+            surface: entity,
+            opened_by: InputKind::Touch,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(!shell.world().resource::<crate::ui::PowerMenu>().open);
     }
 
     #[test]
