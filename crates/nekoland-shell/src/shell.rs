@@ -1627,6 +1627,67 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_title_drag_clears_the_snap_preview() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 240.0, 180.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 200.0, 240.0, 180.0));
+        {
+            let mut stage = shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap();
+            stage.0.recents = vec![
+                crate::stage::RecentItem::Single(first),
+                crate::stage::RecentItem::Single(second),
+            ];
+        }
+        let start = Point::new(150.0, 101.0);
+        let edge = Point::new(2.0, 200.0);
+
+        shell.send(owned_touch(
+            0,
+            crate::gesture::TouchPhase::Down,
+            start,
+            output,
+            0,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(owned_touch(
+            0,
+            crate::gesture::TouchPhase::Motion,
+            edge,
+            output,
+            16,
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell.world().get::<SnapPreview>(first).is_some(),
+            "dragging to the edge did not create a snap preview"
+        );
+
+        shell.send(owned_touch(
+            0,
+            crate::gesture::TouchPhase::Cancel,
+            edge,
+            output,
+            32,
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+
+        assert!(shell.world().get::<SnapPreview>(first).is_none());
+        assert!(matches!(
+            shell
+                .world()
+                .get::<crate::policy::OutputGesture>(output)
+                .unwrap()
+                .kind,
+            crate::policy::OutputGestureKind::Idle
+        ));
+    }
+
+    #[test]
     fn thumbnail_drag_to_left_edge_enters_split() {
         let (mut shell, output, first, second) = overview_with_two_windows();
         let thumb = shell

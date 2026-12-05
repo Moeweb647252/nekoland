@@ -1066,11 +1066,12 @@ fn cancel_touch(
 ) {
     match &output_gesture.kind {
         OutputGestureKind::WindowDrag(drag) if drag.source == GestureSource::Touch(touch.slot) => {
+            let (window, output) = (drag.window, drag.output);
             output_gesture.kind = OutputGestureKind::Idle;
             layout_cmds.write(LayoutCmd::Preview {
-                window: Entity::PLACEHOLDER,
+                window,
                 preview: None,
-                output: touch.output,
+                output,
             });
         }
         OutputGestureKind::Divider(drag) if drag.source == GestureSource::Touch(touch.slot) => {
