@@ -174,10 +174,35 @@ fn take_over(
     point: ShellPoint,
     now: Duration,
 ) {
+    let forwarded = forwarded_slots_on_output(
+        &state.touch_gestures.forwarded,
+        &state.touch_outputs,
+        output,
+    );
     if let Some(handle) = state.seat.get_touch() {
-        handle.cancel(state);
+        let input_time = smithay::backend::input::InputTime::from_millis(millis_u32(now));
+        for forwarded_slot in &forwarded {
+            handle.up(
+                state,
+                &UpEvent {
+                    slot: Some(forwarded_slot.0).into(),
+                    serial: Serial::from(state.next_serial),
+                    time: input_time,
+                },
+            );
+            state.last_input_serial = Some(Serial::from(state.next_serial));
+            state.next_serial += 1;
+        }
+        if !forwarded.is_empty() {
+            handle.frame(state);
+        }
     }
-    state.touch_gestures.forwarded.clear();
+    for forwarded_slot in forwarded {
+        state.touch_gestures.forwarded.remove(&forwarded_slot);
+        state
+            .touch_owners
+            .insert(forwarded_slot.0, nekoland_shell::TouchOwner::Gesture);
+    }
     cancel_ui_touches_on_output(state, output);
     let previous: Vec<(u32, ShellPoint)> = state
         .touch_outputs
@@ -218,6 +243,20 @@ fn take_over(
         now,
         nekoland_shell::TouchOwner::TakeOver,
     );
+}
+
+fn forwarded_slots_on_output(
+    forwarded: &HashSet<TouchSlot>,
+    touch_outputs: &HashMap<u32, Entity>,
+    output: Entity,
+) -> Vec<TouchSlot> {
+    let mut slots: Vec<TouchSlot> = forwarded
+        .iter()
+        .filter(|slot| touch_outputs.get(&slot.0) == Some(&output))
+        .copied()
+        .collect();
+    slots.sort_by_key(|slot| slot.0);
+    slots
 }
 
 fn send_owned_touch(
@@ -596,4 +635,26 @@ fn touch_down_forward(
     state.touch_gestures.forwarded.insert(slot);
     handle.frame(state);
     crate::runtime::sync_keyboard_focus(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takeover_only_cancels_forwarded_slots_on_its_output() {
+        let first = Entity::from_bits(10);
+        let second = Entity::from_bits(20);
+        let forwarded = HashSet::from([TouchSlot(0), TouchSlot(1), TouchSlot(2)]);
+        let outputs = HashMap::from([(0, first), (1, first), (2, second)]);
+
+        assert_eq!(
+            forwarded_slots_on_output(&forwarded, &outputs, first),
+            vec![TouchSlot(0), TouchSlot(1)]
+        );
+        assert_eq!(
+            forwarded_slots_on_output(&forwarded, &outputs, second),
+            vec![TouchSlot(2)]
+        );
+    }
 }

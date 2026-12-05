@@ -731,3 +731,18 @@ accept/read/flush 轮次不算空闲唤醒。
 - 新增 `layer_only_output_keeps_estimated_frame_callbacks_running`：只有 layer、
   没有窗口时仍连续收到帧回调，客户端退出后不留下估算 VBlank timer。
 - 验证：`cargo test -p nekoland --lib bridge::tests`（5 个）和上述 m2 用例通过。
+
+## 多输出输入隔离 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- 客户端 `move` / `resize` 的指针交接不再固定取第一个输出：按 grab 起点所在的
+  `OutputPosition` + `OutputMode` 找输出，并把全局坐标换成该输出的本地坐标；
+  找不到时仍回退第一个输出。
+- 三指接管只给目标输出上已转发给客户端的触点补 `touch_up`，不再调用全局
+  `handle.cancel`，也不清空其他输出的 `forwarded`。
+- 新增两个单测：第二个输出上的全局 grab 起点会选中并把坐标换成
+  `[60, 120]`；两个输出各有前序触点时，接管列表只包含目标输出。

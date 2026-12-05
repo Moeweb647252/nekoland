@@ -552,14 +552,37 @@ fn begin_client_gesture(
     {
         return None;
     }
-    let output = state.outputs.first()?.0;
-    let pos = nekoland_shell::geometry::Point::new(start.location.x, start.location.y);
+    let location = nekoland_shell::geometry::Point::new(start.location.x, start.location.y);
+    let fallback = state.outputs.first()?.0;
+    let (output, pos) =
+        output_local_point(state.shell.world(), location).unwrap_or((fallback, location));
     state.pointer_owner_down = Some(nekoland_shell::TouchOwner::Gesture);
     state.client_pointer_handover = true;
     state
         .shell
         .send(nekoland_shell::policy::OwnedPointer::Move { output, pos });
     Some(nekoland_shell::policy::GestureSource::Pointer)
+}
+
+fn output_local_point(
+    world: &World,
+    location: nekoland_shell::geometry::Point,
+) -> Option<(Entity, nekoland_shell::geometry::Point)> {
+    let (entity, position, _mode) = world
+        .try_query::<(Entity, &OutputPosition, &OutputMode)>()?
+        .iter(world)
+        .find(|(_, position, mode)| {
+            let origin = position.0;
+            let size = mode.logical_size();
+            location.x >= origin.x
+                && location.y >= origin.y
+                && location.x < origin.x + size.width
+                && location.y < origin.y + size.height
+        })?;
+    Some((
+        entity,
+        nekoland_shell::geometry::Point::new(location.x - position.0.x, location.y - position.0.y),
+    ))
 }
 
 fn resize_edges(
@@ -625,4 +648,51 @@ fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
     surface.send_configure();
     let _ = at;
     let _ = WmCapabilities::Fullscreen;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekoland_shell::{
+        components::{OutputInfo, OutputMode, OutputPosition},
+        geometry::{Point as ShellPoint, Scale120, Size},
+    };
+
+    fn output(world: &mut World, name: &str, position: ShellPoint) -> Entity {
+        world
+            .spawn((
+                OutputInfo {
+                    name: name.to_owned(),
+                    make: String::new(),
+                    model: String::new(),
+                    size_mm: (0, 0),
+                    internal: false,
+                },
+                OutputPosition(position),
+                OutputMode {
+                    size_px: Size::new(640.0, 480.0),
+                    refresh_mhz: 60_000,
+                    scale: Scale120::ONE,
+                    transform: nekoland_config::Transform::Normal,
+                },
+            ))
+            .id()
+    }
+
+    #[test]
+    fn client_gesture_uses_the_output_under_the_global_grab_location() {
+        let mut world = World::new();
+        let first = output(&mut world, "headless-1", ShellPoint::ZERO);
+        let second = output(&mut world, "headless-2", ShellPoint::new(640.0, 0.0));
+
+        assert_eq!(
+            output_local_point(&world, ShellPoint::new(700.0, 120.0)),
+            Some((second, ShellPoint::new(60.0, 120.0)))
+        );
+        assert_eq!(
+            output_local_point(&world, ShellPoint::new(10.0, 20.0)),
+            Some((first, ShellPoint::new(10.0, 20.0)))
+        );
+        assert_eq!(output_local_point(&world, ShellPoint::new(-1.0, 0.0)), None);
+    }
 }
