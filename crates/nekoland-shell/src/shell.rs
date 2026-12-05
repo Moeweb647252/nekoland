@@ -2683,6 +2683,55 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_and_locked_outputs_keep_the_full_work_area() {
+        let (mut shell, output) = output_shell();
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let inset = shell.world().get::<WorkArea>(output).unwrap().0;
+        assert!(inset.y > 0.0);
+
+        let window = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 400.0, 300.0));
+        shell
+            .app
+            .world_mut()
+            .entity_mut(window)
+            .insert(WantsFullscreen(true));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let full = shell.world().get::<WorkArea>(output).unwrap().0;
+        assert_eq!(full.y, 0.0);
+        assert_eq!(full.height, 600.0);
+
+        shell
+            .app
+            .world_mut()
+            .entity_mut(window)
+            .insert(WantsFullscreen(false));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(shell.world().get::<WorkArea>(output).unwrap().0, inset);
+
+        {
+            let world = shell.app.world_mut();
+            world.resource_mut::<crate::system::SessionLock>().state =
+                crate::system::LockState::Locked;
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(shell.world().get::<WorkArea>(output).unwrap().0.y, 0.0);
+    }
+
+    #[test]
+    fn a_fullscreen_exclusive_zone_starts_at_its_own_top() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 400.0, 300.0));
+        {
+            let world = shell.app.world_mut();
+            world.get_mut::<ExclusiveZones>(output).unwrap().0 = Rect::new(0.0, 10.0, 800.0, 590.0);
+            world.entity_mut(window).insert(WantsFullscreen(true));
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let area = shell.world().get::<WorkArea>(output).unwrap().0;
+        assert_eq!(area, Rect::new(0.0, 10.0, 800.0, 590.0));
+    }
+
+    #[test]
     fn ui_timers_without_visible_changes_do_not_redraw() {
         let (mut shell, _output) = output_shell();
         let mut out = UpdateOutput::default();

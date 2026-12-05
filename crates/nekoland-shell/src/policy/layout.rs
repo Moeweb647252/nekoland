@@ -231,11 +231,6 @@ pub fn queue_layout_transactions(
     if transaction.reason.is_some() {
         return;
     }
-    if let Some(output) = areas.iter().next() {
-        transaction.reason = Some("work area".to_owned());
-        transaction.output = Some(output);
-        return;
-    }
     if let Some((_, output)) = fullscreen.iter().next() {
         transaction.reason = Some("fullscreen".to_owned());
         transaction.output = Some(output.0);
@@ -254,12 +249,22 @@ pub fn queue_layout_transactions(
             return;
         }
     }
+    if let Some(output) = areas.iter().next() {
+        transaction.reason = Some("work area".to_owned());
+        transaction.output = Some(output);
+    }
 }
 
 pub fn layout_work_areas(
     config: Res<crate::ShellConfig>,
     devices: Res<crate::components::InputDevices>,
     osk: Res<crate::osk::Osk>,
+    power: Res<crate::system::Power>,
+    lock: Res<crate::system::SessionLock>,
+    windows: Query<
+        (&OnOutput, Option<&WantsFullscreen>, Option<&TargetStates>),
+        (With<Window>, Without<Unmapped>),
+    >,
     mut outputs: Query<(
         Entity,
         &OutputMode,
@@ -278,7 +283,23 @@ pub fn layout_work_areas(
             f64::from(crate::system::Density::resolve(&config.0, touchscreen, false).bar_height())
                 .min(logical.height);
         let zone = zones.0;
-        let top = zone.y.max(status_height);
+        let fullscreen = windows.iter().any(|(on, wants, states)| {
+            on.0 == output
+                && wants
+                    .map(|wants| wants.0)
+                    .unwrap_or_else(|| states.is_some_and(|states| states.fullscreen))
+        });
+        let bar_inset = if fullscreen
+            || lock.state != crate::system::LockState::Unlocked
+            || matches!(
+                power.state,
+                crate::system::PowerState::Off | crate::system::PowerState::Suspending
+            ) {
+            0.0
+        } else {
+            status_height
+        };
+        let top = zone.y.max(bar_inset);
         let bottom = (zone.y + zone.height).min(logical.height);
         let mut rect = Rect::new(zone.x, top, zone.width, (bottom - top).max(1.0));
         if osk.shrinks_work_area()
