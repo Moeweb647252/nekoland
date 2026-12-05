@@ -1090,6 +1090,93 @@ fn network_password_uses_osk_and_reaches_network_manager() {
 }
 
 #[test]
+fn physical_keyboard_edits_the_network_password_field() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["networks"]
+            .as_array()
+            .is_some_and(|networks| {
+                networks
+                    .iter()
+                    .any(|network| network["ssid"].as_str() == Some("Other"))
+            })
+    });
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 320.0,
+            y: 2.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 320.0,
+            y: 220.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["system"]["page"].as_str() == Some("Main")
+    });
+    tap_ui_text(&compositor, &dump, "网络列表", 1);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["page"].as_str() == Some("Network")
+    });
+    tap_ui_text(&compositor, &dump, "Other", 2);
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["password_ssid"].as_str() == Some("Other")
+            && dump["internal_field"]["focused"].as_bool() == Some(true)
+    });
+
+    for key in ["p", "w"] {
+        key_event(&compositor, key, true);
+        key_event(&compositor, key, false);
+    }
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["internal_field"]["length"].as_u64() == Some(2)
+    });
+    assert_eq!(dump["internal_field"]["length"].as_u64(), Some(2));
+
+    key_event(&compositor, "BackSpace", true);
+    key_event(&compositor, "BackSpace", false);
+    wait_for_json(&compositor, |dump| {
+        dump["internal_field"]["length"].as_u64() == Some(1)
+    });
+
+    key_event(&compositor, "a", true);
+    key_event(&compositor, "a", false);
+    key_event(&compositor, "Left", true);
+    key_event(&compositor, "Left", false);
+    key_event(&compositor, "Shift_L", true);
+    key_event(&compositor, "1", true);
+    key_event(&compositor, "1", false);
+    key_event(&compositor, "Shift_L", false);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["internal_field"]["length"].as_u64() == Some(3)
+    });
+    assert_eq!(dump["internal_field"]["length"].as_u64(), Some(3));
+
+    tap_ui_text(&compositor, &dump, "连接", 5);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let value = control_value(&dbus.address, &["WifiPassword"]);
+        if value.contains("pa!") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "NetworkManager did not receive the physical-keyboard password: {value}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn brightness_and_volume_sliders_apply_values() {
     let dbus = DbusMock::start().unwrap();
     let temp = tempfile::tempdir().unwrap();

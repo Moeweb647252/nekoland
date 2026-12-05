@@ -313,7 +313,7 @@ pub(crate) fn handle_key_binding(
         });
         return true;
     }
-    if handle_internal_key(state, owner, raw, key_state, modifiers) {
+    if handle_internal_key(state, owner, keysym, key_state, modifiers) {
         return true;
     }
     if state.shortcuts_inhibited {
@@ -357,7 +357,7 @@ fn key_modifiers(
 fn handle_internal_key(
     state: &mut Nekoland,
     owner: nekoland_shell::KeyOwner,
-    raw: smithay::input::keyboard::Keysym,
+    keysym: &smithay::input::keyboard::KeysymHandle<'_>,
     key_state: KeyState,
     modifiers: &smithay::input::keyboard::ModifiersState,
 ) -> bool {
@@ -375,7 +375,26 @@ fn handle_internal_key(
         mac_cmd: modifiers.logo,
         command: modifiers.logo,
     };
-    let name = keysym_get_name(raw);
+    let modified = keysym.modified_sym();
+    let name = keysym_get_name(modified);
+    let field_focused = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::InternalFocus>()
+        .and_then(|focus| focus.0)
+        .is_some();
+    if field_focused && key_state == KeyState::Pressed {
+        if matches!(name.as_str(), "BackSpace" | "Backspace") {
+            edit_internal_field(state, InternalEdit::Backspace);
+            return true;
+        }
+        if let Some(text) = modified.key_char()
+            && !text.is_control()
+        {
+            text_event_to(state, output, entity, text.to_string());
+            return true;
+        }
+    }
     let egui_key = egui::Key::from_name(&name);
     if let Some(key) = egui_key {
         key_event_to(
@@ -389,20 +408,9 @@ fn handle_internal_key(
         return true;
     }
     if key_state == KeyState::Pressed
-        && let Some(text) = raw.key_char()
+        && let Some(text) = modified.key_char()
         && !text.is_control()
     {
-        if state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::system::InternalFocus>()
-            .and_then(|focus| focus.0)
-            .is_some()
-            && text == '\u{8}'
-        {
-            edit_internal_field(state, InternalEdit::Backspace);
-            return true;
-        }
         text_event_to(state, output, entity, text.to_string());
         return true;
     }

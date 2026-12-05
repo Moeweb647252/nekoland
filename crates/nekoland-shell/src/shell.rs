@@ -675,12 +675,6 @@ fn touch_is_locked(world: &World) -> bool {
 }
 
 fn active_internal_ui_surface(world: &World) -> Option<Entity> {
-    if let Some(entity) = world
-        .get_resource::<crate::system::InternalFocus>()
-        .and_then(|focus| focus.0)
-    {
-        return Some(entity);
-    }
     world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
         .and_then(|mut query| {
@@ -1839,6 +1833,45 @@ mod tests {
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
             KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn internal_text_field_routes_keys_to_its_surface() {
+        let (mut shell, _output, surface) = with_ui_surface(crate::ui::SurfaceKind::ControlCenter);
+        {
+            let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
+            panel.open = true;
+            panel.progress = 1.0;
+        }
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::focus::KeyboardFocus>()
+            .0 = crate::focus::FocusTarget::Internal;
+        let field = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiTextField {
+                key: "network-password:test".to_owned(),
+                value: String::new(),
+                secret: true,
+                placeholder: String::new(),
+            })
+            .id();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::InternalFocus>()
+            .0 = Some(field);
+
+        assert_eq!(
+            shell.key_owner(0x70, KeyModifiers::default()),
+            KeyOwner::Ui(surface)
+        );
+        assert_eq!(
+            shell.key_owner(0xff51, KeyModifiers::default()),
+            KeyOwner::Ui(surface)
         );
     }
 
