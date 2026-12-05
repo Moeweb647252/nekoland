@@ -718,7 +718,8 @@ fn interacted_with(
                 };
                 stage.0.focus_side(side);
             }
-            _ => stage.0.focus_floating(entity),
+            crate::stage::StageMode::Single(_) | crate::stage::StageMode::Overview { .. } => {}
+            crate::stage::StageMode::Canvas => stage.0.focus_floating(entity),
         }
     }
 }

@@ -680,6 +680,64 @@ fn pointer_drags_the_title_bar_and_double_click_maximizes() {
 }
 
 #[test]
+fn clicking_single_content_keeps_the_stage_single() {
+    let compositor = Compositor::start_with_output(&[], "1280x800@60").unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.single-content",
+                "--title",
+                "Single Content",
+                "--color",
+                "80,150,90,255",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.single-content")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.single-content")
+        .unwrap()
+        .clone();
+    compositor
+        .msg(Command::Stage(nekoland_ipc::StageCommand::Single {
+            id: window.id,
+        }))
+        .unwrap();
+    compositor.wait_for_stage("single").unwrap();
+    let x = window.rect.x as f64 + window.rect.width as f64 * 0.5;
+    let y = window.rect.y as f64 + window.rect.height as f64 * 0.5;
+    pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Press,
+        },
+    );
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Release,
+        },
+    );
+    compositor.clock_advance(16).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let outputs = compositor.outputs().unwrap();
+    assert_eq!(outputs[0].stage, "single");
+}
+
+#[test]
 fn decoration_created_before_first_commit_gets_a_sized_initial_configure() {
     let compositor = Compositor::start(&[]).unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();

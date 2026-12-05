@@ -2042,6 +2042,19 @@ mod tests {
             .id()
     }
 
+    fn spawn_child_on(
+        app: &mut bevy_app::App,
+        output: Entity,
+        parent: Entity,
+        rect: Rect,
+    ) -> Entity {
+        let child = spawn_window_on(app, output, rect);
+        app.world_mut()
+            .entity_mut(child)
+            .insert(crate::components::ParentWindow(parent));
+        child
+    }
+
     fn touch(output: Entity, slot: u32, phase: TouchPhase, pos: Point) -> OwnedTouch {
         OwnedTouch {
             slot: TouchSlot(slot),
@@ -2249,5 +2262,63 @@ mod tests {
         app.update();
         let mode = &app.world().get::<OutputStage>(output).unwrap().0.mode;
         assert!(matches!(mode, StageMode::Split { .. }));
+    }
+
+    #[test]
+    fn interacting_with_single_content_keeps_single() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        app.world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+
+        app.world_mut()
+            .write_message(super::super::ClientMsg::InteractedWith(window));
+        app.update();
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Single(window)
+        );
+
+        let child = spawn_child_on(
+            &mut app,
+            output,
+            window,
+            Rect::new(180.0, 180.0, 240.0, 160.0),
+        );
+        app.world_mut()
+            .write_message(super::super::ClientMsg::InteractedWith(child));
+        app.update();
+        assert_eq!(
+            app.world().get::<OutputStage>(output).unwrap().0.mode,
+            StageMode::Single(window)
+        );
+    }
+
+    #[test]
+    fn interacting_with_canvas_content_still_floats() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        let other = spawn_window_on(&mut app, output, Rect::new(450.0, 100.0, 300.0, 200.0));
+        let stage = &mut app.world_mut().get_mut::<OutputStage>(output).unwrap().0;
+        stage.recents = vec![
+            crate::stage::RecentItem::Single(other),
+            crate::stage::RecentItem::Single(window),
+        ];
+        stage.mode = StageMode::Canvas;
+
+        app.world_mut()
+            .write_message(super::super::ClientMsg::InteractedWith(window));
+        app.update();
+        let stage = app.world().get::<OutputStage>(output).unwrap();
+        assert_eq!(stage.0.mode, StageMode::Canvas);
+        assert_eq!(
+            stage.0.recents.first(),
+            Some(&crate::stage::RecentItem::Single(window))
+        );
     }
 }
