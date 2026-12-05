@@ -931,16 +931,42 @@ fn session_lock_waits_for_first_frame_and_survives_locker_exit() {
     wait_for_json(&compositor, |dump| {
         dump["lock"]["state"].as_str() == Some("LockerDied")
     });
-    compositor.clock_advance(16).unwrap();
+    let frames_before: u64 = compositor
+        .stats()
+        .unwrap()
+        .frames
+        .values()
+        .map(|frame| frame.rendered)
+        .sum();
+    let mut frames_after = frames_before;
+    for _ in 0..4 {
+        compositor.clock_advance(16).unwrap();
+        frames_after = compositor
+            .stats()
+            .unwrap()
+            .frames
+            .values()
+            .map(|frame| frame.rendered)
+            .sum();
+        if frames_after > frames_before {
+            break;
+        }
+    }
+    assert!(
+        frames_after > frames_before,
+        "the compositor did not render after the locker died"
+    );
     let shot = screenshot(&compositor, "locker-died.png");
     let (_, _, pixels) = common::read_png(&shot).unwrap();
+    let non_black = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[0] >= 5 || pixel[1] >= 5 || pixel[2] >= 5)
+        .count();
     assert!(
-        pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|pixel| pixel[0] < 5 && pixel[1] < 5 && pixel[2] < 5),
-        "locker crash did not leave a black screen"
+        non_black == 0,
+        "locker crash left {non_black} non-black pixels"
     );
 
     compositor
