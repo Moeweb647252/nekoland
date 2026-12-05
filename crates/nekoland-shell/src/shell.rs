@@ -1641,6 +1641,55 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_drag_to_right_edge_enters_split() {
+        let (mut shell, output, first, second) = overview_with_two_windows();
+        let thumb = shell
+            .world()
+            .get::<ThumbnailRect>(second)
+            .map(|thumb| thumb.0)
+            .expect("thumbnail");
+        let start = Point::new(thumb.x + thumb.width * 0.5, thumb.y + thumb.height * 0.5);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Down,
+            start,
+            output,
+            0,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let area = shell.world().get::<WorkArea>(output).unwrap().0;
+        let end = Point::new(area.x + area.width - 10.0, start.y);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Motion,
+            end,
+            output,
+            200,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Up,
+            end,
+            output,
+            400,
+        ));
+        out.clear();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            matches!(
+                &shell.world().get::<OutputStage>(output).unwrap().0.mode,
+                crate::stage::StageMode::Split { first: left, second: right, .. }
+                    if *left == first && *right == second
+            ),
+            "right-edge thumbnail drag did not split the two windows: {:?}",
+            shell.world().get::<OutputStage>(output).unwrap().0.mode
+        );
+    }
+
+    #[test]
     fn brightness_key_updates_status_and_dbus() {
         let (mut shell, _output) = output_shell();
         shell

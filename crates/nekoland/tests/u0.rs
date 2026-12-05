@@ -2,28 +2,66 @@ mod common;
 
 use nekoland_ipc::TouchCommand;
 
-fn source_texts(root: &std::path::Path, out: &mut Vec<String>) {
+fn source_files(root: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
     for entry in std::fs::read_dir(root).expect("read source directory") {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
-            source_texts(&path, out);
+            source_files(&path, out);
         } else if path.extension().is_some_and(|extension| extension == "rs") {
-            out.push(std::fs::read_to_string(path).expect("read source file"));
+            let text = std::fs::read_to_string(&path).expect("read source file");
+            out.push((path, text));
         }
     }
+}
+
+fn function_block<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source.find(signature).expect("function signature");
+    let open = start + source[start..].find('{').expect("function body");
+    let mut depth = 0usize;
+    for (offset, character) in source[open..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[open..open + offset + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unterminated function body for {signature}");
 }
 
 #[test]
 fn shell_update_is_the_only_dispatch_entry() {
     let mut sources = Vec::new();
-    source_texts(
+    source_files(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut sources,
     );
     let count: usize = sources
         .iter()
-        .map(|source| source.matches("shell.update(").count())
+        .map(|(_, source)| source.matches("shell.update(").count())
         .sum();
+    let dispatch = sources
+        .iter()
+        .filter_map(|(_, source)| {
+            source
+                .find("pub fn after_dispatch(")
+                .map(|_| function_block(source, "pub fn after_dispatch("))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        dispatch.len(),
+        1,
+        "after_dispatch must have exactly one definition"
+    );
+    assert_eq!(
+        dispatch[0].matches("shell.update(").count(),
+        1,
+        "after_dispatch must run the shell scheduler exactly once"
+    );
     assert_eq!(
         count, 1,
         "bin must run the shell scheduler only from after_dispatch"
@@ -33,15 +71,15 @@ fn shell_update_is_the_only_dispatch_entry() {
 #[test]
 fn ui_action_messages_only_come_from_egui_output_conversion() {
     let mut sources = Vec::new();
-    source_texts(
+    source_files(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut sources,
     );
     let mut hits = Vec::new();
-    for source in &sources {
+    for (path, source) in &sources {
         for line in source.lines() {
             if line.contains("UiActionMsg {") {
-                hits.push(line.trim().to_owned());
+                hits.push((path.clone(), line.trim().to_owned()));
             }
         }
     }
@@ -49,6 +87,37 @@ fn ui_action_messages_only_come_from_egui_output_conversion() {
         hits.len(),
         1,
         "UiActionMsg must only be constructed by the egui output conversion: {hits:?}"
+    );
+    assert!(
+        hits[0].0.ends_with("bridge/ui_actions.rs"),
+        "UiActionMsg was constructed outside bridge/ui_actions.rs: {hits:?}"
+    );
+
+    let ui_actions = sources
+        .iter()
+        .find(|(path, _)| path.ends_with("bridge/ui_actions.rs"))
+        .map(|(_, source)| source.as_str())
+        .expect("bridge/ui_actions.rs");
+    let translate = function_block(ui_actions, "fn process_pending_ui_actions(");
+    assert_eq!(
+        translate.matches("perform_ui_action(").count(),
+        1,
+        "the egui conversion must be the only caller of perform_ui_action"
+    );
+    let wrapper_calls: usize = sources
+        .iter()
+        .map(|(_, source)| {
+            source
+                .lines()
+                .filter(|line| {
+                    line.contains("perform_ui_action(") && !line.contains("fn perform_ui_action(")
+                })
+                .count()
+        })
+        .sum();
+    assert_eq!(
+        wrapper_calls, 1,
+        "perform_ui_action may only be called by the egui output conversion"
     );
 }
 

@@ -791,3 +791,16 @@ accept/read/flush 轮次不算空闲唤醒。
   初始装饰请求现在即使配置了 mapped 后请求也会先发送，补出了 client→server 路径。
 - m3 补 client→server、映射后 unset 回 server、KDE client/server、xdg 销毁后
   回退 KDE server（标题栏重新出现）四个集成用例；m3 共 24 个通过。
+
+## 结构测试与窗口列表右边缘 — 2026-12-06
+
+- `shell_write_api` 白名单长度：`13`。
+- `grep -rn "\.relayout()\|\.dispatch()" crates/nekoland/src | wc -l`：`0`。
+- `grep -rn "queue_redraw\|queue_all_outputs()" crates/nekoland/src | grep -v "fn queue_" | wc -l`：`32`。
+- `grep -rn "UiActionMsg {" crates/nekoland/src | wc -l`：`1`。
+- `grep -rnE "fn [a-z_0-9]+\((world|w): &mut World" crates/nekoland-shell/src | wc -l`：`0`。
+- `tests/u0.rs` 的调度测试现在定位 `after_dispatch` 函数体，断言函数体内
+  `shell.update(` 恰好 1 次且全源码总计 1 次；不再只数字符串出现次数。
+- `UiActionMsg` 的扫描同时检查 `perform_ui_action(` 包装调用：只允许
+  `process_pending_ui_actions` 里那一次，防止再从别的入口构造 UI 动作。
+- shell 补了窗口列表拖到右边缘的镜像用例，断言右侧窗口顺序和左边缘相反。
