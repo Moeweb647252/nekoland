@@ -1766,6 +1766,64 @@ mod tests {
     }
 
     #[test]
+    fn overview_thumbnails_stay_put_between_updates() {
+        let (mut shell, output, _first, second) = overview_with_two_windows();
+        let mut out = UpdateOutput::default();
+        for _ in 0..3 {
+            shell.update(&FrameInput::default(), &mut out);
+            out.clear();
+        }
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.redraw.is_empty(),
+            "idle overview kept re-emitting thumbnail damage: {:?}",
+            out.redraw
+        );
+        let thumb = shell
+            .world()
+            .get::<ThumbnailRect>(second)
+            .map(|thumb| thumb.0)
+            .expect("thumbnail");
+        let center = Point::new(thumb.x + thumb.width * 0.5, thumb.y + thumb.height * 0.5);
+
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Down,
+            center,
+            output,
+            0,
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(shell.world().get::<ThumbnailRect>(second).is_some());
+        assert!(matches!(
+            shell
+                .world()
+                .get::<crate::policy::OutputGesture>(output)
+                .unwrap()
+                .kind,
+            crate::policy::OutputGestureKind::Thumbnail(_)
+        ));
+
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Motion,
+            Point::new(center.x + 20.0, center.y),
+            output,
+            16,
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(shell.world().get::<ThumbnailRect>(second).is_some());
+        assert!(matches!(
+            shell
+                .world()
+                .get::<crate::policy::OutputGesture>(output)
+                .unwrap()
+                .kind,
+            crate::policy::OutputGestureKind::Thumbnail(_)
+        ));
+    }
+
+    #[test]
     fn thumbnail_swipe_up_closes_window() {
         let (mut shell, output, _first, second) = overview_with_two_windows();
         let thumb = shell

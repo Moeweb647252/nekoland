@@ -363,18 +363,22 @@ pub fn layout_thumbnails(
             (logical.height - 96.0).max(1.0),
         );
         let rects = crate::layout::overview_thumbnail_rects(area, &recents);
-        for window in &visible {
-            commands
-                .entity(*window)
-                .remove::<crate::components::ThumbnailRect>();
-        }
+        let mut assigned = Vec::new();
         for (window, rect) in rects {
+            assigned.push(window);
             if let Ok(mut thumbnail) = thumbnails.get_mut(window) {
                 thumbnail.set_if_neq(crate::components::ThumbnailRect(rect));
             } else {
                 commands
                     .entity(window)
                     .insert(crate::components::ThumbnailRect(rect));
+            }
+        }
+        for window in visible {
+            if !assigned.contains(&window) {
+                commands
+                    .entity(window)
+                    .remove::<crate::components::ThumbnailRect>();
             }
         }
     }
