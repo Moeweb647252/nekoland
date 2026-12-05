@@ -467,6 +467,7 @@ fn _side_to_focus(side: Side) -> Option<Side> {
 /// Keeps the projection used by rendering/configure in sync with the stage.
 pub fn derive_window_states(
     stages: Query<&OutputStage>,
+    areas: Query<&WorkArea>,
     mut windows: Query<(
         Entity,
         &OnOutput,
@@ -493,13 +494,37 @@ pub fn derive_window_states(
             StageMode::Overview { .. } => (false, true),
         };
         let fullscreen = wants.is_some_and(|wants| wants.0);
+        let tiled = match &stage.0.mode {
+            StageMode::Split { first, second, .. } if root == *first || root == *second => {
+                let vertical = areas
+                    .get(output.0)
+                    .is_ok_and(|area| area.0.height > area.0.width);
+                let first_side = root == *first;
+                if vertical {
+                    crate::components::TiledEdges {
+                        top: first_side,
+                        bottom: !first_side,
+                        left: true,
+                        right: true,
+                    }
+                } else {
+                    crate::components::TiledEdges {
+                        top: true,
+                        bottom: true,
+                        left: first_side,
+                        right: !first_side,
+                    }
+                }
+            }
+            _ => crate::components::TiledEdges::default(),
+        };
         states.set_if_neq(TargetStates {
             activated,
             suspended,
             fullscreen,
             maximized: matches!(&stage.0.mode, StageMode::Single(focused) if *focused == root)
                 && !fullscreen,
-            tiled: matches!(&stage.0.mode, StageMode::Split { first, second, .. } if root == *first || root == *second),
+            tiled,
         });
     }
 }

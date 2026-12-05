@@ -39,19 +39,20 @@ pub fn export_configures(
         let rect = target.0;
         let states = *states;
         let decoration = decoration.copied().unwrap_or_default();
+        let bounds = output
+            .and_then(|output| areas.get(output.0).ok())
+            .map(|area| Size::new(area.0.width.max(1.0), area.0.height.max(1.0)))
+            .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
         if configured.copied()
             == Some(LastConfigured {
                 rect,
                 states,
                 decoration,
+                bounds,
             })
         {
             continue;
         }
-        let bounds = output
-            .and_then(|output| areas.get(output.0).ok())
-            .map(|area| Size::new(area.0.width.max(1.0), area.0.height.max(1.0)))
-            .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
         let title = if states.fullscreen || parent.is_some() || decoration != Decoration::Server {
             0.0
         } else {
@@ -91,11 +92,17 @@ pub fn mark_configured(
     states: TargetStates,
 ) {
     let decoration = world.get::<Decoration>(entity).copied().unwrap_or_default();
+    let bounds = world
+        .get::<OnOutput>(entity)
+        .and_then(|output| world.get::<WorkArea>(output.0))
+        .map(|area| Size::new(area.0.width.max(1.0), area.0.height.max(1.0)))
+        .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
     if let Ok(mut entity) = world.get_entity_mut(entity) {
         entity.insert(LastConfigured {
             rect,
             states,
             decoration,
+            bounds,
         });
     }
 }
@@ -246,5 +253,12 @@ mod tests {
 
         world.run_system_once(export_configures).unwrap();
         assert!(world.resource_mut::<PendingConfigures>().take().is_empty());
+
+        world.get_mut::<WorkArea>(output).unwrap().0 = Rect::new(0.0, 0.0, 640.0, 480.0);
+        world.run_system_once(export_configures).unwrap();
+        let bounds_changed = world.resource_mut::<PendingConfigures>().take();
+        assert_eq!(bounds_changed.len(), 1);
+        assert_eq!(bounds_changed[0].entity, window);
+        assert_eq!(bounds_changed[0].bounds, Size::new(640.0, 480.0));
     }
 }

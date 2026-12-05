@@ -497,6 +497,7 @@ impl Shell {
                 rect: crate::geometry::Rect::from_size(size, at),
                 states,
                 decoration,
+                bounds,
             },
         ));
         Some((
@@ -2649,6 +2650,36 @@ mod tests {
             shell.world().get::<WantsFullscreen>(first).map(|w| w.0),
             Some(false)
         );
+    }
+
+    #[test]
+    fn split_windows_get_tiled_edge_states() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(40.0, 80.0, 340.0, 300.0));
+        let second = canvas_window(&mut shell, output, Rect::new(420.0, 80.0, 340.0, 300.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .split(
+                first,
+                second,
+                crate::stage::Ratio::ONE_HALF,
+                Rect::new(0.0, 0.0, 800.0, 600.0),
+                |_| 0.0,
+            )
+            .unwrap();
+
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        let first_states = shell.world().get::<TargetStates>(first).unwrap().tiled;
+        assert!(first_states.left && first_states.top && first_states.bottom);
+        assert!(!first_states.right);
+        let second_states = shell.world().get::<TargetStates>(second).unwrap().tiled;
+        assert!(second_states.right && second_states.top && second_states.bottom);
+        assert!(!second_states.left);
     }
 
     #[test]

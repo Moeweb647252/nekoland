@@ -1234,7 +1234,7 @@ fn state_list(states: TargetStates) -> Vec<String> {
     if states.maximized {
         result.push("maximized".to_owned());
     }
-    if states.tiled {
+    if states.tiled.any() {
         result.push("tiled".to_owned());
     }
     if states.suspended {

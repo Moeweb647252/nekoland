@@ -28,29 +28,8 @@ fn apply_configures(state: &mut Nekoland) {
         let Some(toplevel) = state.handles.toplevels.get(&configure.entity).cloned() else {
             continue;
         };
-        let size = smithay::utils::Size::<i32, smithay::utils::Logical>::from((
-            configure.size.width.max(1.0) as i32,
-            configure.size.height.max(1.0) as i32,
-        ));
         toplevel.with_pending_state(|pending| {
-            pending.size = Some(size);
-            pending.decoration_mode = Some(super::decoration_mode(configure.decoration));
-            if configure.states.activated {
-                pending.states.set(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated);
-            } else {
-                pending.states.unset(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated);
-            }
-            if configure.states.maximized {
-                pending.states.set(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Maximized);
-            }
-            if configure.states.fullscreen {
-                pending.states.set(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen);
-            }
-            if configure.states.suspended {
-                pending.states.set(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Suspended);
-            } else {
-                pending.states.unset(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Suspended);
-            }
+            apply_configure_state(pending, &configure);
         });
         if let Some(serial) = toplevel.send_pending_configure() {
             sent.push((configure.entity, Some(serial)));
@@ -69,6 +48,44 @@ fn apply_configures(state: &mut Nekoland) {
         state.shell.mark_configured(entity, rect, states);
     }
     crate::transaction::record_configures(state, &sent);
+}
+
+fn apply_configure_state(
+    pending: &mut smithay::wayland::shell::xdg::ToplevelState,
+    configure: &nekoland_shell::Configure,
+) {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    use smithay::utils::{Logical, Size};
+
+    pending.size = Some(Size::<i32, Logical>::from((
+        configure.size.width.max(1.0) as i32,
+        configure.size.height.max(1.0) as i32,
+    )));
+    pending.bounds = Some(Size::<i32, Logical>::from((
+        configure.bounds.width.max(1.0) as i32,
+        configure.bounds.height.max(1.0) as i32,
+    )));
+    pending.decoration_mode = Some(super::decoration_mode(configure.decoration));
+    set_state(pending, State::Activated, configure.states.activated);
+    set_state(pending, State::Maximized, configure.states.maximized);
+    set_state(pending, State::Fullscreen, configure.states.fullscreen);
+    set_state(pending, State::Suspended, configure.states.suspended);
+    set_state(pending, State::TiledTop, configure.states.tiled.top);
+    set_state(pending, State::TiledBottom, configure.states.tiled.bottom);
+    set_state(pending, State::TiledLeft, configure.states.tiled.left);
+    set_state(pending, State::TiledRight, configure.states.tiled.right);
+}
+
+fn set_state(
+    pending: &mut smithay::wayland::shell::xdg::ToplevelState,
+    state: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State,
+    enabled: bool,
+) {
+    if enabled {
+        pending.states.set(state);
+    } else {
+        pending.states.unset(state);
+    }
 }
 
 fn apply_outputs(state: &mut Nekoland) {
@@ -253,5 +270,70 @@ pub(crate) fn redraw_queued(state: &mut Nekoland) {
         if let Err(error) = render_output(state, output, None) {
             tracing::warn!(%error, "render failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekoland_shell::{
+        components::{Decoration, TargetStates, TiledEdges},
+        geometry::Size as ShellSize,
+    };
+
+    fn configure(states: TargetStates) -> nekoland_shell::Configure {
+        nekoland_shell::Configure {
+            entity: Entity::PLACEHOLDER,
+            size: ShellSize::new(600.0, 400.0),
+            states,
+            decoration: Decoration::default(),
+            bounds: ShellSize::new(640.0, 480.0),
+        }
+    }
+
+    #[test]
+    fn configure_states_are_set_and_unset_together_with_bounds() {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+
+        let mut pending = smithay::wayland::shell::xdg::ToplevelState::default();
+        apply_configure_state(
+            &mut pending,
+            &configure(TargetStates {
+                activated: true,
+                fullscreen: true,
+                maximized: true,
+                tiled: TiledEdges {
+                    top: true,
+                    bottom: true,
+                    left: true,
+                    right: true,
+                },
+                suspended: true,
+            }),
+        );
+        assert!(pending.states.contains(State::Maximized));
+        assert!(pending.states.contains(State::Fullscreen));
+        assert!(pending.states.contains(State::TiledTop));
+        assert!(pending.states.contains(State::TiledBottom));
+        assert!(pending.states.contains(State::TiledLeft));
+        assert!(pending.states.contains(State::TiledRight));
+        assert!(pending.states.contains(State::Suspended));
+        let bounds = pending.bounds.expect("bounds");
+        assert_eq!((bounds.w, bounds.h), (640, 480));
+
+        apply_configure_state(
+            &mut pending,
+            &configure(TargetStates {
+                activated: true,
+                ..TargetStates::default()
+            }),
+        );
+        assert!(!pending.states.contains(State::Fullscreen));
+        assert!(!pending.states.contains(State::Maximized));
+        assert!(!pending.states.contains(State::TiledTop));
+        assert!(!pending.states.contains(State::TiledBottom));
+        assert!(!pending.states.contains(State::TiledLeft));
+        assert!(!pending.states.contains(State::TiledRight));
+        assert!(!pending.states.contains(State::Suspended));
     }
 }

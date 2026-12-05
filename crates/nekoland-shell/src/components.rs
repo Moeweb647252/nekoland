@@ -180,12 +180,26 @@ pub struct FloatingWindow;
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
 pub struct Stacking(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TiledEdges {
+    pub top: bool,
+    pub bottom: bool,
+    pub left: bool,
+    pub right: bool,
+}
+
+impl TiledEdges {
+    pub fn any(self) -> bool {
+        self.top || self.bottom || self.left || self.right
+    }
+}
+
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TargetStates {
     pub activated: bool,
     pub fullscreen: bool,
     pub maximized: bool,
-    pub tiled: bool,
+    pub tiled: TiledEdges,
     pub suspended: bool,
 }
 
@@ -194,6 +208,7 @@ pub struct LastConfigured {
     pub rect: Rect,
     pub states: TargetStates,
     pub decoration: Decoration,
+    pub bounds: Size,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
