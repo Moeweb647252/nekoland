@@ -11,7 +11,7 @@
 ```toml
 [output.internal]            # "internal" 表示内置屏；也可以写连接器名，比如 [output."DSI-1"]
 # scale = 1.5                # 不写就按物理尺寸和分辨率自动推算（移植 niri 的 guess_monitor_scale）
-transform = "90"             # 内置屏默认横屏；可选 normal | 90 | 180 | 270 | flipped | flipped-90 | flipped-180 | flipped-270
+transform = "90"             # 所有输出默认横屏；竖屏外接显示器写 normal。可选 normal | 90 | 180 | 270 | flipped | flipped-90 | flipped-180 | flipped-270
 # mode = "1920x1200@60"      # 不写就用首选模式
 position = [0, 0]            # 在全局逻辑空间里的位置
 # notch = [x, y, 宽, 高]      # 物理像素。MacBook 用 apple_dcp.show_notch=1 打开刘海显示时填，顶栏避开这块（07 §4）
