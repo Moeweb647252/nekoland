@@ -246,7 +246,11 @@ fn real_clock_advances_frames_with_a_single_loop_timer() {
 fn repeated_touch_activity_does_not_rearm_idle_timer() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(&config, "[power]\ndim_after = 120\n").unwrap();
+    std::fs::write(
+        &config,
+        "[output.internal]\ntransform = \"normal\"\n\n[power]\ndim_after = 120\n",
+    )
+    .unwrap();
     let compositor =
         common::Compositor::start(&["--clock", "real", "--config", config.to_str().unwrap()])
             .unwrap();

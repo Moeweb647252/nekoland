@@ -858,13 +858,21 @@ fn top_edge_swipe_opens_control_center() {
 fn config_hot_reload_is_debounced_and_keeps_last_good_value() {
     let config_dir = tempfile::tempdir().unwrap();
     let config_path = config_dir.path().join("config.toml");
-    std::fs::write(&config_path, "[gestures]\nbottom_edge = 20\n").unwrap();
+    std::fs::write(
+        &config_path,
+        "[output.internal]\ntransform = \"normal\"\n\n[gestures]\nbottom_edge = 20\n",
+    )
+    .unwrap();
     let compositor =
         common::Compositor::start(&["--config", config_path.to_str().unwrap()]).unwrap();
     let dump = compositor.msg(Command::Dump).unwrap();
     assert_eq!(dump["config"]["gestures"]["bottom_edge"], 20);
 
-    std::fs::write(&config_path, "[gestures]\nbottom_edge = 32\n").unwrap();
+    std::fs::write(
+        &config_path,
+        "[output.internal]\ntransform = \"normal\"\n\n[gestures]\nbottom_edge = 32\n",
+    )
+    .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         compositor.clock_advance(150).unwrap();
@@ -879,7 +887,11 @@ fn config_hot_reload_is_debounced_and_keeps_last_good_value() {
         );
     }
 
-    std::fs::write(&config_path, "[gestures]\nbottom_edge = \"bad\"\n").unwrap();
+    std::fs::write(
+        &config_path,
+        "[output.internal]\ntransform = \"normal\"\n\n[gestures]\nbottom_edge = \"bad\"\n",
+    )
+    .unwrap();
     for _ in 0..5 {
         compositor.clock_advance(150).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -894,7 +906,7 @@ fn output_config_applies_at_startup_and_hot_reload() {
     let config_path = config_dir.path().join("config.toml");
     std::fs::write(
         &config_path,
-        "[output.internal]\nscale = 2.0\nposition = [10, 20]\n",
+        "[output.internal]\nscale = 2.0\ntransform = \"normal\"\nposition = [10, 20]\n",
     )
     .unwrap();
     let compositor =

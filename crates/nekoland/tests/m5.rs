@@ -870,7 +870,8 @@ fn session_lock_waits_for_first_frame_and_survives_locker_exit() {
     std::fs::write(
         &config,
         format!(
-            "[lock]\ncommand = [\"{}\", \"--report\", \"{}\", \"--color\", \"80,30,140,255\"]\n\n\
+            "[output.internal]\ntransform = \"normal\"\n\n\
+             [lock]\ncommand = [\"{}\", \"--report\", \"{}\", \"--color\", \"80,30,140,255\"]\n\n\
              [power]\nlock_on_off = true\n",
             lock_client.display(),
             report.display(),
@@ -1729,7 +1730,8 @@ fn autostart_receives_session_environment() {
     std::fs::write(
         &config,
         format!(
-            "[xwayland]\nenable = false\n\n[[autostart]]\ncommand = [\"{}\"]\n",
+            "[output.internal]\ntransform = \"normal\"\n\n\
+             [xwayland]\nenable = false\n\n[[autostart]]\ncommand = [\"{}\"]\n",
             script.display()
         ),
     )

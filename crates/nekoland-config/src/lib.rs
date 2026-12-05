@@ -81,7 +81,7 @@ impl Default for OutputSettings {
     fn default() -> Self {
         Self {
             scale: None,
-            transform: Transform::Normal,
+            transform: Transform::Rotate90,
             mode: None,
             position: [0, 0],
         }
@@ -662,6 +662,16 @@ mod tests {
         assert_eq!(mode.width, 1920);
         assert_eq!(mode.height, 1200);
         assert_eq!(mode.refresh_mhz, 60_000);
+    }
+
+    #[test]
+    fn all_outputs_default_to_landscape() {
+        let config = Config::default();
+        assert_eq!(
+            config.output.outputs["internal"].transform,
+            Transform::Rotate90
+        );
+        assert_eq!(OutputSettings::default().transform, Transform::Rotate90);
     }
 
     #[test]

@@ -189,14 +189,14 @@ impl Nekoland {
                 .output
                 .outputs
                 .get(if internal { "internal" } else { name.as_str() })
-                .or_else(|| config.output.outputs.get(&name));
-            let Some(settings) = settings else {
-                continue;
-            };
+                .or_else(|| config.output.outputs.get(&name))
+                .cloned()
+                .unwrap_or_default();
             let old_logical = mode.logical_size();
-            let mut reflow = self.apply_output_mode(entity, &output, &name, settings, &mut mode)?;
-            reflow |= self.apply_output_scale(entity, &output, &name, settings, &mut mode);
-            self.apply_output_position(entity, &output, settings);
+            let mut reflow =
+                self.apply_output_mode(entity, &output, &name, &settings, &mut mode)?;
+            reflow |= self.apply_output_scale(entity, &output, &name, &settings, &mut mode);
+            self.apply_output_position(entity, &output, &settings);
             if reflow {
                 self.reflow_output(entity, old_logical, mode.logical_size());
             }

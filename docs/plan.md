@@ -91,6 +91,8 @@
     CSD 阴影边距落在裁剪几何里，导致只有对角两个角圆、右侧内容被裁。改用
     `Window::geometry()` 的 xdg window geometry 后四角正常；最终产物已重新部署
     并在真机上复测触摸导航。
+  - 2026-12-06 用户要求所有输出默认横屏：`OutputSettings` 的默认
+    `transform` 从 `normal` 改为 `90`；竖屏显示器需要在配置里显式写 `normal`。
 
 ## 1. 前提
 

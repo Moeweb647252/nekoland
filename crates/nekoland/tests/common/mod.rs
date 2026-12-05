@@ -77,6 +77,15 @@ impl Compositor {
             })
             .unwrap_or_else(|| target_dir.as_os_str().to_owned());
         let mut command = Command::new(exe);
+        // The headless backend marks its output as internal. Keep virtual
+        // outputs upright so tests can reason in the requested resolution;
+        // real outputs default to landscape.
+        let config_dir = runtime_dir.path().join(".config/nekoland");
+        std::fs::create_dir_all(&config_dir)?;
+        std::fs::write(
+            config_dir.join("config.toml"),
+            "[output.internal]\ntransform = \"normal\"\n",
+        )?;
         command
             .env("XDG_RUNTIME_DIR", runtime_dir.path())
             .env("HOME", runtime_dir.path())

@@ -392,7 +392,11 @@ fn osk_form_switches_to_docked_us_wide_and_persists() {
     ensure_testclient_by_name("toplevel").unwrap();
     let config_dir = tempfile::tempdir().unwrap();
     let config_path = config_dir.path().join("config.toml");
-    std::fs::write(&config_path, "[osk]\nresize_apps = true\n").unwrap();
+    std::fs::write(
+        &config_path,
+        "[output.internal]\ntransform = \"normal\"\n\n[osk]\nresize_apps = true\n",
+    )
+    .unwrap();
     let compositor = Compositor::start(&["--config", config_path.to_str().unwrap()]).unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();
     let _client = compositor

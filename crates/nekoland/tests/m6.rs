@@ -261,7 +261,8 @@ fn xwayland_satellite_starts_only_after_an_x11_connection() {
     std::fs::write(
         &config,
         format!(
-            "[xwayland]\nenable = true\nsatellite = \"{}\"\n",
+            "[output.internal]\ntransform = \"normal\"\n\n\
+             [xwayland]\nenable = true\nsatellite = \"{}\"\n",
             satellite.display()
         ),
     )
@@ -386,7 +387,8 @@ fn xwayland_autostart_does_not_receive_display_before_a_client() {
     std::fs::write(
         &config,
         format!(
-            "[xwayland]\nenable = true\nsatellite = \"{}\"\n\n\
+            "[output.internal]\ntransform = \"normal\"\n\n\
+             [xwayland]\nenable = true\nsatellite = \"{}\"\n\n\
              [[autostart]]\ncommand = [\"{}\"]\n",
             satellite.display(),
             autostart.display()
@@ -463,7 +465,9 @@ fn ipc_spawn_receives_xwayland_display() {
     std::fs::write(
         &config,
         format!(
-            "autostart = []\n\n[xwayland]\nenable = true\nsatellite = \"{}\"\n",
+            "autostart = []\n\n\
+             [output.internal]\ntransform = \"normal\"\n\n\
+             [xwayland]\nenable = true\nsatellite = \"{}\"\n",
             satellite.display()
         ),
     )
