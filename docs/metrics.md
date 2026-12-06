@@ -1132,3 +1132,26 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-21：UpdateOutput 先清空再填 — 2026-12-07
+
+- 目标：`Shell::update` 遵守 02 §6 的 `UpdateOutput` 契约，每轮入口先清空
+  `configures`、`outputs`、`redraw`、`ops`、`transaction`；调用方不负责补清。
+- 实现：
+  - `Shell::update` 开头从只清 `ops`/`redraw` 改为 `out.clear()`；
+  - 删除 bin `after_dispatch` 里重复的 `shell_out.clear()`。
+- 验证：
+  - 新增 `update_clears_every_reused_output_field`：五字段放哨兵值，复用同一个
+    `UpdateOutput` 调 `update`，断言全部被清空；修复前在 `configures` 上失败；
+  - `cargo test -p nekoland-shell --lib`：`177 passed`；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all
+    --check` 通过；
+  - `cargo test -p nekoland --test m0
+    repeated_input_does_not_leak_loop_timers` 通过；整包 m0 连跑时该唤醒测试
+    仍受启动阶段 timer 注册基线影响，单独运行通过，记录为已知测试稳定性问题。
+- 合理性评估：
+  - “入口清空”与 spec 的公共 API 约定一致，生产路径和测试复用路径走同一
+    规则；bin 不再需要知道 `UpdateOutput` 内部字段。
+  - 本项只改清理责任，不改变任何字段的填充逻辑。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

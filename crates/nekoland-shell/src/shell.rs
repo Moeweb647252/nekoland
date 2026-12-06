@@ -108,8 +108,7 @@ impl Shell {
     }
 
     pub fn update(&mut self, frame: &FrameInput, out: &mut UpdateOutput) {
-        out.ops.clear();
-        out.redraw.clear();
+        out.clear();
         if let Some(mut stats) = self
             .app
             .world_mut()
@@ -2824,6 +2823,38 @@ mod tests {
         );
         assert_eq!(shell.clock(), Duration::from_millis(5));
         assert!(out.ops.is_empty());
+    }
+
+    #[test]
+    fn update_clears_every_reused_output_field() {
+        let mut shell = shell();
+        let mut out = UpdateOutput {
+            configures: vec![Configure {
+                entity: Entity::PLACEHOLDER,
+                size: Size::new(1.0, 2.0),
+                states: TargetStates::default(),
+                decoration: Decoration::default(),
+                bounds: Size::new(3.0, 4.0),
+            }],
+            outputs: vec![OutputChange {
+                entity: Entity::PLACEHOLDER,
+                transform: None,
+                scale: None,
+            }],
+            redraw: vec![Entity::PLACEHOLDER],
+            ops: vec![Op::CloseWindow(Entity::PLACEHOLDER)],
+            transaction: Some(crate::ops::PendingTransaction {
+                output: Some(Entity::PLACEHOLDER),
+                reason: Some("stale".to_owned()),
+                output_transform: None,
+            }),
+        };
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(out.configures.is_empty());
+        assert!(out.outputs.is_empty());
+        assert!(out.redraw.is_empty());
+        assert!(out.ops.is_empty());
+        assert_eq!(out.transaction, None);
     }
 
     #[test]

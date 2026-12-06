@@ -474,7 +474,6 @@ impl Nekoland {
         crate::bridge::refresh_fcitx_availability(self);
         crate::bridge::sync_fcitx_osk_mode(self);
         crate::bridge::sync_accelerometer(self);
-        self.shell_out.clear();
         self.arm_clock_timer();
         self.rearm_timer();
         let _ = self.dh.flush_clients();
