@@ -1303,3 +1303,25 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-36 第二阶段：窗口菜单不退出舞台 — 2026-12-07
+
+- 目标：客户端 `show_window_menu` 和标题栏右键只打开窗口菜单，不再通过
+  `StageCmd::FocusFloating` 把 Single/Split 打回 Canvas。
+- 实现：`ClientMsg::WindowMenuRequest` 只做 raise 和 `TopBarMenu::set`，删除
+  `FocusFloating`。标题栏右键原本就只调用 `focus_title_bar_window_keep_order`，
+  保持不变。
+- 验证：
+  - shell 新增 `window_menu_request_keeps_the_single_and_split_stage`：Single
+    和 Split 下收到 `WindowMenuRequest` 后舞台不变；
+  - m2 的 `window_menu_request_opens_the_window_menu` 通过；
+  - 既有 `secondary_title_bar_press_opens_the_window_menu_without_raising` 通过；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all
+    --check` 通过。
+- 合理性评估：
+  - 07 §5.3 只规定菜单内容，没有要求改变舞台；窗口菜单应操作当前窗口而不
+    “先把它变成浮动窗口”。
+  - 窗口菜单的目标窗口和锚点仍不是持久事实；当前用 `front_window` 查询，
+    后续如需记住打开时的目标，按 spec 02 §4.1 先提出来。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

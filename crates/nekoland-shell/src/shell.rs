@@ -3368,6 +3368,52 @@ mod tests {
     }
 
     #[test]
+    fn window_menu_request_keeps_the_single_and_split_stage() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 300.0, 200.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 40.0, 300.0, 200.0));
+        {
+            let stage = &mut shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap()
+                .0;
+            stage.activate_single(first);
+        }
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Single(window) if window == first
+        ));
+        shell.send(crate::policy::ClientMsg::WindowMenuRequest {
+            window: first,
+            pos: Point::ZERO,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Single(window) if window == first
+        ));
+
+        shell.send(crate::policy::StageCmd::Split {
+            output,
+            first,
+            second,
+            ratio: crate::stage::Ratio::ONE_HALF,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        shell.send(crate::policy::ClientMsg::WindowMenuRequest {
+            window: second,
+            pos: Point::ZERO,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Split { .. }
+        ));
+    }
+
+    #[test]
     fn popup_constraint_uses_the_parents_output_work_area() {
         let (mut shell, output) = output_shell();
         let parent = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 400.0, 300.0));

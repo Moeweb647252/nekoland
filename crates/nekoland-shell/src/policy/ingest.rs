@@ -600,20 +600,10 @@ fn ingest_client_message(
             );
         }
         ClientMsg::WindowMenuRequest { window, pos: _ } => {
-            let Some(root) = root_window(window, windows) else {
+            let Some(_root) = root_window(window, windows) else {
                 return;
             };
-            let output = windows
-                .get(root)
-                .ok()
-                .and_then(|(_, _, output)| output.map(|output| output.0));
             raise(window, stacking);
-            if let Some(output) = output {
-                stage_cmds.write(StageCmd::FocusFloating {
-                    output,
-                    window: root,
-                });
-            }
             menu.set(
                 Some(crate::ui::TopBarMenuKind::Window),
                 crate::ui::InputKind::Pointer,
