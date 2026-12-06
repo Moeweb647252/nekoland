@@ -1268,8 +1268,10 @@ accept/read/flush 轮次不算空闲唤醒。
     shell 的同步逻辑不再每轮覆盖实测位置。
   - popup 约束仍由 shell 计算，bin 只负责把协议对象映射到窗口实体和
     `WlSurface` 的坐标，不新增 shell 对 smithay 的依赖。
-  - 未完成：`top_bar_pointer_keyboard_and_outside_click_follow_menu_rules` 仍
-    用旧路径回归，菜单贴边翻转等更细的 positioner 行为没有独立截图测试。
+  - 后续：`top_bar_pointer_keyboard_and_outside_click_follow_menu_rules` 仍用旧
+    路径回归；菜单贴边翻转等更细的 positioner 行为没有独立截图测试。已存在的
+    菜单完全保留 bin 回写的 rect，包括实测高度，避免 shell 的估算高度覆盖
+    IME 第三行。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

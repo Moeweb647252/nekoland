@@ -1067,7 +1067,7 @@ fn apply_surface_diff(
                 .map(|(_, surface)| surface)
             {
                 let next_rect = if matches!(kind, SurfaceKind::Menu(_)) {
-                    Rect::new(surface.rect.x, surface.rect.y, rect.width, rect.height)
+                    surface.rect
                 } else {
                     *rect
                 };
