@@ -489,6 +489,7 @@ pub fn ingest_client_messages(
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
+    rects: Query<&crate::components::LayoutRect>,
     mut stacking: Query<(Entity, &mut crate::components::Stacking)>,
     mut commands: Commands,
     mut stage_cmds: MessageWriter<StageCmd>,
@@ -507,6 +508,7 @@ pub fn ingest_client_messages(
             &mut stage_cmds,
             &mut transaction,
             &mut menu,
+            &rects,
         );
     }
 }
@@ -527,6 +529,7 @@ fn ingest_client_message(
     stage_cmds: &mut MessageWriter<StageCmd>,
     transaction: &mut ResMut<crate::ops::PendingTransaction>,
     menu: &mut ResMut<crate::ui::TopBarMenu>,
+    rects: &Query<&crate::components::LayoutRect>,
 ) {
     match message {
         ClientMsg::Mapped(entity) => mapped(entity, stages, windows, stacking, commands),
@@ -602,12 +605,17 @@ fn ingest_client_message(
                 pointer,
             );
         }
-        ClientMsg::WindowMenuRequest { window, pos: _ } => {
+        ClientMsg::WindowMenuRequest { window, pos } => {
             let Some(_root) = root_window(window, windows) else {
                 return;
             };
+            let anchor = rects
+                .get(window)
+                .ok()
+                .map(|rect| crate::geometry::Point::new(rect.0.x + pos.x, rect.0.y + pos.y))
+                .unwrap_or(pos);
             raise(window, stacking);
-            menu.open_window(crate::ui::InputKind::Pointer, window);
+            menu.open_window(crate::ui::InputKind::Pointer, window, anchor);
         }
         ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
     }

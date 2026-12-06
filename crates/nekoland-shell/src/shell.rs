@@ -3441,6 +3441,7 @@ mod tests {
         assert_eq!(menu.open, Some(crate::ui::TopBarMenuKind::Window));
         assert_eq!(menu.opened_by, InputKind::Pointer);
         assert_eq!(menu.target, Some(first));
+        assert_eq!(menu.anchor, Some(Point::new(160.0, 58.0)));
 
         shell
             .app
@@ -3463,6 +3464,7 @@ mod tests {
         let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
         assert_eq!(menu.open, None);
         assert_eq!(menu.target, None);
+        assert_eq!(menu.anchor, None);
     }
 
     #[test]
@@ -3483,6 +3485,7 @@ mod tests {
         let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
         assert_eq!(menu.open, None);
         assert_eq!(menu.target, None);
+        assert_eq!(menu.anchor, None);
     }
 
     #[test]

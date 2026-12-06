@@ -1515,7 +1515,7 @@ fn begin_pointer_button(
         ) && drag.kind == WindowDragKind::Move
         {
             focus_title_bar_window_keep_order(drag, stages, stage_cmds);
-            menu.open_window(crate::ui::InputKind::Pointer, drag.window);
+            menu.open_window(crate::ui::InputKind::Pointer, drag.window, pos);
             gestures.last_title_click = None;
         }
         return;

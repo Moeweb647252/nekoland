@@ -337,11 +337,12 @@ pub enum TopBarMenuKind {
     Wifi,
 }
 
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct TopBarMenu {
     pub open: Option<TopBarMenuKind>,
     pub opened_by: InputKind,
     pub target: Option<Entity>,
+    pub anchor: Option<Point>,
 }
 
 impl TopBarMenu {
@@ -352,6 +353,7 @@ impl TopBarMenu {
             self.opened_by = opened_by;
         } else {
             self.target = None;
+            self.anchor = None;
         }
     }
 
@@ -360,19 +362,22 @@ impl TopBarMenu {
             self.opened_by = opened_by;
         } else {
             self.target = None;
+            self.anchor = None;
         }
         self.open = menu;
     }
 
-    pub fn open_window(&mut self, opened_by: InputKind, target: Entity) {
+    pub fn open_window(&mut self, opened_by: InputKind, target: Entity, anchor: Point) {
         self.open = Some(TopBarMenuKind::Window);
         self.opened_by = opened_by;
         self.target = Some(target);
+        self.anchor = Some(anchor);
     }
 
     pub fn close(&mut self) {
         self.open = None;
         self.target = None;
+        self.anchor = None;
     }
 }
 

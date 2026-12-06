@@ -666,13 +666,7 @@ impl UiRuntime {
         if let Some(name) = self.app_names.get(app_id) {
             return name.clone();
         }
-        let name = desktop_name(app_id).unwrap_or_else(|| {
-            if fallback.is_empty() {
-                app_id.to_owned()
-            } else {
-                fallback.to_owned()
-            }
-        });
+        let name = desktop_name(app_id).unwrap_or_else(|| app_id.to_owned());
         self.app_names.insert(app_id.to_owned(), name.clone());
         name
     }
@@ -746,5 +740,18 @@ mod tests {
 
         ui.clear_ui_touches();
         assert_eq!(ui.ui_touch_entity(TouchSlot(2)), None);
+    }
+
+    #[test]
+    fn app_display_name_falls_back_to_app_id_not_the_window_title() {
+        let mut ui = UiRuntime::default();
+        assert_eq!(
+            ui.app_display_name("org.example.tool", "Tool — a document"),
+            "org.example.tool"
+        );
+        assert_eq!(
+            ui.app_display_name("", "Tool — a document"),
+            "Tool — a document"
+        );
     }
 }

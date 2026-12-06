@@ -1595,6 +1595,32 @@ fn window_menu_request_opens_the_window_menu() {
             Duration::from_secs(2),
         )
         .unwrap();
+    let tap_x = window.rect.x as f64 + window.rect.width as f64 * 0.5;
+    let tap_y = window.rect.y as f64 + window.rect.height as f64 * 0.5;
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces.iter().any(|surface| {
+                            surface["kind"] == "Menu"
+                                && surface["rect"]["x"]
+                                    .as_f64()
+                                    .is_some_and(|x| (x - tap_x).abs() <= 8.0)
+                                && surface["rect"]["y"]
+                                    .as_f64()
+                                    .is_some_and(|y| (y - tap_y).abs() <= 8.0)
+                        })
+                    })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert!(
+        dump["top_bar_menu"]["target"].is_u64(),
+        "window menu did not record its target: {dump:#?}"
+    );
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -1647,6 +1673,30 @@ fn right_click_on_the_title_bar_opens_the_window_menu() {
             Duration::from_secs(2),
         )
         .unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces.iter().any(|surface| {
+                            surface["kind"] == "Menu"
+                                && surface["rect"]["x"].as_f64().is_some_and(|x| {
+                                    (x - x.min(rect.x as f64 + rect.width as f64)).abs() <= 8.0
+                                })
+                                && surface["rect"]["y"]
+                                    .as_f64()
+                                    .is_some_and(|menu_y| (menu_y - y).abs() <= 8.0)
+                        })
+                    })
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert!(
+        dump["top_bar_menu"]["target"].is_u64(),
+        "pointer window menu did not record its target: {dump:#?}"
+    );
     let after = compositor
         .windows()
         .unwrap()

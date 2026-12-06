@@ -1461,3 +1461,39 @@ accept/read/flush 轮次不算空闲唤醒。
 - 真机：`ssh misaka@10.2.0.9` 和 root 均连接超时（10.2.0.9:22），本次无法
   部署和复测；平板恢复在线后需要 scp 该产物到
   `/opt/nekoland/bin/nekoland`，重启 tty 会话并核对运行进程的 sha256。
+
+## F-36 补口：窗口菜单锚点与 app_id 回退 — 2026-12-07
+
+- 背景：最终复核 F-36 的验收时发现两处仍未落地：标题栏右键和协议
+  `show_window_menu(pos)` 的锚点没有保存，窗口菜单总是退回顶栏左下；
+  `app_display_name` 在找不到 `.desktop` 时回退窗口标题，而不是 `app_id`。
+- spec：`a99fdc8`（`spec: store the window menu anchor`）在 02 §3 给
+  `TopBarMenu` 增加锚点，在 07 §5.3 规定窗口菜单记录打开它的输出本地锚点；
+  该提交只改 `docs/spec/`。
+- 实现：
+  - `TopBarMenu` 增加 `anchor: Option<Point>`，关闭和非窗口菜单清空；
+  - 标题栏右键把当前指针位置作为锚点；
+  - `ClientMsg::WindowMenuRequest { pos }` 用目标窗口 `LayoutRect` 原点加
+    窗口本地 `pos` 换算成输出坐标，窗口已不在时退回 `pos`；
+  - bin 的窗口菜单优先使用保存的锚点，顶栏入口仍走顶栏控件锚点；
+  - `app_display_name` 对非空 `app_id` 回退到 `app_id`，空 `app_id` 仍回退
+    窗口标题。
+- 验证：
+  - shell 的 `window_menu_keeps_the_target_it_was_opened_for` 断言锚点为
+    `(160.0, 58.0)`，关闭和目标销毁都清空锚点；
+  - m2 的 `window_menu_request_opens_the_window_menu` 和
+    `right_click_on_the_title_bar_opens_the_window_menu` 断言菜单实际矩形
+    出现在注入位置附近，且 dump 记录了目标窗口；
+  - 新增单测 `app_display_name_falls_back_to_app_id_not_the_window_title`；
+  - `cargo test --workspace -- --test-threads=1` 通过（372 项）；
+    `cargo clippy --workspace --all-targets -- -D warnings` 和
+    `cargo fmt --check` 通过。
+- 构建：aarch64 release 重新构建成功；未 strip 的产物 `95,141,504` bytes，
+  sha256 `ac39712faf26ad482a3d9226d591e16e1aa4dc00c084c6052bfebfa0a59c42aa`。
+  真机 `10.2.0.9:22` 仍连接超时，该产物尚未部署。
+- 合理性评估：锚点直接来自产生菜单的指针/协议位置，不再从顶栏控件反推；
+  协议坐标只在有窗口矩形时做一次平移，不改变窗口本身；`app_id` 是窗口的
+  稳定身份，标题只作为没有 `app_id` 时的兜底。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

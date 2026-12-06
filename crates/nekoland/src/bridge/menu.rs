@@ -42,7 +42,17 @@ pub(super) fn build_menu(
         .unwrap_or_default();
     let density =
         nekoland_shell::ui::Density::resolve_popup(&config, menu.opened_by == InputKind::Touch);
-    let anchor = menu_anchor(state, output, kind, density).unwrap_or(MenuAnchor {
+    let anchor = if kind == TopBarMenuKind::Window {
+        menu.anchor
+            .map(|anchor| MenuAnchor {
+                x: anchor.x as f32,
+                y: anchor.y as f32,
+            })
+            .or_else(|| menu_anchor(state, output, kind, density))
+    } else {
+        menu_anchor(state, output, kind, density)
+    }
+    .unwrap_or(MenuAnchor {
         x: 8.0,
         y: UiMetrics::of(density).bar_height + 4.0,
     });
