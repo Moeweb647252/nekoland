@@ -4,8 +4,8 @@ use bevy_ecs::prelude::*;
 
 use crate::{
     components::{
-        CanvasRect, CanvasViewport, OnOutput, OutputStage, SizeHints, SnapPreview, Stacking,
-        TargetRect, TargetStates, WorkArea,
+        CanvasRect, CanvasViewport, OnOutput, OutputStage, ParentWindow, SizeHints, SnapPreview,
+        Stacking, TargetRect, TargetStates, WorkArea,
     },
     geometry::Point,
     stage::{Side, StageMode},
@@ -18,7 +18,7 @@ pub fn apply_stage_commands(
     mut stages: Query<&mut OutputStage>,
     mut viewports: Query<&mut CanvasViewport>,
     mut stacking: Query<(Entity, &mut Stacking)>,
-    windows: Query<(Entity, Option<&OnOutput>)>,
+    windows: Query<(Entity, Option<&OnOutput>, Option<&ParentWindow>)>,
     areas: Query<&WorkArea>,
     hints: Query<&SizeHints>,
     targets: Query<&TargetRect>,
@@ -51,7 +51,7 @@ fn apply_stage_command(
     stages: &mut Query<&mut OutputStage>,
     viewports: &mut Query<&mut CanvasViewport>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
-    windows: &Query<(Entity, Option<&OnOutput>)>,
+    windows: &Query<(Entity, Option<&OnOutput>, Option<&ParentWindow>)>,
     areas: &Query<&WorkArea>,
     hints: &Query<&SizeHints>,
     targets: &Query<&TargetRect>,
@@ -439,19 +439,40 @@ fn move_to_output(
     output: Entity,
     stages: &mut Query<&mut OutputStage>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
-    windows: &Query<(Entity, Option<&OnOutput>)>,
+    windows: &Query<(Entity, Option<&OnOutput>, Option<&ParentWindow>)>,
     commands: &mut Commands,
 ) {
+    let mut tree = vec![window];
+    let mut frontier = vec![window];
+    while let Some(parent) = frontier.pop() {
+        let children: Vec<Entity> = windows
+            .iter()
+            .filter_map(|(entity, _, candidate)| {
+                (candidate.is_some_and(|candidate| candidate.0 == parent)
+                    && !tree.contains(&entity))
+                .then_some(entity)
+            })
+            .collect();
+        for child in children {
+            tree.push(child);
+            frontier.push(child);
+        }
+    }
     let previous = windows
         .get(window)
         .ok()
-        .and_then(|(_, output)| output.map(|output| output.0));
-    commands.entity(window).insert(OnOutput(output));
+        .and_then(|(_, output, _)| output.map(|output| output.0));
+    for entity in &tree {
+        commands.entity(*entity).insert(OnOutput(output));
+    }
     if let Some(previous) = previous
         && previous != output
         && let Ok(mut stage) = stages.get_mut(previous)
     {
         stage.0.remove(window);
+        for child in tree.iter().skip(1) {
+            stage.0.remove(*child);
+        }
     }
     if let Ok(mut stage) = stages.get_mut(output) {
         stage.0.focus_floating(window);

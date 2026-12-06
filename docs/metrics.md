@@ -1095,3 +1095,40 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
+
+- 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，
+  整棵 `ParentWindow` 子树都要跟到目标输出；嵌套子窗口同样处理，旧 stage
+  的 MRU 不能留下已迁走的子窗口。
+- 实现：
+  - `despawn` 从旧 stage 的可见窗口和 MRU 收集根，再用 `window_descendants`
+    按现有 `window_tree` 递归展开，根和后代都发 `StageCmd::MoveToOutput`；
+  - `move_to_output` 以 `ParentWindow` 做广度优先展开，带 visited 防环，整棵树
+    写 `OnOutput`；只把根加入目标 stage 的 MRU，旧 stage 移除根和后代；
+  - `layout_windows` 的子窗口排版改用父窗口的 `OnOutput`，不再读子窗口尚未
+    同步的旧输出；`window_layout_changed` 监听 `Changed<OnOutput>`，保证父窗口
+    迁移后当帧重排子树。
+- 验证：
+  - shell 新增 `moving_a_parent_output_moves_its_descendant_tree`：两层嵌套子
+    窗口随父迁移，旧 stage 无残留，子窗口矩形落在移动后的父窗口内；
+  - m6 新增 `moving_a_parent_window_moves_its_dialog_between_outputs`：真实
+    Wayland 对话框应用经 IPC `MoveWindow` 后，dialog 的 output、位置和
+    `parent` 投影都跟随根窗口；
+  - `cargo test -p nekoland-shell --lib`：`176 passed`；
+  - `cargo test -p nekoland --test m6
+    moving_a_parent_window_moves_its_dialog_between_outputs`：通过；
+  - `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D
+    warnings` 通过；
+  - `cargo test --workspace --no-fail-fast -- --test-threads=1` 通过
+    （m0 17、m2 29、m3 30、m4 8、m5 27、m6 13、u0 4、shell 176）。
+- 合理性评估：
+  - 迁移规则收敛到 `StageCmd::MoveToOutput`，删除、拖拽、窗口菜单和 IPC 共用
+    同一条路径；`ParentWindow` 仍是唯一层次事实，不需要额外索引。
+  - 子窗口不进入 stage MRU，只随根渲染和命中，和 F-31/F-34/F-40 的统一顺序
+    保持一致。
+  - 残留风险：`MoveToOutput` 的语义仍是“根和整棵子树一起迁”，如果将来要求
+    子窗口固定在某输出上，需要新的规则，不在本项范围内。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

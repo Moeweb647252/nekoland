@@ -30,6 +30,7 @@ pub fn window_layout_changed(
             Changed<ParentWindow>,
             Changed<WantsFullscreen>,
             Added<OnOutput>,
+            Changed<OnOutput>,
         )>,
     >,
 ) -> bool {
@@ -80,18 +81,26 @@ pub fn layout_windows(
     stats.max_updates = stats.max_updates.max(stats.last_updates);
     let mut desired = HashMap::new();
     let mut children = Vec::new();
+    let parent_outputs: HashMap<Entity, Entity> = windows
+        .iter()
+        .map(|(entity, output, ..)| (entity, output.0))
+        .collect();
     for (entity, on, parent, canvas, client, hints, states, wants, target) in windows.iter_mut() {
         if let Some(parent) = parent {
-            if let Ok((_, _, area, _, viewport)) = outputs.get(on.0) {
-                children.push(ChildLayout {
-                    entity,
-                    parent: parent.0,
-                    hints: hints.copied(),
-                    client: client.copied(),
-                    area: area.0,
-                    viewport: *viewport,
-                });
-            }
+            let Some((_, _, area, _, viewport)) = parent_outputs
+                .get(&parent.0)
+                .and_then(|output| outputs.get(*output).ok())
+            else {
+                continue;
+            };
+            children.push(ChildLayout {
+                entity,
+                parent: parent.0,
+                hints: hints.copied(),
+                client: client.copied(),
+                area: area.0,
+                viewport: *viewport,
+            });
             continue;
         }
         let Some(output) = outputs.iter().find(|(candidate, ..)| *candidate == on.0) else {
@@ -141,6 +150,30 @@ pub fn layout_windows(
         }
     }
 
+    let child_canvas = place_child_layouts(children, &mut desired);
+
+    for (entity, rect) in desired {
+        if let Ok((_, _, _, canvas, _, _, _, _, mut target)) = windows.get_mut(entity) {
+            target.set_if_neq(TargetRect(rect));
+            let Some(canvas_rect) = child_canvas.get(&entity).copied() else {
+                continue;
+            };
+            match canvas {
+                Some(mut canvas) => {
+                    canvas.set_if_neq(CanvasRect(canvas_rect));
+                }
+                None => {
+                    commands.entity(entity).insert(CanvasRect(canvas_rect));
+                }
+            }
+        }
+    }
+}
+
+fn place_child_layouts(
+    children: Vec<ChildLayout>,
+    desired: &mut HashMap<Entity, Rect>,
+) -> HashMap<Entity, Rect> {
     let mut child_canvas = HashMap::new();
     let mut pending = children;
     while !pending.is_empty() {
@@ -161,23 +194,7 @@ pub fn layout_windows(
         }
         pending = next;
     }
-
-    for (entity, rect) in desired {
-        if let Ok((_, _, _, canvas, _, _, _, _, mut target)) = windows.get_mut(entity) {
-            target.set_if_neq(TargetRect(rect));
-            let Some(canvas_rect) = child_canvas.get(&entity).copied() else {
-                continue;
-            };
-            match canvas {
-                Some(mut canvas) => {
-                    canvas.set_if_neq(CanvasRect(canvas_rect));
-                }
-                None => {
-                    commands.entity(entity).insert(CanvasRect(canvas_rect));
-                }
-            }
-        }
-    }
+    child_canvas
 }
 
 fn child_dialog_rect(

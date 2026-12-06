@@ -266,7 +266,7 @@ impl Shell {
                         .map(|(candidate, _)| candidate)
                 });
             if let Some(target) = target {
-                moved_windows = world
+                let roots: Vec<Entity> = world
                     .get::<OutputStage>(entity)
                     .map(|stage| {
                         let mut windows = stage.0.mode.windows();
@@ -277,8 +277,11 @@ impl Shell {
                         windows.dedup();
                         windows
                     })
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                let descendants = window_descendants(world, entity, &roots);
+                moved_windows = roots
                     .into_iter()
+                    .chain(descendants)
                     .map(|window| (window, target))
                     .collect();
             }
@@ -1171,6 +1174,20 @@ fn push_window_tree(
     for (child, _) in children {
         push_window_tree(world, output, child, visited, ordered);
     }
+}
+
+fn window_descendants(world: &World, output: Entity, roots: &[Entity]) -> Vec<Entity> {
+    let mut descendants = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    for root in roots {
+        let ordered = window_tree(world, output, *root);
+        for entity in ordered.into_iter().skip(1) {
+            if visited.insert(entity) {
+                descendants.push(entity);
+            }
+        }
+    }
+    descendants
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3080,6 +3097,109 @@ mod tests {
         assert_eq!(
             shell.world().get::<OnOutput>(window).map(|on| on.0),
             Some(right)
+        );
+    }
+
+    #[test]
+    fn moving_a_parent_output_moves_its_descendant_tree() {
+        let (mut shell, first) = output_shell();
+        let second = shell.spawn_output(
+            OutputInfo {
+                name: "second".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: false,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        let parent = canvas_window(&mut shell, first, Rect::new(40.0, 40.0, 420.0, 320.0));
+        let child = canvas_window(&mut shell, first, Rect::new(120.0, 120.0, 240.0, 180.0));
+        let grandchild = canvas_window(&mut shell, first, Rect::new(180.0, 180.0, 120.0, 90.0));
+        for (window, rect) in [
+            (parent, Rect::new(40.0, 40.0, 420.0, 320.0)),
+            (child, Rect::new(120.0, 120.0, 240.0, 180.0)),
+            (grandchild, Rect::new(180.0, 180.0, 120.0, 90.0)),
+        ] {
+            shell
+                .app
+                .world_mut()
+                .entity_mut(window)
+                .insert(TargetRect(rect));
+        }
+        shell
+            .app
+            .world_mut()
+            .entity_mut(child)
+            .insert(ParentWindow(parent));
+        shell
+            .app
+            .world_mut()
+            .entity_mut(grandchild)
+            .insert(ParentWindow(child));
+        {
+            let stage = &mut shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(first)
+                .unwrap()
+                .0;
+            stage.recents = vec![
+                crate::stage::RecentItem::Single(child),
+                crate::stage::RecentItem::Single(parent),
+            ];
+        }
+        shell.send(crate::policy::StageCmd::MoveToOutput {
+            window: parent,
+            output: second,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        for window in [parent, child, grandchild] {
+            assert_eq!(
+                shell.world().get::<OnOutput>(window).map(|output| output.0),
+                Some(second),
+                "the whole ParentWindow subtree must follow its root"
+            );
+        }
+        assert_eq!(shell.visible_window_order(first), Vec::<Entity>::new());
+        assert_eq!(
+            shell.visible_window_order(second),
+            vec![parent, child, grandchild]
+        );
+        assert!(
+            !shell
+                .world()
+                .get::<OutputStage>(first)
+                .unwrap()
+                .0
+                .recents
+                .iter()
+                .any(|item| item.contains(child)),
+            "a moved descendant must not remain in the old stage's MRU"
+        );
+        let target = shell
+            .world()
+            .get::<TargetRect>(child)
+            .map(|rect| rect.0)
+            .expect("child target");
+        let parent_target = shell
+            .world()
+            .get::<TargetRect>(parent)
+            .map(|rect| rect.0)
+            .expect("parent target");
+        assert!(
+            target.x >= parent_target.x
+                && target.y >= parent_target.y
+                && target.x + target.width <= parent_target.x + parent_target.width
+                && target.y + target.height <= parent_target.y + parent_target.height,
+            "child must be laid out inside the moved parent on the target output: {target:?} vs {parent_target:?}"
         );
     }
 

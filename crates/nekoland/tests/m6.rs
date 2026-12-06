@@ -907,6 +907,89 @@ fn windows_move_between_outputs_and_each_output_can_be_captured() {
 }
 
 #[test]
+fn moving_a_parent_window_moves_its_dialog_between_outputs() {
+    let compositor =
+        Compositor::start_with_output(&["--output", "800x600@60"], "640x480@60").unwrap();
+    compositor
+        .wait_for_outputs(|outputs| outputs.len() == 2)
+        .unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let mut child = compositor
+        .spawn_client(&client, &["--app-id", "neko.move-tree", "--dialog"])
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.move-tree.dialog")
+        })
+        .unwrap();
+    let parent = windows
+        .iter()
+        .find(|window| window.app_id == "neko.move-tree")
+        .unwrap()
+        .clone();
+    let dialog = windows
+        .iter()
+        .find(|window| window.app_id == "neko.move-tree.dialog")
+        .unwrap()
+        .clone();
+    assert_eq!(parent.output, "headless-1");
+    assert_eq!(dialog.output, "headless-1");
+
+    compositor
+        .msg(nekoland_ipc::Command::MoveWindow {
+            id: parent.id,
+            output: "headless-2".to_owned(),
+        })
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.id == parent.id && window.output == "headless-2")
+        })
+        .unwrap();
+    let moved_parent = windows
+        .iter()
+        .find(|window| window.id == parent.id)
+        .unwrap()
+        .clone();
+    let moved_dialog = windows
+        .iter()
+        .find(|window| window.id == dialog.id)
+        .unwrap()
+        .clone();
+    assert_eq!(moved_dialog.output, "headless-2");
+    assert!(
+        moved_dialog.rect.x >= moved_parent.rect.x
+            && moved_dialog.rect.y >= moved_parent.rect.y
+            && moved_dialog.rect.x + moved_dialog.rect.width
+                <= moved_parent.rect.x + moved_parent.rect.width
+            && moved_dialog.rect.y + moved_dialog.rect.height
+                <= moved_parent.rect.y + moved_parent.rect.height,
+        "moved dialog must stay inside its moved parent: dialog={moved_dialog:?} parent={moved_parent:?}"
+    );
+    let dump = compositor.dump().unwrap();
+    let dialog_dump = dump["windows"]
+        .as_array()
+        .and_then(|windows| {
+            windows
+                .iter()
+                .find(|window| window["id"].as_u64() == Some(dialog.id))
+        })
+        .expect("dialog in dump");
+    assert_eq!(
+        dialog_dump["parent"].as_u64(),
+        Some(parent.id),
+        "dialog parent projection must survive the output move"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn ipc_inputs_use_the_named_output() {
     let compositor =
         Compositor::start_with_output(&["--output", "800x600@60"], "640x480@60").unwrap();
