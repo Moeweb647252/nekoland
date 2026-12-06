@@ -1347,3 +1347,25 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-36 第四阶段：窗口菜单移到另一个显示器 — 2026-12-07
+
+- 目标：07 §5.3 要求窗口菜单包含“移到另一个显示器”；此前完全没有实现。
+- 实现：
+  - `UiAction` 增加 `MoveWindowToOutput { window, output }`；
+  - `MenuContext` 增加 `other_outputs: Vec<OutputMenuRow>`，bin 从
+    `OutputInfo` 收集除当前输出外的显示器；
+  - `window_menu_rows` 为每个其他输出生成“移到 <name>”行；
+  - `handle_stage_actions` 把动作转成 `StageCmd::MoveToOutput`，复用已有的
+    子树迁移路径。
+- 验证：
+  - shell 新增 `window_menu_lists_the_other_outputs`：菜单行包含目标输出和
+    正确的 `MoveWindowToOutput` 动作；
+  - `cargo test -p nekoland-shell --lib ui::menu::tests`：`3 passed`；
+  - m5 `ime_menu_lists_and_switches_input_methods` 通过；
+  - `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- 合理性评估：
+  - 菜单只列出其他输出，只有一个输出时自然不出现，符合“不可用”的语义；
+  - 迁移复用 F-24 的 `MoveToOutput`，父窗口子树一起移动，旧 stage 清理一致。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

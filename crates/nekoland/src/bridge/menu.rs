@@ -162,6 +162,21 @@ fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
         password,
     };
     let (focused_window, windows) = menu_window_rows(state, output);
+    let other_outputs = state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::components::OutputInfo)>()
+        .map(|mut query| {
+            query
+                .iter(state.shell.world())
+                .filter(|(candidate, _)| *candidate != output)
+                .map(|(candidate, info)| nekoland_shell::ui::OutputMenuRow {
+                    output: candidate,
+                    name: info.name.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     MenuContext {
         app_name,
         locker_available: locker_configured(state),
@@ -198,6 +213,7 @@ fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
         wifi,
         focused_window,
         windows,
+        other_outputs,
     }
 }
 

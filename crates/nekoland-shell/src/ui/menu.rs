@@ -43,6 +43,13 @@ pub struct MenuContext {
     pub wifi: WifiMenuState,
     pub focused_window: Option<Entity>,
     pub windows: Vec<WindowMenuRow>,
+    pub other_outputs: Vec<OutputMenuRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OutputMenuRow {
+    pub output: Entity,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -247,8 +254,24 @@ fn window_menu_rows(context: &MenuContext) -> Vec<MenuRow> {
         MenuRow::new("左半屏", "", UiAction::SnapWindow(window, true), true),
         MenuRow::new("右半屏", "", UiAction::SnapWindow(window, false), true),
         MenuRow::new("居中", "", UiAction::CenterWindow(window), true),
-        MenuRow::new("关闭窗口", "Super+Q", UiAction::CloseWindow(window), true),
     ];
+    for output in &context.other_outputs {
+        rows.push(MenuRow::new(
+            format!("移到 {}", output.name),
+            "",
+            UiAction::MoveWindowToOutput {
+                window,
+                output: output.output,
+            },
+            true,
+        ));
+    }
+    rows.push(MenuRow::new(
+        "关闭窗口",
+        "Super+Q",
+        UiAction::CloseWindow(window),
+        true,
+    ));
     for entry in &context.windows {
         rows.push(MenuRow::new(
             if entry.focused {
@@ -374,5 +397,36 @@ mod tests {
         assert!(top_bar_visible(false, false, true, true));
         assert!(!top_bar_visible(true, false, false, true));
         assert!(!top_bar_visible(false, true, false, true));
+    }
+
+    #[test]
+    fn window_menu_lists_the_other_outputs() {
+        let window = Entity::PLACEHOLDER;
+        let target = Entity::PLACEHOLDER;
+        let context = MenuContext {
+            app_name: Some("test".to_owned()),
+            locker_available: false,
+            ime_items: Vec::new(),
+            current_ime: None,
+            touchscreen: false,
+            battery_present: false,
+            battery_percent: None,
+            battery_state: None,
+            battery_time: None,
+            wifi: WifiMenuState::default(),
+            focused_window: Some(window),
+            windows: Vec::new(),
+            other_outputs: vec![OutputMenuRow {
+                output: target,
+                name: "second".to_owned(),
+            }],
+        };
+        let rows = menu_rows(TopBarMenuKind::Window, &context);
+        assert!(rows.iter().any(|row| matches!(
+            row.action,
+            UiAction::MoveWindowToOutput { window: candidate, output }
+                if candidate == window && output == target
+        )));
+        assert!(rows.iter().any(|row| row.label == "移到 second"));
     }
 }

@@ -252,6 +252,10 @@ fn handle_stage_actions(
             stage.write(StageCmd::CenterWindow { output, window });
             true
         }
+        UiAction::MoveWindowToOutput { window, output } => {
+            stage.write(StageCmd::MoveToOutput { window, output });
+            true
+        }
         UiAction::CloseWindow(window) => {
             input.write(InputCmd::Op(Op::CloseWindow(window)));
             true

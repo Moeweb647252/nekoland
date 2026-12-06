@@ -4,9 +4,9 @@ mod menu;
 mod metrics;
 
 pub use menu::{
-    MenuAnchor, MenuContext, MenuDetail, MenuModel, MenuRow, WifiMenuRow, WifiMenuState,
-    WindowMenuRow, control_center_visible, menu_model, menu_order, menu_order_for_output,
-    menu_rows, top_bar_visible,
+    MenuAnchor, MenuContext, MenuDetail, MenuModel, MenuRow, OutputMenuRow, WifiMenuRow,
+    WifiMenuState, WindowMenuRow, control_center_visible, menu_model, menu_order,
+    menu_order_for_output, menu_rows, top_bar_visible,
 };
 pub use metrics::UiMetrics;
 
@@ -278,6 +278,10 @@ pub enum UiAction {
     MaximizeWindow(Entity),
     SnapWindow(Entity, bool),
     CenterWindow(Entity),
+    MoveWindowToOutput {
+        window: Entity,
+        output: Entity,
+    },
     CloseWindow(Entity),
     Consume,
     CloseOsd,
