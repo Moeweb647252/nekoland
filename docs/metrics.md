@@ -1369,3 +1369,22 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## F-22 补充：popup_constraint 真正使用父窗口的工作区 — 2026-12-07
+
+- 问题：`Shell::popup_constraint` 仍返回固定的 `800×600` 桩；原先的
+  `popup_constraint_uses_the_parents_output_work_area` 只因默认输出恰好是
+  800×600 才通过，没有覆盖真实约束。
+- 实现：按父窗口的 `OnOutput` 找到输出，读取该输出的 `WorkArea` 返回；
+  找不到实体或输出时保留原来的兜底矩形。
+- 验证：
+  - shell 的 `popup_constraint_uses_the_parents_output_work_area` 改用
+    `1200×800` 输出与 `0,36,1200,764` 工作区，能区分桩实现；
+  - `cargo test -p nekoland-shell --lib`：`185 passed`；
+  - `cargo clippy -p nekoland-shell --all-targets -- -D warnings` 通过；
+  - `cargo fmt --check` 通过。
+- 合理性评估：约束直接来自输出工作区这一唯一事实源，不再复制 popup 的
+  固定尺寸；窗口或输出被移除时仍走原有兜底，不影响已完成的菜单实测矩形。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

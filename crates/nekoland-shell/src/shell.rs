@@ -751,8 +751,13 @@ impl Shell {
         KeyOwner::Client
     }
 
-    pub fn popup_constraint(&self, _entity: Entity) -> Rect {
-        Rect::new(0.0, 0.0, 800.0, 600.0)
+    pub fn popup_constraint(&self, entity: Entity) -> Rect {
+        let world = self.app.world();
+        world
+            .get::<OnOutput>(entity)
+            .and_then(|output| world.get::<WorkArea>(output.0))
+            .map(|area| area.0)
+            .unwrap_or(Rect::new(0.0, 0.0, 800.0, 600.0))
     }
 }
 
@@ -1416,6 +1421,10 @@ mod tests {
     }
 
     fn output_shell() -> (Shell, Entity) {
+        shell_with_output_mode(Size::new(800.0, 600.0), Rect::new(0.0, 0.0, 800.0, 600.0))
+    }
+
+    fn shell_with_output_mode(size: Size, work_area: Rect) -> (Shell, Entity) {
         let mut shell = shell();
         let output = shell.spawn_output(
             OutputInfo {
@@ -1426,13 +1435,18 @@ mod tests {
                 internal: true,
             },
             OutputMode {
-                size_px: Size::new(800.0, 600.0),
+                size_px: size,
                 refresh_mhz: 60_000,
                 scale: crate::geometry::Scale120::default(),
                 transform: nekoland_config::Transform::Normal,
             },
             Point::ZERO,
         );
+        shell
+            .app
+            .world_mut()
+            .entity_mut(output)
+            .insert(WorkArea(work_area));
         (shell, output)
     }
 
@@ -3415,7 +3429,10 @@ mod tests {
 
     #[test]
     fn popup_constraint_uses_the_parents_output_work_area() {
-        let (mut shell, output) = output_shell();
+        let (mut shell, output) = shell_with_output_mode(
+            Size::new(1200.0, 800.0),
+            Rect::new(0.0, 36.0, 1200.0, 764.0),
+        );
         let parent = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 400.0, 300.0));
         let area = shell.world().get::<WorkArea>(output).unwrap().0;
         assert_eq!(shell.popup_constraint(parent), area);
