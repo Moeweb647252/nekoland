@@ -1444,3 +1444,20 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## findings 全部修复后的构建与真机状态 — 2026-12-07
+
+- 全量验证：`cargo test --workspace -- --test-threads=1` 通过（m0 17、
+  m2 29、m3 30、m4 8、m5 27、m6 13、u0 4、shell 188，其余 crate 单测和
+  doc-test 均通过）；`cargo clippy --workspace --all-targets -- -D warnings`
+  和 `cargo fmt --check` 通过。
+- aarch64 release 构建：
+  `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+  PKG_CONFIG_ALLOW_CROSS=1
+  PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig
+  cargo build --release --target aarch64-unknown-linux-gnu -p nekoland`
+  成功；未 strip 的产物 `95,129,720` bytes，sha256
+  `c2622c1880badbce0ee4343c92e66fcec3cbf34719032507c999204e880789a8`。
+- 真机：`ssh misaka@10.2.0.9` 和 root 均连接超时（10.2.0.9:22），本次无法
+  部署和复测；平板恢复在线后需要 scp 该产物到
+  `/opt/nekoland/bin/nekoland`，重启 tty 会话并核对运行进程的 sha256。
