@@ -29,7 +29,7 @@ pub(super) fn build_banner(
         .world()
         .get_resource::<nekoland_shell::system::NotificationBanner>()?
         .clone();
-    if !banner.visible {
+    if !banner.visible || banner.output != Some(output) {
         return None;
     }
     let notification = banner.notification?;

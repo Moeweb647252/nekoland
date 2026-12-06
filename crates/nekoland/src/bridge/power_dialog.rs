@@ -27,7 +27,7 @@ pub(super) fn build_power_dialog(
         .world()
         .get_resource::<nekoland_shell::ui::PowerMenu>()?
         .clone();
-    if !menu.open {
+    if !menu.open || menu.output != Some(output) {
         return None;
     }
     let config = state

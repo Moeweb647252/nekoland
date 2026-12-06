@@ -852,6 +852,7 @@ fn handle_power_actions(
                     power_menu.open = true;
                     power_menu.confirm = Some(action);
                     power_menu.focus = 1;
+                    power_menu.output = Some(message.output);
                 }
             }
             true
@@ -859,6 +860,7 @@ fn handle_power_actions(
         UiAction::ConfirmPower(action) => {
             power_menu.open = false;
             power_menu.confirm = None;
+            power_menu.output = None;
             system.write(SystemCmd::Power(action));
             true
         }
@@ -866,6 +868,7 @@ fn handle_power_actions(
             power_menu.confirm = None;
             power_menu.focus = 0;
             power_menu.open = false;
+            power_menu.output = None;
             true
         }
         UiAction::PowerMenuFocus(delta) => {
@@ -877,6 +880,7 @@ fn handle_power_actions(
             power_menu.open = false;
             power_menu.confirm = None;
             power_menu.focus = 0;
+            power_menu.output = None;
             true
         }
         _ => false,

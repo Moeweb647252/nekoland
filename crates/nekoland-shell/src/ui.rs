@@ -406,6 +406,7 @@ pub struct PowerMenu {
     pub open: bool,
     pub confirm: Option<PowerAction>,
     pub focus: usize,
+    pub output: Option<Entity>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -450,7 +451,6 @@ pub struct UiSurfaceState<'w> {
     system: Res<'w, crate::system::SystemStatus>,
     password: Res<'w, UiPasswordDraft>,
     power_menu: Res<'w, PowerMenu>,
-    active_output: Res<'w, crate::components::ActiveOutput>,
     lock: Res<'w, crate::system::SessionLock>,
     power: Res<'w, crate::system::Power>,
     reveal: Res<'w, crate::system::StatusBarReveal>,
@@ -493,7 +493,6 @@ pub fn sync_ui_surfaces(
             locked,
             power_off,
             reveal_visible,
-            state.active_output.0,
             &title_window_infos,
         );
     }
@@ -602,7 +601,6 @@ fn push_output(
     locked: bool,
     power_off: bool,
     reveal_visible: bool,
-    active_output: Option<Entity>,
     title_windows: &[TitleWindowInfo],
 ) {
     let bar_density = Density::resolve(shared.config, info.touchscreen, false);
@@ -615,7 +613,6 @@ fn push_output(
         bar_height,
         locked,
         power_off,
-        active_output,
         config: shared.config,
     };
     push_output_surfaces(
@@ -671,7 +668,6 @@ struct OutputContext<'a> {
     bar_height: f64,
     locked: bool,
     power_off: bool,
-    active_output: Option<Entity>,
     config: &'a nekoland_config::Config,
 }
 
@@ -948,7 +944,7 @@ fn push_power_dialog(
     state: &OutputSurfaces<'_>,
 ) {
     if !state.power_menu.open
-        || ctx.active_output != Some(ctx.output)
+        || state.power_menu.output != Some(ctx.output)
         || ctx.locked
         || ctx.power_off
     {
@@ -969,7 +965,7 @@ fn push_banner(
     state: &OutputSurfaces<'_>,
 ) {
     let banner = state.banner;
-    if !banner.visible || ctx.active_output != Some(ctx.output) || ctx.locked || ctx.power_off {
+    if !banner.visible || banner.output != Some(ctx.output) || ctx.locked || ctx.power_off {
         return;
     }
     let Some(notification) = banner.notification.as_ref() else {

@@ -293,6 +293,7 @@ pub fn ingest_ui_messages(
     mut messages: MessageReader<SystemMsg>,
     mut banner: ResMut<NotificationBanner>,
     mut center: ResMut<NotificationCenter>,
+    active: Res<crate::components::ActiveOutput>,
     status: Res<crate::system::SystemStatus>,
     mut ops: ResMut<PendingOps>,
 ) {
@@ -312,6 +313,7 @@ pub fn ingest_ui_messages(
                 if !status.do_not_disturb {
                     banner.visible = true;
                     banner.notification = Some(notification.clone());
+                    banner.output = active.0;
                     if notification.urgency < 2 {
                         ops.push(Op::ArmTimer(
                             TimerKey::NotificationHide,
@@ -331,6 +333,7 @@ pub fn ingest_ui_messages(
                 {
                     banner.visible = false;
                     banner.notification = None;
+                    banner.output = None;
                     ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
                 }
             }
@@ -881,6 +884,7 @@ pub fn timer_power(
     config: Res<crate::ShellConfig>,
     clock: Res<crate::time::FrameClock>,
     mut ops: ResMut<PendingOps>,
+    active: Res<crate::components::ActiveOutput>,
     outputs: Query<Entity, With<crate::components::OutputStage>>,
     mut redraw: ResMut<crate::ops::RedrawRequest>,
 ) {
@@ -889,6 +893,7 @@ pub fn timer_power(
             TimerKey::PowerButtonHold if input.power_button_down => {
                 input.power_hold_fired = true;
                 menu.open = true;
+                menu.output = active.0;
                 queue_all_redraws(&outputs, &mut redraw);
             }
             TimerKey::TopEdgeDwell => {
@@ -943,6 +948,7 @@ pub fn timer_ui(
             TimerKey::NotificationHide => {
                 banner.visible = false;
                 banner.notification = None;
+                banner.output = None;
             }
             TimerKey::StatusBarReveal => reveal.visible = false,
             TimerKey::SwitcherShow => {

@@ -954,3 +954,27 @@ accept/read/flush 轮次不算空闲唤醒。
   - 资源失效由删除输出路径清理；切换器绑定输出避免“切换中焦点漂移”。
   - 仍留给 F-09（电源框/通知气泡的打开输出策略）和 F-26（输入事件的真实
     来源输出，尤其 libinput 与 IPC wire type）；本项没有把它们混进来。
+
+## 设计重构 F-09：电源对话框和通知气泡绑定打开输出 — 2026-12-06
+
+- 目标：让电源对话框和通知气泡在打开时记录目标输出，显示期间不跟随
+  `ActiveOutput` 换屏。
+- 实现：
+  - `PowerMenu.output` 在长按电源键打开（`timer_power`）或菜单确认对话框
+    打开（`handle_power_actions`）时写入；关闭时清空。
+  - `NotificationBanner.output` 在收到通知时写入当时的 `ActiveOutput`；
+    关闭、超时或如下一条通知替换时按同一路径更新。
+  - `sync_ui_surfaces` 只在自己的打开输出上生成 `PowerDialog` / `Banner`；
+    bin 的 `build_power_dialog` / `build_banner` 也做同样的输出过滤，避免
+    绕过 shell surface 的绘制路径。
+- 验证：
+  - `cargo test -p nekoland-shell --lib`：`168 passed`；
+  - `cargo test -p nekoland --lib`：`27 passed`；
+  - 新增 `power_dialog_and_banner_stay_on_their_opening_output`，覆盖先在第
+    二输出打开、再把 `ActiveOutput` 切回第一输出后，两个界面仍留在第二输出。
+- 合理性评估：
+  - 打开时的目标输出和显示位置现在是同一份状态，不再依赖跨帧的全局当前输出。
+  - 关闭路径统一清空 `output`，不会留下悬空目标；输出被移除时，界面随
+    `UiSurface` 删除而消失，下一次打开重新绑定。
+  - F-09 只修“打开输出绑定”，没有改通知的来源输出选择；真实来源输出仍归
+    F-26。

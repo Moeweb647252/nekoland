@@ -1389,6 +1389,11 @@ mod tests {
             .world_mut()
             .resource_mut::<crate::ui::PowerMenu>()
             .open = true;
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::PowerMenu>()
+            .output = Some(output);
 
         assert_eq!(
             shell.touch_owner(output, Point::new(400.0, 300.0), 0),
@@ -1424,6 +1429,7 @@ mod tests {
         {
             let world = shell.app.world_mut();
             world.resource_mut::<crate::ui::PowerMenu>().open = true;
+            world.resource_mut::<crate::ui::PowerMenu>().output = Some(output);
             world.resource_mut::<crate::system::SessionLock>().state =
                 crate::system::LockState::Locked;
         }
@@ -1445,6 +1451,11 @@ mod tests {
             .world_mut()
             .resource_mut::<crate::ui::PowerMenu>()
             .open = true;
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::PowerMenu>()
+            .output = Some(output);
         shell.send(crate::policy::Dismiss {
             output,
             surface: entity,
@@ -1728,6 +1739,85 @@ mod tests {
             shell.touch_owner(first, Point::new(400.0, 300.0), 0),
             TouchOwner::Ui(first_surface)
         );
+    }
+
+    #[test]
+    fn power_dialog_and_banner_stay_on_their_opening_output() {
+        let (mut shell, first) = output_shell();
+        let second = shell.spawn_output(
+            OutputInfo {
+                name: "second".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: false,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        {
+            let world = shell.app.world_mut();
+            world.insert_resource(crate::components::ActiveOutput(Some(second)));
+            world.resource_mut::<crate::ui::PowerMenu>().open = true;
+            world.resource_mut::<crate::ui::PowerMenu>().output = Some(second);
+            world
+                .resource_mut::<crate::system::NotificationBanner>()
+                .visible = true;
+            world
+                .resource_mut::<crate::system::NotificationBanner>()
+                .output = Some(second);
+            world
+                .resource_mut::<crate::system::NotificationBanner>()
+                .notification = Some(crate::system::Notification {
+                id: 1,
+                app_name: "test".to_owned(),
+                summary: "banner".to_owned(),
+                body: String::new(),
+                urgency: 1,
+                actions: Vec::new(),
+                received: std::time::Duration::ZERO,
+            });
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let surfaces = shell
+            .app
+            .world()
+            .try_query::<(Entity, &crate::ui::UiSurface)>()
+            .map(|mut query| {
+                query
+                    .iter(shell.world())
+                    .map(|(_, surface)| (surface.output, surface.kind))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert!(surfaces.contains(&(second, crate::ui::SurfaceKind::PowerDialog)));
+        assert!(surfaces.contains(&(second, crate::ui::SurfaceKind::Banner)));
+        assert!(!surfaces.contains(&(first, crate::ui::SurfaceKind::PowerDialog)));
+
+        shell
+            .app
+            .world_mut()
+            .insert_resource(crate::components::ActiveOutput(Some(first)));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let surfaces = shell
+            .app
+            .world()
+            .try_query::<(Entity, &crate::ui::UiSurface)>()
+            .map(|mut query| {
+                query
+                    .iter(shell.world())
+                    .map(|(_, surface)| (surface.output, surface.kind))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert!(surfaces.contains(&(second, crate::ui::SurfaceKind::PowerDialog)));
+        assert!(surfaces.contains(&(second, crate::ui::SurfaceKind::Banner)));
+        assert!(!surfaces.contains(&(first, crate::ui::SurfaceKind::PowerDialog)));
     }
 
     #[test]
@@ -2341,12 +2431,17 @@ mod tests {
 
     #[test]
     fn escape_routes_to_power_dialog() {
-        let (mut shell, _output, entity) = with_ui_surface(crate::ui::SurfaceKind::PowerDialog);
+        let (mut shell, output, entity) = with_ui_surface(crate::ui::SurfaceKind::PowerDialog);
         shell
             .app
             .world_mut()
             .resource_mut::<crate::ui::PowerMenu>()
             .open = true;
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::PowerMenu>()
+            .output = Some(output);
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
@@ -2375,6 +2470,7 @@ mod tests {
             world.resource_mut::<crate::ui::TopBarMenu>().open =
                 Some(crate::ui::TopBarMenuKind::System);
             world.resource_mut::<crate::ui::PowerMenu>().open = true;
+            world.resource_mut::<crate::ui::PowerMenu>().output = Some(output);
         }
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         assert_eq!(

@@ -145,6 +145,7 @@ pub struct NotificationBanner {
     pub visible: bool,
     pub notification: Option<Notification>,
     pub hovered: bool,
+    pub output: Option<Entity>,
 }
 
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
