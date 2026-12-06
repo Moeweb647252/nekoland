@@ -15,6 +15,7 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 - **R-INPUT-1**：所有输入来源（libinput、IPC 注入，以及以后的 winit）都汇入同一个 `process_input_event`。测试注入的事件和真实事件走同一条路径。
 - **R-INPUT-2**：按事件类型处理，不按设备分类。一个设备可以同时报告键盘和触摸两种能力，比如 Fydetab Duo 的触摸屏（niri#4528），两类事件都要处理。
 - 每个输入事件都通知空闲计时有活动（01 §5）。
+- **活动输出**：只有明确操作输入更新 `ActiveOutput`（02 §3）：触摸 `Down`、指针按键按下、指针滚轮、触控板/多指手势的 `Begin`。同一输入的后续 `Motion` / `Up` / `Cancel` 沿用原输出；普通指针悬停移动不更新，避免鼠标划过另一块屏时抢走键盘焦点。键盘不更新活动输出，焦点窗口的输出优先，没有焦点窗口时才读 `ActiveOutput`（§5）。输入事件已经带输出，更新只比较一次，不做命中测试或遍历所有输出。
 
 ## 2. 设备
 
@@ -182,6 +183,7 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 - 顶栏菜单的跟踪规则见 07 §2.3。
 - 指针在顶边停留 0.5 秒，露出全屏时隐藏的顶栏（07 §4）。bridge 每次移动都写 `PointerAt`（02 §4.1）；是否在顶边、前台是否全屏、`TopEdgeDwell` 的 arm 和 disarm，都由 shell 判断。
 - 触控板手势（pointer-gestures）：三指平移画布，四指见 §4.5。其余手势转发给客户端。
+- 指针按键按下、滚轮时更新 `ActiveOutput`；普通移动和悬停不更新（§1）。
 
 ## 7. 坐标变换
 

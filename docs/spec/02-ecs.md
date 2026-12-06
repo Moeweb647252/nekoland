@@ -135,6 +135,7 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 |---|---|---|---|
 | `ShellConfig` | shell | 解析后的配置（`nekoland_config::Config`） | 启动、热重载 |
 | `FrameClock` | shell | `now`，以及每个输出下一帧的预计上屏时间（见 04 §4） | `Shell::update`，按 bin 给的 `FrameInput` |
+| `ActiveOutput` | shell | 最近一次明确操作输入所在的输出（05 §1），以及没有输入时的回退结果（06 §2） | `IngestSet` 的输入跟踪 system、输出增删 |
 | `AppList` | shell | 应用列表和 Launchpad 的排列顺序（07 §9.4） | loader → bridge |
 | `PointerGestures` | shell | 指针和触控板上的手势：触控板模式、拖动、标题栏双击的判定。指针只有一个，所以放在资源里；触摸手势按输出放在 `OutputGesture`（§2.1） | 手势 system |
 | `InputDevices` | shell | 有没有物理键盘、触控板、笔，平板模式开关的状态 | bridge |
@@ -154,6 +155,7 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 
 - “主要写入方”写着 bridge 或 loader 的，都由 bridge 发 Message，再由 shell 的 `IngestSet` 写进资源，bin 不直接写。
 - loader 找到的字体数据（07 §2.6）只给 egui 用，由 bin 持有，不进 World。
+- `ActiveOutput` 是唯一的“当前输出”。焦点、切换器、新窗口和没有显式 `wl_output` 的 layer 都读它，不各自取第一个输出。它只记录最近一次明确操作输入所在输出，不随普通指针悬停变化；输入事件已经带输出，所以更新只做一次比较，不重新命中测试。
 - 不要把跟输出、窗口、界面块绑定的状态放进全局资源。按输出的状态挂在输出实体上，按界面块的状态（滚动、滑块、通知气泡右滑）挂在界面块实体上。
 - 组件或资源里存了别的实体的 `Entity`，那个实体销毁时要清掉。比如拖动途中窗口被关闭：读到 `ClientMsg::Destroyed` 时，把 `OutputGesture::WindowDrag` 复位成 `Idle`。
 
