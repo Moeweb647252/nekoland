@@ -258,6 +258,11 @@ impl Compositor {
         Ok(())
     }
 
+    pub fn inject_pointer(&self, command: nekoland_ipc::PointerCommand) -> anyhow::Result<()> {
+        self.msg(IpcCommand::Inject(InjectCommand::Pointer(command)))?;
+        Ok(())
+    }
+
     pub fn inject_tablet(&self, command: nekoland_ipc::TabletCommand) -> anyhow::Result<()> {
         self.msg(IpcCommand::Inject(InjectCommand::Tablet(command)))?;
         Ok(())

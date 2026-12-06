@@ -138,11 +138,44 @@ pub enum InjectCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum TouchCommand {
-    Down { slot: u32, x: f64, y: f64 },
-    Motion { slot: u32, x: f64, y: f64 },
-    Up { slot: u32 },
+    Down {
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    Motion {
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    Up {
+        slot: u32,
+    },
     Frame,
     Cancel,
+    DownOn {
+        output: Option<String>,
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    MotionOn {
+        output: Option<String>,
+        slot: u32,
+        x: f64,
+        y: f64,
+    },
+    UpOn {
+        output: Option<String>,
+        slot: u32,
+    },
+    FrameOn {
+        output: Option<String>,
+    },
+    CancelOn {
+        output: Option<String>,
+    },
+    CancelAll,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +210,25 @@ pub enum PointerCommand {
     },
     SwipeEnd,
     SwipeCancel,
+    SwipeBeginOn {
+        output: Option<String>,
+        fingers: u32,
+    },
+    MotionOn {
+        output: Option<String>,
+        x: f64,
+        y: f64,
+    },
+    ButtonOn {
+        output: Option<String>,
+        button: String,
+        action: ButtonAction,
+    },
+    AxisOn {
+        output: Option<String>,
+        dx: f64,
+        dy: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -365,7 +365,13 @@ fn handle_internal_key(
     let nekoland_shell::KeyOwner::Ui(entity) = owner else {
         return false;
     };
-    let Some(output) = state.outputs.first().map(|(entity, _)| *entity) else {
+    let Some(output) = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::components::ActiveOutput>()
+        .and_then(|active| active.0)
+        .or_else(|| state.outputs.first().map(|(entity, _)| *entity))
+    else {
         return false;
     };
     let egui_modifiers = egui::Modifiers {
@@ -472,9 +478,15 @@ pub(crate) fn inject_pointer(
     state: &mut Nekoland,
     command: nekoland_ipc::PointerCommand,
 ) -> Result<(), String> {
-    let output = state.outputs.first().ok_or("no outputs")?.0;
     match command {
         nekoland_ipc::PointerCommand::SwipeBegin { fingers } => {
+            let output = current_pointer_output(state).ok_or("no outputs")?;
+            state
+                .shell
+                .send(nekoland_shell::policy::SwipeMsg::Begin { output, fingers });
+        }
+        nekoland_ipc::PointerCommand::SwipeBeginOn { output, fingers } => {
+            let output = resolve_ipc_output(state, output.as_deref())?;
             state
                 .shell
                 .send(nekoland_shell::policy::SwipeMsg::Begin { output, fingers });
@@ -496,41 +508,89 @@ pub(crate) fn inject_pointer(
                 .shell
                 .send(nekoland_shell::policy::SwipeMsg::End { cancelled: true });
         }
-        other => {
+        nekoland_ipc::PointerCommand::Motion { x, y } => {
             let Some(pointer) = state.seat.get_pointer() else {
                 return Err("no pointer".to_owned());
             };
-            inject_pointer_device(state, &pointer, output, other)?;
-        }
-    }
-    Ok(())
-}
-
-fn inject_pointer_device(
-    state: &mut Nekoland,
-    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
-    output: Entity,
-    command: nekoland_ipc::PointerCommand,
-) -> Result<(), String> {
-    match command {
-        nekoland_ipc::PointerCommand::Motion { x, y } => {
-            inject_pointer_motion(state, pointer, output, x, y);
+            let output = current_pointer_output(state).ok_or("no outputs")?;
+            inject_pointer_motion(state, &pointer, output, x, y);
         }
         nekoland_ipc::PointerCommand::Button { button, action } => {
-            inject_pointer_button(state, pointer, output, &button, action)?;
+            let Some(pointer) = state.seat.get_pointer() else {
+                return Err("no pointer".to_owned());
+            };
+            let output = current_pointer_output(state).ok_or("no outputs")?;
+            inject_pointer_button(state, &pointer, output, &button, action)?;
         }
         nekoland_ipc::PointerCommand::Axis { dx, dy } => {
-            inject_pointer_axis(state, pointer, output, dx, dy);
+            let Some(pointer) = state.seat.get_pointer() else {
+                return Err("no pointer".to_owned());
+            };
+            let output = current_pointer_output(state).ok_or("no outputs")?;
+            inject_pointer_axis(state, &pointer, output, dx, dy);
         }
-        nekoland_ipc::PointerCommand::SwipeBegin { .. }
-        | nekoland_ipc::PointerCommand::SwipeUpdate { .. }
-        | nekoland_ipc::PointerCommand::SwipeEnd
-        | nekoland_ipc::PointerCommand::SwipeCancel => {}
+        nekoland_ipc::PointerCommand::MotionOn { output, x, y } => {
+            let Some(pointer) = state.seat.get_pointer() else {
+                return Err("no pointer".to_owned());
+            };
+            let output = resolve_ipc_output(state, output.as_deref())?;
+            inject_pointer_motion(state, &pointer, output, x, y);
+        }
+        nekoland_ipc::PointerCommand::ButtonOn {
+            output,
+            button,
+            action,
+        } => {
+            let Some(pointer) = state.seat.get_pointer() else {
+                return Err("no pointer".to_owned());
+            };
+            let output = resolve_ipc_output(state, output.as_deref())?;
+            inject_pointer_button(state, &pointer, output, &button, action)?;
+        }
+        nekoland_ipc::PointerCommand::AxisOn { output, dx, dy } => {
+            let Some(pointer) = state.seat.get_pointer() else {
+                return Err("no pointer".to_owned());
+            };
+            let output = resolve_ipc_output(state, output.as_deref())?;
+            inject_pointer_axis(state, &pointer, output, dx, dy);
+        }
     }
     Ok(())
 }
 
-fn inject_pointer_motion(
+fn current_pointer_output(state: &Nekoland) -> Option<Entity> {
+    state
+        .pointer_output
+        .filter(|output| state.outputs.iter().any(|(entity, _)| *entity == *output))
+        .or_else(|| {
+            state
+                .shell
+                .world()
+                .get_resource::<nekoland_shell::components::ActiveOutput>()
+                .and_then(|active| active.0)
+        })
+        .or_else(|| state.outputs.first().map(|(entity, _)| *entity))
+}
+
+fn resolve_ipc_output(state: &Nekoland, name: Option<&str>) -> Result<Entity, String> {
+    let Some(name) = name else {
+        return current_pointer_output(state).ok_or_else(|| "no outputs".to_owned());
+    };
+    state
+        .outputs
+        .iter()
+        .find_map(|(entity, _)| {
+            state
+                .shell
+                .world()
+                .get::<nekoland_shell::components::OutputInfo>(*entity)
+                .filter(|info| info.name == name)
+                .map(|_| *entity)
+        })
+        .ok_or_else(|| format!("unknown output {name}"))
+}
+
+pub(crate) fn inject_pointer_motion(
     state: &mut Nekoland,
     pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
     output: Entity,
@@ -538,6 +598,7 @@ fn inject_pointer_motion(
     y: f64,
 ) {
     state.pointer_location = ShellPoint::new(x, y);
+    state.pointer_output = Some(output);
     state.shell.send(nekoland_shell::policy::PointerAt {
         output,
         pos: ShellPoint::new(x, y),
@@ -637,7 +698,7 @@ fn send_pointer_button_action(
     Ok(())
 }
 
-fn inject_pointer_button(
+pub(crate) fn inject_pointer_button(
     state: &mut Nekoland,
     pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
     output: Entity,
@@ -794,7 +855,7 @@ fn forward_pointer_button(
     Ok(())
 }
 
-fn inject_pointer_axis(
+pub(crate) fn inject_pointer_axis(
     state: &mut Nekoland,
     pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
     output: Entity,

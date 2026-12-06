@@ -237,28 +237,38 @@ impl Nekoland {
             InputEvent::PointerMotion { event } => {
                 let location =
                     self.pointer_location + ShellPoint::new(event.delta_x(), event.delta_y());
-                let _ = crate::bridge::inject_pointer(
-                    self,
-                    nekoland_ipc::PointerCommand::Motion {
-                        x: location.x,
-                        y: location.y,
-                    },
-                );
-            }
-            InputEvent::PointerMotionAbsolute { event } => {
-                let Some((_, size, transform)) = self.first_output_geometry() else {
+                let output = self
+                    .pointer_output
+                    .or_else(|| {
+                        self.shell
+                            .world()
+                            .get_resource::<nekoland_shell::components::ActiveOutput>()
+                            .and_then(|active| active.0)
+                    })
+                    .or_else(|| self.outputs.first().map(|(entity, _)| *entity));
+                let Some(output) = output else {
                     return;
                 };
+                self.pointer_output = Some(output);
+                if let Some(pointer) = self.seat.get_pointer() {
+                    crate::bridge::inject_pointer_motion(
+                        self, &pointer, output, location.x, location.y,
+                    );
+                }
+            }
+            InputEvent::PointerMotionAbsolute { event } => {
+                let Some((output, size, transform)) = self.first_output_geometry() else {
+                    return;
+                };
+                self.pointer_output = Some(output);
                 let target = transform.invert().transform_size(logical_size_i32(size));
                 let position = event.position_transformed(target);
                 let position = transform.transform_point_in(position, &target.to_f64());
-                let _ = crate::bridge::inject_pointer(
-                    self,
-                    nekoland_ipc::PointerCommand::Motion {
-                        x: position.x,
-                        y: position.y,
-                    },
-                );
+                if let Some(pointer) = self.seat.get_pointer() {
+                    crate::bridge::inject_pointer_motion(
+                        self, &pointer, output, position.x, position.y,
+                    );
+                }
             }
             InputEvent::PointerButton { event } => {
                 let button = match event.button_code() {
@@ -271,23 +281,35 @@ impl Nekoland {
                     ButtonState::Pressed => nekoland_ipc::ButtonAction::Press,
                     ButtonState::Released => nekoland_ipc::ButtonAction::Release,
                 };
-                let _ = crate::bridge::inject_pointer(
-                    self,
-                    nekoland_ipc::PointerCommand::Button {
-                        button: button.to_owned(),
-                        action,
-                    },
-                );
+                let output = self.pointer_output.and_then(|output| {
+                    self.outputs
+                        .iter()
+                        .find(|(entity, _)| *entity == output)
+                        .map(|(entity, _)| *entity)
+                });
+                let Some(output) = output else {
+                    return;
+                };
+                if let Some(pointer) = self.seat.get_pointer() {
+                    let _ = crate::bridge::inject_pointer_button(
+                        self, &pointer, output, button, action,
+                    );
+                }
             }
             InputEvent::PointerAxis { event } => {
                 let dx = event.amount(Axis::Horizontal).unwrap_or_default()
                     + event.amount_v120(Axis::Horizontal).unwrap_or_default() / 120.0;
                 let dy = event.amount(Axis::Vertical).unwrap_or_default()
                     + event.amount_v120(Axis::Vertical).unwrap_or_default() / 120.0;
-                let _ = crate::bridge::inject_pointer(
-                    self,
-                    nekoland_ipc::PointerCommand::Axis { dx, dy },
-                );
+                let output = self
+                    .pointer_output
+                    .or_else(|| self.outputs.first().map(|(entity, _)| *entity));
+                let Some(output) = output else {
+                    return;
+                };
+                if let Some(pointer) = self.seat.get_pointer() {
+                    crate::bridge::inject_pointer_axis(self, &pointer, output, dx, dy);
+                }
             }
             _ => {}
         }
@@ -300,36 +322,50 @@ impl Nekoland {
         >,
     ) {
         use smithay::backend::input::{InputEvent, TouchEvent};
-        let command = match event {
+        match event {
             InputEvent::TouchDown { event } => {
-                let Some(position) = self.map_touch_position(&event) else {
+                let Some((output, position)) = self.map_touch_position(&event) else {
                     return;
                 };
-                nekoland_ipc::TouchCommand::Down {
-                    slot: i32::from(event.slot()).max(0) as u32,
-                    x: position.x,
-                    y: position.y,
-                }
+                let _ = crate::bridge::touch_down_on(
+                    self,
+                    output,
+                    i32::from(event.slot()).max(0) as u32,
+                    position.x,
+                    position.y,
+                );
             }
             InputEvent::TouchMotion { event } => {
-                let Some(position) = self.map_touch_position(&event) else {
+                let Some((output, position)) = self.map_touch_position(&event) else {
                     return;
                 };
-                nekoland_ipc::TouchCommand::Motion {
-                    slot: i32::from(event.slot()).max(0) as u32,
-                    x: position.x,
-                    y: position.y,
+                let _ = crate::bridge::touch_motion_on(
+                    self,
+                    output,
+                    i32::from(event.slot()).max(0) as u32,
+                    position.x,
+                    position.y,
+                );
+            }
+            InputEvent::TouchUp { event } => {
+                let slot = i32::from(event.slot()).max(0) as u32;
+                let output = self.touch_outputs.get(&slot).copied();
+                if let Some(output) = output {
+                    let _ = crate::bridge::touch_up_on(self, output, slot);
                 }
             }
-            InputEvent::TouchUp { event } => nekoland_ipc::TouchCommand::Up {
-                slot: i32::from(event.slot()).max(0) as u32,
-            },
-            InputEvent::TouchCancel { .. } => nekoland_ipc::TouchCommand::Cancel,
-            InputEvent::TouchFrame { .. } => nekoland_ipc::TouchCommand::Frame,
-            _ => return,
-        };
-        let _ =
-            crate::bridge::process_input_event(self, nekoland_ipc::InjectCommand::Touch(command));
+            InputEvent::TouchCancel { .. } => {
+                if let Some(handle) = self.seat.get_touch() {
+                    crate::bridge::touch_cancel_all(self, &handle);
+                }
+            }
+            InputEvent::TouchFrame { .. } => {
+                if let Some(handle) = self.seat.get_touch() {
+                    handle.frame(self);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn gesture_time(&mut self) -> smithay::backend::input::InputTime {
@@ -343,7 +379,15 @@ impl Nekoland {
     }
 
     fn system_swipe_output(&self) -> Option<Entity> {
-        self.outputs.first().map(|(entity, _)| *entity)
+        self.pointer_output
+            .filter(|output| self.outputs.iter().any(|(entity, _)| *entity == *output))
+            .or_else(|| {
+                self.shell
+                    .world()
+                    .get_resource::<nekoland_shell::components::ActiveOutput>()
+                    .and_then(|active| active.0)
+            })
+            .or_else(|| self.outputs.first().map(|(entity, _)| *entity))
     }
 
     fn on_gesture_swipe_begin(
@@ -524,20 +568,28 @@ impl Nekoland {
     }
 
     fn default_touch_output(&self) -> Entity {
-        self.outputs
-            .iter()
-            .find_map(|(entity, _)| {
+        self.pointer_output
+            .filter(|output| self.outputs.iter().any(|(entity, _)| *entity == *output))
+            .or_else(|| {
                 self.shell
                     .world()
-                    .get::<nekoland_shell::components::OutputInfo>(*entity)
-                    .filter(|info| info.internal)
-                    .map(|_| *entity)
+                    .get_resource::<nekoland_shell::components::ActiveOutput>()
+                    .and_then(|active| active.0)
+            })
+            .or_else(|| {
+                self.outputs.iter().find_map(|(entity, _)| {
+                    self.shell
+                        .world()
+                        .get::<nekoland_shell::components::OutputInfo>(*entity)
+                        .filter(|info| info.internal)
+                        .map(|_| *entity)
+                })
             })
             .or_else(|| self.outputs.first().map(|(entity, _)| *entity))
             .unwrap_or(Entity::PLACEHOLDER)
     }
 
-    fn map_touch_position<B, E>(&self, event: &E) -> Option<ShellPoint>
+    fn map_touch_position<B, E>(&self, event: &E) -> Option<(Entity, ShellPoint)>
     where
         B: smithay::backend::input::InputBackend,
         E: smithay::backend::input::AbsolutePositionEvent<B>,
@@ -555,7 +607,7 @@ impl Nekoland {
         let target = transform.invert().transform_size(logical_size_i32(size));
         let position = event.position_transformed(target);
         let position = transform.transform_point_in(position, &target.to_f64());
-        Some(ShellPoint::new(position.x, position.y))
+        Some((output, ShellPoint::new(position.x, position.y)))
     }
 
     fn on_tablet_proximity<B>(&mut self, event: &B::TabletToolProximityEvent)
@@ -571,13 +623,11 @@ impl Nekoland {
                 tool::{ProximityInEvent, ProximityOutEvent},
             },
         };
-        let Some(position) = self.map_touch_position(event) else {
-            return;
-        };
-        let Some(output) = self.outputs.first().map(|(entity, _)| *entity) else {
+        let Some((output, position)) = self.map_touch_position(event) else {
             return;
         };
         self.tablet_position = position;
+        self.tablet_output = Some(output);
         self.tablet_internal = self.tablet_point_is_internal(output, position);
         let serial = smithay::utils::Serial::from(self.next_serial);
         self.next_serial = self.next_serial.saturating_add(1);
@@ -613,10 +663,8 @@ impl Nekoland {
             }
             ProximityState::Out => {
                 if self.tablet_touch_active {
-                    let _ = crate::bridge::process_input_event(
-                        self,
-                        nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Cancel),
-                    );
+                    let output = self.tablet_output();
+                    let _ = crate::bridge::touch_up_on(self, output, 0);
                     self.tablet_touch_active = false;
                 }
                 tool.proximity_out(
@@ -639,23 +687,14 @@ impl Nekoland {
             backend::input::{Event as InputEventTrait, TabletToolEvent},
             input::tablet::{TabletSeatTrait, tool::MotionEvent},
         };
-        let Some(position) = self.map_touch_position(event) else {
+        let Some((output, position)) = self.map_touch_position(event) else {
             return;
         };
         self.tablet_position = position;
-        let Some(output) = self.outputs.first().map(|(entity, _)| *entity) else {
-            return;
-        };
+        self.tablet_output = Some(output);
         self.tablet_internal = self.tablet_point_is_internal(output, position);
         if self.tablet_touch_active {
-            let _ = crate::bridge::process_input_event(
-                self,
-                nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
-                    slot: 0,
-                    x: position.x,
-                    y: position.y,
-                }),
-            );
+            let _ = crate::bridge::touch_motion_on(self, output, 0, position.x, position.y);
             return;
         }
         let serial = smithay::utils::Serial::from(self.next_serial);
@@ -696,13 +735,11 @@ impl Nekoland {
                 tool::{DownEvent, UpEvent},
             },
         };
-        let Some(position) = self.map_touch_position(event) else {
+        let Some((output, position)) = self.map_touch_position(event) else {
             return;
         };
         self.tablet_position = position;
-        if let Some(output) = self.outputs.first().map(|(entity, _)| *entity) {
-            self.tablet_internal = self.tablet_point_is_internal(output, position);
-        }
+        self.tablet_internal = self.tablet_point_is_internal(output, position);
         let serial = smithay::utils::Serial::from(self.next_serial);
         self.next_serial = self.next_serial.saturating_add(1);
         self.last_input_serial = Some(serial);
@@ -757,7 +794,7 @@ impl Nekoland {
     ) -> Result<(), String> {
         use smithay::input::tablet::TabletSeatTrait;
 
-        let Some(output) = self.outputs.first().map(|(entity, _)| *entity) else {
+        let Some(output) = self.system_swipe_output() else {
             return Err("no outputs".to_owned());
         };
         let tool_descriptor = self.ensure_injected_tablet()?;
@@ -826,6 +863,7 @@ impl Nekoland {
             return Err("tablet tool is already in proximity".to_owned());
         }
         self.tablet_position = position;
+        self.tablet_output = Some(output);
         self.tablet_internal = self.tablet_point_is_internal(output, position);
         let serial = self.tablet_serial();
         if self.tablet_internal {
@@ -864,16 +902,10 @@ impl Nekoland {
             return Err("tablet tool is not in proximity".to_owned());
         }
         self.tablet_position = position;
+        self.tablet_output = Some(output);
         self.tablet_internal = self.tablet_point_is_internal(output, position);
         if self.tablet_touch_active {
-            return crate::bridge::process_input_event(
-                self,
-                nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
-                    slot: 0,
-                    x: position.x,
-                    y: position.y,
-                }),
-            );
+            return crate::bridge::touch_motion_on(self, output, 0, position.x, position.y);
         }
         if self.tablet_internal {
             return Ok(());
@@ -922,13 +954,12 @@ impl Nekoland {
         let serial = self.tablet_serial();
         if self.tablet_internal {
             self.tablet_touch_active = true;
-            return crate::bridge::process_input_event(
+            return crate::bridge::touch_down_on(
                 self,
-                nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Down {
-                    slot: 0,
-                    x: self.tablet_position.x,
-                    y: self.tablet_position.y,
-                }),
+                self.tablet_output(),
+                0,
+                self.tablet_position.x,
+                self.tablet_position.y,
             );
         }
         tool.down(self, &DownEvent { serial, time });
@@ -957,10 +988,7 @@ impl Nekoland {
         let serial = self.tablet_serial();
         if self.tablet_internal {
             self.tablet_touch_active = false;
-            return crate::bridge::process_input_event(
-                self,
-                nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Up { slot: 0 }),
-            );
+            return crate::bridge::touch_up_on(self, self.tablet_output(), 0);
         }
         tool.up(self, &UpEvent { serial, time });
         self.tablet_tip_down = false;
@@ -1014,10 +1042,8 @@ impl Nekoland {
         use smithay::input::tablet::tool::ProximityOutEvent;
 
         if self.tablet_touch_active {
-            let _ = crate::bridge::process_input_event(
-                self,
-                nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Cancel),
-            );
+            let output = self.tablet_output();
+            crate::bridge::touch_cancel_on_state(self, output);
             self.tablet_touch_active = false;
         }
         self.tablet_tip_down = false;
@@ -1069,6 +1095,18 @@ impl Nekoland {
 
     fn tablet_point_is_internal(&mut self, output: Entity, position: ShellPoint) -> bool {
         self.ui.surface_at(output, position.x, position.y).is_some()
+    }
+
+    fn tablet_output(&self) -> Entity {
+        self.tablet_output
+            .or_else(|| {
+                self.shell
+                    .world()
+                    .get_resource::<nekoland_shell::components::ActiveOutput>()
+                    .and_then(|active| active.0)
+            })
+            .or_else(|| self.outputs.first().map(|(entity, _)| *entity))
+            .unwrap_or(Entity::PLACEHOLDER)
     }
 
     fn on_tablet_button<B>(&mut self, event: &B::TabletToolButtonEvent)

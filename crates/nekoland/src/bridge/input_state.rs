@@ -11,6 +11,7 @@ use nekoland_shell::geometry::Point as ShellPoint;
 pub struct InputState {
     pub touch_gestures: TouchGestures,
     pub pointer_location: ShellPoint,
+    pub pointer_output: Option<bevy_ecs::prelude::Entity>,
     pub touch_positions: HashMap<u32, ShellPoint>,
     /// Output each active contact slot was pressed on. Used to count the
     /// already-pressed contacts on one output for multi-touch takeover.
@@ -30,6 +31,7 @@ pub struct InputState {
     pub tablet_devices: Vec<smithay::input::tablet::Tablet>,
     pub tablet_internal: bool,
     pub tablet_position: ShellPoint,
+    pub tablet_output: Option<bevy_ecs::prelude::Entity>,
     pub tablet_touch_active: bool,
     pub tablet_tip_down: bool,
     pub tablet_tool_in_proximity: bool,
@@ -43,6 +45,7 @@ impl Default for InputState {
         Self {
             touch_gestures: TouchGestures::default(),
             pointer_location: ShellPoint::ZERO,
+            pointer_output: None,
             touch_positions: HashMap::new(),
             touch_outputs: HashMap::new(),
             touch_owners: HashMap::new(),
@@ -58,6 +61,7 @@ impl Default for InputState {
             tablet_devices: Vec::new(),
             tablet_internal: false,
             tablet_position: ShellPoint::ZERO,
+            tablet_output: None,
             tablet_touch_active: false,
             tablet_tip_down: false,
             tablet_tool_in_proximity: false,

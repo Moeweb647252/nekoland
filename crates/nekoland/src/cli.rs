@@ -224,7 +224,16 @@ fn parse_touch(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::Co
             .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
     };
     use nekoland_ipc::{Command, InjectCommand};
+    let output = output_flag(rest);
     Ok(match action {
+        "down" if output.is_some() => {
+            Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::DownOn {
+                output: output.clone(),
+                slot: arg(3)?.parse()?,
+                x: arg(4)?.parse()?,
+                y: arg(5)?.parse()?,
+            }))
+        }
         "down" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Down {
             slot: arg(3)?.parse()?,
             x: arg(4)?.parse()?,
@@ -241,17 +250,45 @@ fn parse_touch_motion(rest: &[String], action: &str) -> anyhow::Result<nekoland_
             .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
     };
     use nekoland_ipc::{Command, InjectCommand};
+    let output = output_flag(rest);
     Ok(match action {
+        "motion" if output.is_some() => {
+            Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::MotionOn {
+                output: output.clone(),
+                slot: arg(3)?.parse()?,
+                x: arg(4)?.parse()?,
+                y: arg(5)?.parse()?,
+            }))
+        }
         "motion" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
             slot: arg(3)?.parse()?,
             x: arg(4)?.parse()?,
             y: arg(5)?.parse()?,
         })),
+        "up" if output.is_some() => {
+            Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::UpOn {
+                output: output.clone(),
+                slot: arg(3)?.parse()?,
+            }))
+        }
         "up" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Up {
             slot: arg(3)?.parse()?,
         })),
+        "frame" if output.is_some() => {
+            Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::FrameOn {
+                output: output.clone(),
+            }))
+        }
         "frame" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Frame)),
-        "cancel" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::Cancel)),
+        "cancel" if output.is_some() => {
+            Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::CancelOn {
+                output: output.clone(),
+            }))
+        }
+        "cancel" => Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::CancelAll)),
+        "cancel-all" => {
+            Command::Inject(InjectCommand::Touch(nekoland_ipc::TouchCommand::CancelAll))
+        }
         other => anyhow::bail!("unknown touch action {other}"),
     })
 }
@@ -279,11 +316,31 @@ fn parse_pointer(rest: &[String], action: &str) -> anyhow::Result<nekoland_ipc::
             .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
     };
     use nekoland_ipc::{Command, InjectCommand, PointerCommand};
+    let output = output_flag(rest);
     Ok(match action {
+        "motion" if output.is_some() => {
+            Command::Inject(InjectCommand::Pointer(PointerCommand::MotionOn {
+                output: output.clone(),
+                x: arg(3)?.parse()?,
+                y: arg(4)?.parse()?,
+            }))
+        }
         "motion" => Command::Inject(InjectCommand::Pointer(PointerCommand::Motion {
             x: arg(3)?.parse()?,
             y: arg(4)?.parse()?,
         })),
+        "button" if output.is_some() => {
+            Command::Inject(InjectCommand::Pointer(PointerCommand::ButtonOn {
+                output: output.clone(),
+                button: arg(3)?.to_owned(),
+                action: match arg(4)? {
+                    "press" => nekoland_ipc::ButtonAction::Press,
+                    "release" => nekoland_ipc::ButtonAction::Release,
+                    "tap" => nekoland_ipc::ButtonAction::Tap,
+                    other => anyhow::bail!("unknown button action {other}"),
+                },
+            }))
+        }
         "button" => Command::Inject(InjectCommand::Pointer(PointerCommand::Button {
             button: arg(3)?.to_owned(),
             action: match arg(4)? {
@@ -304,11 +361,25 @@ fn parse_pointer_axis(rest: &[String], action: &str) -> anyhow::Result<nekoland_
             .ok_or_else(|| anyhow::anyhow!("inject needs more arguments"))
     };
     use nekoland_ipc::{Command, InjectCommand, PointerCommand};
+    let output = output_flag(rest);
     Ok(match action {
+        "axis" if output.is_some() => {
+            Command::Inject(InjectCommand::Pointer(PointerCommand::AxisOn {
+                output: output.clone(),
+                dx: arg(3)?.parse()?,
+                dy: arg(4)?.parse()?,
+            }))
+        }
         "axis" => Command::Inject(InjectCommand::Pointer(PointerCommand::Axis {
             dx: arg(3)?.parse()?,
             dy: arg(4)?.parse()?,
         })),
+        "swipe-begin" if output.is_some() => {
+            Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeBeginOn {
+                output: output.clone(),
+                fingers: arg(3)?.parse()?,
+            }))
+        }
         "swipe-begin" => Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeBegin {
             fingers: arg(3)?.parse()?,
         })),
@@ -319,6 +390,18 @@ fn parse_pointer_axis(rest: &[String], action: &str) -> anyhow::Result<nekoland_
         "swipe-end" => Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeEnd)),
         "swipe-cancel" => Command::Inject(InjectCommand::Pointer(PointerCommand::SwipeCancel)),
         other => anyhow::bail!("unknown pointer action {other}"),
+    })
+}
+
+fn output_flag(rest: &[String]) -> Option<String> {
+    rest.iter().enumerate().find_map(|(index, value)| {
+        if value == "--output" {
+            rest.get(index + 1).cloned()
+        } else {
+            value
+                .strip_prefix("--output=")
+                .map(|output| output.to_owned())
+        }
     })
 }
 

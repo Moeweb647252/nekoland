@@ -905,3 +905,228 @@ fn windows_move_between_outputs_and_each_output_can_be_captured() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn ipc_inputs_use_the_named_output() {
+    let compositor =
+        Compositor::start_with_output(&["--output", "800x600@60"], "640x480@60").unwrap();
+    compositor
+        .wait_for_outputs(|outputs| outputs.len() == 2)
+        .unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let touch_report = compositor.runtime_dir().join("ipc-output-touch.txt");
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.ipc-output",
+                "--touch-report",
+                touch_report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.ipc-output")
+        })
+        .unwrap();
+    let window = windows
+        .iter()
+        .find(|window| window.app_id == "neko.ipc-output")
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::MoveWindow {
+            id: window.id,
+            output: "headless-2".to_owned(),
+        })
+        .unwrap();
+    let window = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.ipc-output" && window.output == "headless-2")
+        })
+        .unwrap()
+        .into_iter()
+        .find(|window| window.app_id == "neko.ipc-output")
+        .unwrap();
+
+    compositor
+        .inject_pointer(nekoland_ipc::PointerCommand::MotionOn {
+            output: Some("headless-2".to_owned()),
+            x: (window.rect.x + window.rect.width / 2) as f64,
+            y: (window.rect.y + window.rect.height / 2) as f64,
+        })
+        .unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["input"]["pointer_output"].as_str(), Some("headless-2"));
+    assert_eq!(
+        dump["input"]["active_output"].as_str(),
+        Some("headless-1"),
+        "hover motion must not change ActiveOutput"
+    );
+
+    compositor
+        .inject_pointer(nekoland_ipc::PointerCommand::SwipeBeginOn {
+            output: Some("headless-2".to_owned()),
+            fingers: 3,
+        })
+        .unwrap();
+    compositor
+        .inject_pointer(nekoland_ipc::PointerCommand::SwipeUpdate { dx: 20.0, dy: 0.0 })
+        .unwrap();
+    compositor
+        .inject_pointer(nekoland_ipc::PointerCommand::SwipeEnd)
+        .unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| dump["input"]["active_output"].as_str() == Some("headless-2"),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert_eq!(dump["input"]["active_output"].as_str(), Some("headless-2"));
+
+    let x = (window.rect.x + window.rect.width / 2) as f64;
+    let y = (window.rect.y + window.rect.height / 2) as f64;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::DownOn {
+            output: Some("headless-2".to_owned()),
+            slot: 9,
+            x,
+            y,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::UpOn {
+            output: Some("headless-2".to_owned()),
+            slot: 9,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if std::fs::read_to_string(&touch_report)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.starts_with("down "))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "touch sent to headless-2 never reached the client on that output"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let down = std::fs::read_to_string(&touch_report)
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with("down "))
+        .unwrap()
+        .to_owned();
+    let local_x: f64 = down.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let local_y: f64 = down.split_whitespace().nth(2).unwrap().parse().unwrap();
+    assert!(
+        local_x >= 0.0 && local_x <= window.rect.width as f64,
+        "touch was not translated into the window on headless-2: {down}"
+    );
+    assert!(
+        local_y >= 0.0 && local_y <= window.rect.height as f64,
+        "touch was not translated into the window on headless-2: {down}"
+    );
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::DownOn {
+            output: Some("headless-1".to_owned()),
+            slot: 10,
+            x: 4.0,
+            y: 4.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::DownOn {
+            output: Some("headless-2".to_owned()),
+            slot: 11,
+            x,
+            y,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::CancelOn {
+            output: Some("headless-2".to_owned()),
+        })
+        .unwrap();
+    let dump = compositor.dump().unwrap();
+    let touches = dump["input"]["touches"].as_array().unwrap();
+    assert!(
+        !touches
+            .iter()
+            .any(|touch| touch["slot"].as_u64() == Some(11)),
+        "CancelOn headless-2 left its touch active: {touches:?}"
+    );
+    assert!(
+        touches.iter().any(|touch| {
+            touch["slot"].as_u64() == Some(10) && touch["output"].as_str() == Some("headless-1")
+        }),
+        "CancelOn headless-2 cancelled the touch on headless-1: {touches:?}"
+    );
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Cancel)
+        .unwrap();
+
+    compositor
+        .inject_pointer(nekoland_ipc::PointerCommand::MotionOn {
+            output: Some("headless-2".to_owned()),
+            x: (window.rect.x + window.rect.width / 2) as f64,
+            y: (window.rect.y + window.rect.height / 2) as f64,
+        })
+        .unwrap();
+    compositor
+        .inject_tablet(nekoland_ipc::TabletCommand::ProximityIn {
+            x: (window.rect.x + window.rect.width / 2) as f64,
+            y: (window.rect.y + window.rect.height / 2) as f64,
+        })
+        .unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["input"]["tablet_output"].as_str(), Some("headless-2"));
+    compositor
+        .inject_tablet(nekoland_ipc::TabletCommand::ProximityOut)
+        .unwrap();
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn ipc_inputs_reject_unknown_outputs() {
+    let compositor = Compositor::start(&[]).unwrap();
+    assert!(
+        compositor
+            .inject_pointer(nekoland_ipc::PointerCommand::MotionOn {
+                output: Some("missing".to_owned()),
+                x: 1.0,
+                y: 1.0,
+            })
+            .is_err()
+    );
+    assert!(
+        compositor
+            .inject_touch(nekoland_ipc::TouchCommand::DownOn {
+                output: Some("missing".to_owned()),
+                slot: 0,
+                x: 1.0,
+                y: 1.0,
+            })
+            .is_err()
+    );
+    assert!(
+        compositor
+            .inject_pointer(nekoland_ipc::PointerCommand::SwipeBeginOn {
+                output: Some("missing".to_owned()),
+                fingers: 3,
+            })
+            .is_err()
+    );
+}

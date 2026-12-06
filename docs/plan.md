@@ -105,6 +105,10 @@
   - 2026-12-06 设计重构 F-26 确认：输入事件带真实来源输出，libinput 事件与
     IPC wire type 分离；触摸逐 slot 保存输出，指针保存当前输出，swipe 和 tablet
     沿用开始时的输出。已写入 spec 02 §4.1、10 §3.2。
+  - 2026-12-06 F-26 完成：libinput 触摸逐 slot 记录输出，`Up`/`Cancel` 不再按
+    首输出误处理；指针、绝对指针、tablet 和双输出 swipe 都带来源输出；IPC
+    增加 `*On` 和 `CancelAll`，未知输出直接拒绝。headless 双输出回归测试和
+    全量测试通过。
 
 ## 1. 前提
 

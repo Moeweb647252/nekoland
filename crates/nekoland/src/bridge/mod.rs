@@ -113,7 +113,10 @@ use gesture::note_window_interaction;
 pub(crate) use gesture::{focus_under, tablet_focus_under};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
 pub(crate) use ime_state::ImeRuntime;
-pub(crate) use input::{handle_key_binding, inject, inject_pointer, process_input_event};
+pub(crate) use input::{
+    handle_key_binding, inject, inject_pointer_axis, inject_pointer_button, inject_pointer_motion,
+    process_input_event,
+};
 use input::{inject_sensor, millis_u32};
 pub(crate) use input_state::InputState;
 use launchpad::build_launchpad;
@@ -142,7 +145,10 @@ use switcher::build_switcher;
 pub(crate) use system_state::SystemRuntime;
 use title_bar::build_title_bars;
 use top_bar::build_top_bar;
-use touch::inject_touch;
+pub(crate) use touch::{
+    inject_touch, touch_cancel_all, touch_cancel_on_state, touch_down_on, touch_motion_on,
+    touch_up_on,
+};
 pub(crate) use transaction_state::{PendingRotation, RotationSnapshot, TransactionRuntime};
 pub(crate) use ui_actions::process_pending_ui_actions;
 pub(crate) use ui_input::{key_event_to, text_event_to, touch_long_press};

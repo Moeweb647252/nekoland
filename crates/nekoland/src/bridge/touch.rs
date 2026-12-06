@@ -17,7 +17,7 @@ pub(super) fn output_is_fullscreen(state: &mut Nekoland, output: Entity) -> bool
         })
 }
 
-pub(super) fn inject_touch(
+pub(crate) fn inject_touch(
     state: &mut Nekoland,
     command: nekoland_ipc::TouchCommand,
 ) -> Result<(), String> {
@@ -26,44 +26,179 @@ pub(super) fn inject_touch(
     };
     let now = state.clock_now();
     let input_time = smithay::backend::input::InputTime::from_millis(millis_u32(now));
-    let output = state.outputs.first().ok_or("no outputs")?.0;
-    match command {
-        nekoland_ipc::TouchCommand::Down { slot, x, y } => touch_down(
-            state,
-            &handle,
-            DownArgs {
-                output,
-                slot,
-                x,
-                y,
-                now,
-                input_time,
-            },
-        ),
+    let command = match command {
+        nekoland_ipc::TouchCommand::Down { slot, x, y } => nekoland_ipc::TouchCommand::DownOn {
+            output: None,
+            slot,
+            x,
+            y,
+        },
+        nekoland_ipc::TouchCommand::Motion { slot, x, y } => nekoland_ipc::TouchCommand::MotionOn {
+            output: None,
+            slot,
+            x,
+            y,
+        },
         nekoland_ipc::TouchCommand::Up { slot } => {
+            nekoland_ipc::TouchCommand::UpOn { output: None, slot }
+        }
+        nekoland_ipc::TouchCommand::Frame => nekoland_ipc::TouchCommand::FrameOn { output: None },
+        nekoland_ipc::TouchCommand::Cancel => nekoland_ipc::TouchCommand::CancelAll,
+        other => other,
+    };
+    match command {
+        nekoland_ipc::TouchCommand::Down { .. }
+        | nekoland_ipc::TouchCommand::Motion { .. }
+        | nekoland_ipc::TouchCommand::Up { .. }
+        | nekoland_ipc::TouchCommand::Frame
+        | nekoland_ipc::TouchCommand::Cancel => {
+            unreachable!("legacy touch commands are normalized above")
+        }
+        nekoland_ipc::TouchCommand::DownOn { output, slot, x, y } => {
+            let output = resolve_ipc_output(state, output.as_deref())?;
+            touch_down(
+                state,
+                &handle,
+                DownArgs {
+                    output,
+                    slot,
+                    x,
+                    y,
+                    now,
+                    input_time,
+                },
+            )
+        }
+        nekoland_ipc::TouchCommand::MotionOn { output, slot, x, y } => {
+            let output = resolve_ipc_output(state, output.as_deref())?;
+            touch_motion(
+                state,
+                &handle,
+                MotionArgs {
+                    output,
+                    slot,
+                    x,
+                    y,
+                    now,
+                    input_time,
+                },
+            )
+        }
+        nekoland_ipc::TouchCommand::UpOn { output, slot } => {
+            let output = match state.touch_outputs.get(&slot).copied() {
+                Some(output) => output,
+                None => resolve_ipc_output(state, output.as_deref())?,
+            };
             touch_up(state, &handle, output, slot, now, input_time)
         }
-        nekoland_ipc::TouchCommand::Frame => {
+        nekoland_ipc::TouchCommand::FrameOn { output } => {
+            let _ = resolve_ipc_output(state, output.as_deref())?;
             handle.frame(state);
             Ok(())
         }
-        nekoland_ipc::TouchCommand::Cancel => {
+        nekoland_ipc::TouchCommand::CancelOn { output } => {
+            let output = resolve_ipc_output(state, output.as_deref())?;
             touch_cancel(state, &handle, output);
             Ok(())
         }
-        nekoland_ipc::TouchCommand::Motion { slot, x, y } => touch_motion(
-            state,
-            &handle,
-            MotionArgs {
-                output,
-                slot,
-                x,
-                y,
-                now,
-                input_time,
-            },
-        ),
+        nekoland_ipc::TouchCommand::CancelAll => {
+            touch_cancel_all(state, &handle);
+            Ok(())
+        }
     }
+}
+
+pub(crate) fn touch_cancel_on_state(state: &mut Nekoland, output: Entity) {
+    let Some(handle) = state.seat.get_touch() else {
+        return;
+    };
+    touch_cancel(state, &handle, output);
+}
+
+pub(crate) fn touch_down_on(
+    state: &mut Nekoland,
+    output: Entity,
+    slot: u32,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    let Some(handle) = state.seat.get_touch() else {
+        return Err("no touch handle".to_owned());
+    };
+    let now = state.clock_now();
+    let input_time = smithay::backend::input::InputTime::from_millis(millis_u32(now));
+    touch_down(
+        state,
+        &handle,
+        DownArgs {
+            output,
+            slot,
+            x,
+            y,
+            now,
+            input_time,
+        },
+    )
+}
+
+pub(crate) fn touch_motion_on(
+    state: &mut Nekoland,
+    output: Entity,
+    slot: u32,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    let Some(handle) = state.seat.get_touch() else {
+        return Err("no touch handle".to_owned());
+    };
+    let now = state.clock_now();
+    let input_time = smithay::backend::input::InputTime::from_millis(millis_u32(now));
+    touch_motion(
+        state,
+        &handle,
+        MotionArgs {
+            output,
+            slot,
+            x,
+            y,
+            now,
+            input_time,
+        },
+    )
+}
+
+pub(crate) fn touch_up_on(state: &mut Nekoland, output: Entity, slot: u32) -> Result<(), String> {
+    let Some(handle) = state.seat.get_touch() else {
+        return Err("no touch handle".to_owned());
+    };
+    let now = state.clock_now();
+    let input_time = smithay::backend::input::InputTime::from_millis(millis_u32(now));
+    touch_up(state, &handle, output, slot, now, input_time)
+}
+
+fn resolve_ipc_output(
+    state: &Nekoland,
+    name: Option<&str>,
+) -> Result<bevy_ecs::prelude::Entity, String> {
+    let Some(name) = name else {
+        return state
+            .outputs
+            .first()
+            .map(|(entity, _)| *entity)
+            .ok_or_else(|| "no outputs".to_owned());
+    };
+    state
+        .outputs
+        .iter()
+        .find_map(|(entity, _)| {
+            state
+                .shell
+                .world()
+                .get::<nekoland_shell::components::OutputInfo>(*entity)
+                .filter(|info| info.name == name)
+                .map(|_| *entity)
+        })
+        .ok_or_else(|| format!("unknown output {name}"))
 }
 
 struct DownArgs {
@@ -428,10 +563,18 @@ fn touch_cancel(
     output: Entity,
 ) {
     let now = state.clock_now();
+    let cancel_all = !state
+        .touch_outputs
+        .values()
+        .any(|slot_output| *slot_output != output);
     let active: Vec<(u32, ShellPoint, Entity, nekoland_shell::TouchOwner)> = state
         .touch_owners
         .iter()
-        .filter(|(slot, _)| state.touch_positions.contains_key(slot))
+        .filter(|(slot, _)| {
+            state.touch_positions.contains_key(slot)
+                && (cancel_all
+                    || state.touch_outputs.get(slot).copied().unwrap_or(output) == output)
+        })
         .map(|(slot, owner)| {
             (
                 *slot,
@@ -441,62 +584,74 @@ fn touch_cancel(
             )
         })
         .collect();
+    let cancelled_slots: Vec<u32> = if cancel_all {
+        Vec::new()
+    } else {
+        active.iter().map(|(slot, ..)| *slot).collect()
+    };
     for (slot, pos, slot_output, owner) in active {
-        match owner {
-            nekoland_shell::TouchOwner::Ui(entity) => {
-                state
-                    .timers
-                    .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot as u64));
-                if let Some((_, drag)) = state.ui.take_ui_touch(TouchSlot(slot)) {
-                    super::ui_surface::touch_event(
-                        state,
-                        slot_output,
-                        entity,
-                        slot,
-                        drag.last.x,
-                        drag.last.y,
-                        egui::TouchPhase::Cancel,
-                        nekoland_shell::ui::InputKind::Touch,
-                    );
-                }
-            }
-            nekoland_shell::TouchOwner::Osk
-            | nekoland_shell::TouchOwner::Gesture
-            | nekoland_shell::TouchOwner::Stage
-            | nekoland_shell::TouchOwner::TakeOver => {
-                if owner == nekoland_shell::TouchOwner::Gesture
-                    && state.client_touch_handover.remove(&slot)
-                {
-                    let serial = smithay::utils::Serial::from(state.next_serial);
-                    state.next_serial += 1;
-                    state.last_input_serial = Some(serial);
-                    let time = smithay::backend::input::InputTime::from_millis(millis_u32(
-                        state.clock_now(),
-                    ));
-                    handle.up(
-                        state,
-                        &UpEvent {
-                            slot: Some(slot).into(),
-                            serial,
-                            time,
-                        },
-                    );
-                    handle.frame(state);
-                }
-                send_owned_touch(
+        cancel_touch_slot(state, handle, slot, pos, slot_output, owner, now);
+    }
+    if cancel_all {
+        state.ui.clear_ui_touches();
+        state.touch_owners.clear();
+        state.touch_positions.clear();
+        state.touch_outputs.clear();
+        state.touch_gestures.forwarded.clear();
+        state
+            .timers
+            .disarm(&nekoland_shell::ops::TimerKey::KeyRepeat);
+        handle.cancel(state);
+    } else {
+        for slot in cancelled_slots {
+            if state.touch_gestures.forwarded.remove(&TouchSlot(slot)) {
+                let serial = smithay::utils::Serial::from(state.next_serial);
+                state.next_serial += 1;
+                state.last_input_serial = Some(serial);
+                let time =
+                    smithay::backend::input::InputTime::from_millis(millis_u32(state.clock_now()));
+                handle.up(
                     state,
-                    TouchSlot(slot),
-                    TouchPhase::Cancel,
-                    pos,
-                    slot_output,
-                    now,
-                    owner,
-                )
+                    &UpEvent {
+                        slot: Some(slot).into(),
+                        serial,
+                        time,
+                    },
+                );
+                handle.frame(state);
             }
-            nekoland_shell::TouchOwner::Client
-            | nekoland_shell::TouchOwner::LockSurface
-            | nekoland_shell::TouchOwner::Dismiss(_) => {}
+            state.touch_owners.remove(&slot);
+            state.touch_positions.remove(&slot);
+            state.touch_outputs.remove(&slot);
         }
+    }
+    finish_pending_rotation(state);
+}
+
+pub(crate) fn touch_cancel_all(
+    state: &mut Nekoland,
+    handle: &smithay::input::touch::TouchHandle<Nekoland>,
+) {
+    let now = state.clock_now();
+    let active: Vec<(u32, ShellPoint, Entity, nekoland_shell::TouchOwner)> = state
+        .touch_owners
+        .iter()
+        .filter(|(slot, _)| state.touch_positions.contains_key(slot))
+        .map(|(slot, owner)| {
+            (
+                *slot,
+                state.touch_positions[slot],
+                state
+                    .touch_outputs
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(Entity::PLACEHOLDER),
+                *owner,
+            )
+        })
+        .collect();
+    for (slot, pos, slot_output, owner) in active {
+        cancel_touch_slot(state, handle, slot, pos, slot_output, owner, now);
     }
     state.ui.clear_ui_touches();
     state.touch_owners.clear();
@@ -531,6 +686,72 @@ fn cancel_ui_touches_on_output(state: &mut Nekoland, output: Entity) {
             egui::TouchPhase::Cancel,
             nekoland_shell::ui::InputKind::Touch,
         );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cancel_touch_slot(
+    state: &mut Nekoland,
+    handle: &smithay::input::touch::TouchHandle<Nekoland>,
+    slot: u32,
+    pos: ShellPoint,
+    slot_output: Entity,
+    owner: nekoland_shell::TouchOwner,
+    now: Duration,
+) {
+    match owner {
+        nekoland_shell::TouchOwner::Ui(entity) => {
+            state
+                .timers
+                .disarm(&nekoland_shell::ops::TimerKey::LongPress(slot as u64));
+            if let Some((_, drag)) = state.ui.take_ui_touch(TouchSlot(slot)) {
+                super::ui_surface::touch_event(
+                    state,
+                    slot_output,
+                    entity,
+                    slot,
+                    drag.last.x,
+                    drag.last.y,
+                    egui::TouchPhase::Cancel,
+                    nekoland_shell::ui::InputKind::Touch,
+                );
+            }
+        }
+        nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::Gesture
+        | nekoland_shell::TouchOwner::Stage
+        | nekoland_shell::TouchOwner::TakeOver => {
+            if owner == nekoland_shell::TouchOwner::Gesture
+                && state.client_touch_handover.remove(&slot)
+            {
+                let serial = smithay::utils::Serial::from(state.next_serial);
+                state.next_serial += 1;
+                state.last_input_serial = Some(serial);
+                let time =
+                    smithay::backend::input::InputTime::from_millis(millis_u32(state.clock_now()));
+                handle.up(
+                    state,
+                    &UpEvent {
+                        slot: Some(slot).into(),
+                        serial,
+                        time,
+                    },
+                );
+                handle.frame(state);
+            }
+            send_owned_touch(
+                state,
+                TouchSlot(slot),
+                TouchPhase::Cancel,
+                pos,
+                slot_output,
+                now,
+                owner,
+            )
+        }
+        nekoland_shell::TouchOwner::Client
+        | nekoland_shell::TouchOwner::LockSurface
+        | nekoland_shell::TouchOwner::Dismiss(_) => {}
     }
 }
 

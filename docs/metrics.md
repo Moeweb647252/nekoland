@@ -978,3 +978,30 @@ accept/read/flush 轮次不算空闲唤醒。
     `UiSurface` 删除而消失，下一次打开重新绑定。
   - F-09 只修“打开输出绑定”，没有改通知的来源输出选择；真实来源输出仍归
     F-26。
+
+## 设计重构 F-26：输入事件带真实来源输出 — 2026-12-06
+
+- 目标：libinput、IPC 注入和笔的事件都带真实来源输出；触摸按 slot 保存输出；
+  指针保存当前输出；swipe 和 tablet 沿用开始时的输出。
+- 实现：
+  - `InputState` 新增 `pointer_output`、`tablet_output`；
+  - libinput 触摸按 `InputDevices` 映射得到输出，逐 slot 保存，`Up` 用该 slot
+    自己的输出；`TouchCancel` 走 `CancelAll`，不按首输出误取消；
+  - libinput 指针、绝对指针、tablet 和 swipe 都使用事件来源输出；普通 hover
+    不更新 `ActiveOutput`；
+  - IPC wire type 增加 `*On` 变体和 `CancelAll`，`--output` 解析成输出实体，
+    非法名称直接拒绝；libinput 内部路径直接传 `Entity`，不再做名字往返；
+  - `dump` 的 `input` 增加 `active_output`、`pointer_output`、`tablet_output`
+    和逐 slot 的 `touches`，便于双输出调试。
+- 验证：
+  - 新增 `ipc_inputs_use_the_named_output`：双输出下触摸、指针、swipe、tablet
+    都落在 `headless-2`，hover 不改 `ActiveOutput`，`CancelOn` 只取消该输出
+    的触点；
+  - 新增 `ipc_inputs_reject_unknown_outputs`；
+  - `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+    通过；
+  - `cargo test --workspace -- --test-threads=1` 通过。
+- 合理性评估：
+  - 输出是事件字段而不是全局查找结果，后续命中、手势和焦点都不需要再猜“这是哪块屏”。
+  - `ActiveOutput` 仍然只由明确操作更新；hover/键盘不更新，和 05 §1 一致。
+  - 多输出触摸取消不再清空其它输出的 slot；真实设备取消和 IPC 取消共用同一条路径。

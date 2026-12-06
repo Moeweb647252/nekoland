@@ -589,7 +589,8 @@ impl Nekoland {
             .get_resource::<nekoland_shell::switcher::Switcher>()
             .copied()
             .unwrap_or_default();
-        let input = dump_input(&input_devices, &self.outputs.output_entities);
+        let input =
+            self.augment_input_dump(dump_input(&input_devices, &self.outputs.output_entities));
         let ui_stats = self.dump_ui_stats();
         let transaction = self.dump_transaction();
         WorldSnapshot {
@@ -609,6 +610,56 @@ impl Nekoland {
             snap_previews,
             visuals,
         }
+    }
+
+    fn augment_input_dump(&self, mut input: serde_json::Value) -> serde_json::Value {
+        let active_output = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::components::ActiveOutput>()
+            .and_then(|active| active.0)
+            .and_then(|entity| {
+                self.shell
+                    .world()
+                    .get::<nekoland_shell::components::OutputInfo>(entity)
+                    .map(|info| info.name.clone())
+            });
+        let pointer_output = self.pointer_output.and_then(|entity| {
+            self.shell
+                .world()
+                .get::<nekoland_shell::components::OutputInfo>(entity)
+                .map(|info| info.name.clone())
+        });
+        let touches: Vec<serde_json::Value> = self
+            .touch_outputs
+            .iter()
+            .map(|(slot, output)| {
+                serde_json::json!({
+                    "slot": slot,
+                    "output": self
+                        .shell
+                        .world()
+                        .get::<nekoland_shell::components::OutputInfo>(*output)
+                        .map(|info| info.name.clone()),
+                })
+            })
+            .collect();
+        let tablet_output = self.tablet_output.and_then(|entity| {
+            self.shell
+                .world()
+                .get::<nekoland_shell::components::OutputInfo>(entity)
+                .map(|info| info.name.clone())
+        });
+        if let Some(object) = input.as_object_mut() {
+            object.insert("active_output".to_owned(), serde_json::json!(active_output));
+            object.insert(
+                "pointer_output".to_owned(),
+                serde_json::json!(pointer_output),
+            );
+            object.insert("touches".to_owned(), serde_json::json!(touches));
+            object.insert("tablet_output".to_owned(), serde_json::json!(tablet_output));
+        }
+        input
     }
 
     fn insert_ui_sections(
