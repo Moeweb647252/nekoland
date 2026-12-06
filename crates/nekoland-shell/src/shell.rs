@@ -3083,6 +3083,68 @@ mod tests {
     }
 
     #[test]
+    fn nested_dialogs_inherit_the_root_stage_activation() {
+        let (mut shell, output) = output_shell();
+        let parent = layout_window(
+            &mut shell,
+            output,
+            None,
+            Rect::new(100.0, 80.0, 400.0, 300.0),
+            Some(Rect::new(100.0, 80.0, 400.0, 300.0)),
+        );
+        let child = layout_window(
+            &mut shell,
+            output,
+            Some(parent),
+            Rect::new(0.0, 0.0, 200.0, 150.0),
+            None,
+        );
+        let grandchild = layout_window(
+            &mut shell,
+            output,
+            Some(child),
+            Rect::new(0.0, 0.0, 120.0, 90.0),
+            None,
+        );
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(parent);
+        update_until_layout_idle(&mut shell);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        for window in [parent, child, grandchild] {
+            let states = shell
+                .world()
+                .get::<TargetStates>(window)
+                .copied()
+                .expect("window states");
+            assert!(
+                states.activated && !states.suspended,
+                "nested dialog did not inherit the root stage: {window:?} {states:?}"
+            );
+        }
+        assert!(
+            shell
+                .world()
+                .get::<TargetStates>(parent)
+                .is_some_and(|states| states.maximized)
+        );
+        for window in [child, grandchild] {
+            assert!(
+                !shell
+                    .world()
+                    .get::<TargetStates>(window)
+                    .is_some_and(|states| states.maximized),
+                "child dialogs must not be marked maximized: {window:?}"
+            );
+        }
+    }
+
+    #[test]
     fn ui_action_closes_control_center_in_shell() {
         let mut shell = shell();
         let output = shell.spawn_output(
@@ -3465,6 +3527,75 @@ mod tests {
         assert_eq!(menu.open, None);
         assert_eq!(menu.target, None);
         assert_eq!(menu.anchor, None);
+    }
+
+    #[test]
+    fn top_bar_window_menu_binds_the_front_window_at_open() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 300.0, 200.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 40.0, 300.0, 200.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<crate::components::Stacking>(first)
+            .unwrap()
+            .0 = 1;
+        shell
+            .app
+            .world_mut()
+            .get_mut::<crate::components::Stacking>(second)
+            .unwrap()
+            .0 = 2;
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Pointer,
+            action: UiAction::OpenWindowMenu,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.open, Some(crate::ui::TopBarMenuKind::Window));
+        assert_eq!(menu.target, Some(second));
+        assert_eq!(menu.anchor, None);
+
+        shell
+            .app
+            .world_mut()
+            .get_mut::<crate::components::Stacking>(first)
+            .unwrap()
+            .0 = 99;
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(shell.front_window(output), Some(first));
+        assert_eq!(
+            shell.world().resource::<crate::ui::TopBarMenu>().target,
+            Some(second),
+            "the top bar menu must not follow a later front window change"
+        );
+
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Pointer,
+            action: UiAction::OpenSystemMenu,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.open, Some(crate::ui::TopBarMenuKind::System));
+        assert_eq!(menu.target, None);
+        assert_eq!(menu.anchor, None);
+
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Pointer,
+            action: UiAction::OpenWindowMenu,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.open, Some(crate::ui::TopBarMenuKind::Window));
+        assert_eq!(menu.target, Some(first));
     }
 
     #[test]

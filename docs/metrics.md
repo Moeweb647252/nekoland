@@ -1497,3 +1497,41 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## F-31/F-36 最终补口：嵌套状态与顶栏窗口菜单 — 2026-12-07
+
+- 背景：最终复核 F-31/F-34/F-40 的统一窗口树时发现两处还没收口：
+  `derive_window_states` 只向上找一层 `ParentWindow`，嵌套孙对话框会被当成
+  非舞台窗口；子对话框也会继承根窗口的 `maximized`/`tiled` 状态，和 06 §2.2
+  “子对话框只写 activated，不自动最大化或平铺”不符。F-36 的顶栏“窗口”入口
+  仍用 `toggle` 打开菜单，没有在打开时记录前台窗口，菜单会在之后前台变化时
+  改目标；切换菜单种类时旧的 target/anchor 也不会清空。
+- 实现：
+  - `derive_window_states` 按 `ParentWindow` 链向上找到顶层根，带循环上限；
+    `activated`/`suspended` 仍由根所在舞台决定；
+  - `fullscreen`、`maximized`、`tiled` 只写给根窗口；子对话框保持
+    `activated` 且不自动最大化/平铺；
+  - `TopBarMenu::toggle`/`set` 在每次换菜单时清空 target/anchor；
+  - 顶栏打开“窗口”菜单时按当前输出在 Single/Split/Canvas 下取前台根窗口
+    （Canvas 用 `(Stacking, Entity)` 取最高），写入 `TopBarMenu.target`；
+    键盘切换回“窗口”菜单时也重新取当前前台窗口。
+- 验证：
+  - 新增 `nested_dialogs_inherit_the_root_stage_activation`：根、子、孙三层
+    都是 activated/非 suspended，只有根最大化；
+  - 新增 `top_bar_window_menu_binds_the_front_window_at_open`：打开时绑定当前
+    前台窗口，之后前台变化不改目标；切换到其他菜单清空 target/anchor，再切回
+    “窗口”时取新的前台窗口；
+  - `cargo test -p nekoland-shell --lib`：190 passed；
+  - 全量 `cargo test --workspace -- --test-threads=1` 通过（m0 17、m2 29、
+    m3 30、m4 8、m5 27、m6 13、u0 4、shell 190，其余 crate 单测和 doc-test
+    均通过）；`cargo clippy --workspace --all-targets -- -D warnings` 和
+    `cargo fmt --check` 通过。
+- 构建：aarch64 release 重新构建成功；未 strip 的产物 `95,243,320` bytes，
+  sha256 `c73484b7f26eeb5cabe05cbf618f11ea23d2649792a6d04225e09dc6e29c057c`。
+  真机 `10.2.0.9:22` 仍连接超时，该产物尚未部署。
+- 合理性评估：状态推导和命中/渲染/迁移共用“顶层根”这一事实；子对话框不再
+  伪造最大化/平铺状态，符合 06 §2.2。顶栏窗口菜单和标题栏/协议入口现在都
+  在打开时固定目标，只有锚点来源不同（顶栏控件 vs 指针/协议位置）。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

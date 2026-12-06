@@ -349,22 +349,20 @@ impl TopBarMenu {
     pub fn toggle(&mut self, menu: TopBarMenuKind, opened_by: InputKind) {
         let next = (self.open != Some(menu)).then_some(menu);
         self.open = next;
+        self.target = None;
+        self.anchor = None;
         if next.is_some() {
             self.opened_by = opened_by;
-        } else {
-            self.target = None;
-            self.anchor = None;
         }
     }
 
     pub fn set(&mut self, menu: Option<TopBarMenuKind>, opened_by: InputKind) {
         if menu.is_some() {
             self.opened_by = opened_by;
-        } else {
-            self.target = None;
-            self.anchor = None;
         }
         self.open = menu;
+        self.target = None;
+        self.anchor = None;
     }
 
     pub fn open_window(&mut self, opened_by: InputKind, target: Entity, anchor: Point) {

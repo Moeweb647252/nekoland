@@ -489,20 +489,27 @@ fn _side_to_focus(side: Side) -> Option<Side> {
 pub fn derive_window_states(
     stages: Query<&OutputStage>,
     areas: Query<&WorkArea>,
+    parents: Query<&crate::components::ParentWindow>,
     mut windows: Query<(
         Entity,
         &OnOutput,
-        Option<&crate::components::ParentWindow>,
         Option<&crate::components::WantsFullscreen>,
         &mut TargetStates,
     )>,
 ) {
-    for (entity, output, parent, wants, mut states) in &mut windows {
+    let parent_limit = parents.iter().count();
+    for (entity, output, wants, mut states) in &mut windows {
         let Ok(stage) = stages.get(output.0) else {
             continue;
         };
         let mut root = entity;
-        if let Some(parent) = parent {
+        for _ in 0..parent_limit {
+            let Ok(parent) = parents.get(root) else {
+                break;
+            };
+            if parent.0 == root {
+                break;
+            }
             root = parent.0;
         }
         let (activated, suspended) = match &stage.0.mode {
@@ -514,27 +521,32 @@ pub fn derive_window_states(
             }
             StageMode::Overview { .. } => (false, true),
         };
-        let fullscreen = wants.is_some_and(|wants| wants.0);
+        let is_root = root == entity;
+        let fullscreen = is_root && wants.is_some_and(|wants| wants.0);
         let tiled = match &stage.0.mode {
             StageMode::Split { first, second, .. } if root == *first || root == *second => {
-                let vertical = areas
-                    .get(output.0)
-                    .is_ok_and(|area| area.0.height > area.0.width);
-                let first_side = root == *first;
-                if vertical {
-                    crate::components::TiledEdges {
-                        top: first_side,
-                        bottom: !first_side,
-                        left: true,
-                        right: true,
+                if is_root {
+                    let vertical = areas
+                        .get(output.0)
+                        .is_ok_and(|area| area.0.height > area.0.width);
+                    let first_side = root == *first;
+                    if vertical {
+                        crate::components::TiledEdges {
+                            top: first_side,
+                            bottom: !first_side,
+                            left: true,
+                            right: true,
+                        }
+                    } else {
+                        crate::components::TiledEdges {
+                            top: true,
+                            bottom: true,
+                            left: first_side,
+                            right: !first_side,
+                        }
                     }
                 } else {
-                    crate::components::TiledEdges {
-                        top: true,
-                        bottom: true,
-                        left: first_side,
-                        right: !first_side,
-                    }
+                    crate::components::TiledEdges::default()
                 }
             }
             _ => crate::components::TiledEdges::default(),
@@ -543,7 +555,8 @@ pub fn derive_window_states(
             activated,
             suspended,
             fullscreen,
-            maximized: matches!(&stage.0.mode, StageMode::Single(focused) if *focused == root)
+            maximized: is_root
+                && matches!(&stage.0.mode, StageMode::Single(focused) if *focused == root)
                 && !fullscreen,
             tiled,
         });

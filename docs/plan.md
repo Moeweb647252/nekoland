@@ -131,6 +131,12 @@
     通过；重新构建的 aarch64 产物 `95,141,504` bytes，sha256
     `ac39712faf26ad482a3d9226d591e16e1aa4dc00c084c6052bfebfa0a59c42aa`。
     真机 `10.2.0.9:22` 仍超时，待设备在线后部署复测。
+  - 2026-12-07 F-31/F-36 最终补口：嵌套子对话框的 `TargetStates` 改从顶层根
+    推导，子对话框不再继承 `maximized`/`tiled`；顶栏“窗口”菜单打开时记录
+    当前前台窗口，切换菜单种类时清空旧 target/anchor。新增 shell 两项回归
+    测试，全量测试、clippy、fmt 通过；最终 aarch64 产物 `95,243,320` bytes，
+    sha256 `c73484b7f26eeb5cabe05cbf618f11ea23d2649792a6d04225e09dc6e29c057c`。
+    真机仍超时，待部署。
 
 ## 1. 前提
 

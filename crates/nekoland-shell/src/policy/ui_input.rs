@@ -10,7 +10,10 @@ use bevy_ecs::system::SystemParam;
 use crate::{
     ControlCenter,
     apps::{AppList, Launchpad},
-    components::{OutputStage, Rotation, TargetStates, WindowListState},
+    components::{
+        OnOutput, OutputStage, ParentWindow, Rotation, Stacking, TargetStates, Unmapped, Window,
+        WindowListState,
+    },
     ops::{DbusRequest, FcitxOp, Op, PendingOps, TimerKey},
     system::{
         InternalFocus, NotificationBanner, NotificationCenter, NotificationPanel, StatusBarReveal,
@@ -23,6 +26,18 @@ use crate::{
 };
 
 use super::{InputCmd, OskCmd, StageCmd, SystemCmd, UiActionMsg};
+
+type RootWindowQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static OnOutput,
+        Option<&'static ParentWindow>,
+        Option<&'static Stacking>,
+    ),
+    (With<Window>, Without<Unmapped>),
+>;
 
 #[derive(SystemParam)]
 pub struct UiActionParams<'w, 's> {
@@ -52,6 +67,7 @@ pub struct UiActionParams<'w, 's> {
     fields: Query<'w, 's, (Entity, &'static mut UiTextField)>,
     stages: Query<'w, 's, &'static OutputStage>,
     window_states: Query<'w, 's, &'static TargetStates>,
+    windows: RootWindowQuery<'w, 's>,
     commands: Commands<'w, 's>,
 }
 
@@ -86,6 +102,7 @@ impl UiActionParams<'_, '_> {
             &mut self.ops,
             &self.stages,
             &self.window_states,
+            &self.windows,
         )
     }
 
@@ -285,9 +302,19 @@ fn handle_panel_actions(
     ops: &mut ResMut<PendingOps>,
     stages: &Query<'_, '_, &'static OutputStage>,
     window_states: &Query<'_, '_, &'static TargetStates>,
+    windows: &RootWindowQuery<'_, '_>,
 ) -> bool {
     if let Some(kind) = open_menu_kind(&message.action) {
-        open_top_bar_menu(kind, opened_by, menu, control);
+        open_top_bar_menu(
+            kind,
+            opened_by,
+            output,
+            menu,
+            control,
+            stages,
+            window_states,
+            windows,
+        );
         if kind == TopBarMenuKind::Wifi {
             ops.push(Op::Dbus(DbusRequest::ScanWifi));
         }
@@ -363,7 +390,16 @@ fn handle_panel_actions(
         }
 
         UiAction::SwitchTopBarMenu(delta) => {
-            switch_top_bar_menu(delta, output, menu, osk, status, stages, window_states);
+            switch_top_bar_menu(
+                delta,
+                output,
+                menu,
+                osk,
+                status,
+                stages,
+                window_states,
+                windows,
+            );
             true
         }
         _ => false,
@@ -385,13 +421,57 @@ fn open_menu_kind(action: &UiAction) -> Option<TopBarMenuKind> {
 fn open_top_bar_menu(
     kind: TopBarMenuKind,
     opened_by: InputKind,
+    output: Entity,
     menu: &mut ResMut<TopBarMenu>,
     control: &mut ResMut<ControlCenter>,
+    stages: &Query<'_, '_, &'static OutputStage>,
+    window_states: &Query<'_, '_, &'static TargetStates>,
+    windows: &RootWindowQuery<'_, '_>,
 ) {
+    let target = menu_target(kind, output, stages, window_states, windows);
     menu.toggle(kind, opened_by);
     if menu.open.is_some() {
+        menu.target = target;
         control.open = false;
         control.progress = 0.0;
+    }
+}
+
+fn menu_target(
+    kind: TopBarMenuKind,
+    output: Entity,
+    stages: &Query<'_, '_, &'static OutputStage>,
+    window_states: &Query<'_, '_, &'static TargetStates>,
+    windows: &RootWindowQuery<'_, '_>,
+) -> Option<Entity> {
+    if kind != TopBarMenuKind::Window {
+        return None;
+    }
+    let stage = stages.get(output).ok()?;
+    match &stage.0.mode {
+        crate::stage::StageMode::Single(window) => Some(*window),
+        crate::stage::StageMode::Split {
+            first,
+            second,
+            focused,
+            ..
+        } => Some(match focused {
+            crate::stage::Side::First => *first,
+            crate::stage::Side::Second => *second,
+        }),
+        crate::stage::StageMode::Canvas => windows
+            .iter()
+            .filter(|(_, on, parent, _)| on.0 == output && parent.is_none())
+            .filter(|(entity, ..)| {
+                window_states
+                    .get(*entity)
+                    .is_ok_and(|states| states.activated)
+            })
+            .max_by_key(|(entity, _, _, stacking)| {
+                (stacking.map(|stacking| stacking.0).unwrap_or(0), *entity)
+            })
+            .map(|(entity, ..)| entity),
+        crate::stage::StageMode::Overview { .. } => None,
     }
 }
 
@@ -403,6 +483,7 @@ fn switch_top_bar_menu(
     status: &ResMut<SystemStatus>,
     stages: &Query<'_, '_, &'static OutputStage>,
     window_states: &Query<'_, '_, &'static TargetStates>,
+    windows: &RootWindowQuery<'_, '_>,
 ) {
     let Some(open) = menu.open else {
         return;
@@ -426,6 +507,15 @@ fn switch_top_bar_menu(
     let next = (index + delta).rem_euclid(ordering.len() as isize) as usize;
     let opened_by = menu.opened_by;
     menu.set(Some(ordering[next]), opened_by);
+    if menu.open == Some(TopBarMenuKind::Window) {
+        menu.target = menu_target(
+            TopBarMenuKind::Window,
+            output,
+            stages,
+            window_states,
+            windows,
+        );
+    }
 }
 
 fn handle_network_actions(
