@@ -300,7 +300,7 @@ pub enum Op {
     Power(PowerAction),                  // Suspend | PowerOff | Reboot
     StartLocker,
     SetCursorVisible(bool),
-    Osk(OskOp),                          // 见 08 §4
+    Osk(Entity, OskOp),                   // 见 08 §4；第一个字段是产生 outcome 的输出
     Dbus(DbusRequest),                   // 开关 Wi-Fi、蓝牙，连接网络等
 }
 ```

@@ -98,7 +98,8 @@ e = ["é", "è", "ê", "ë"]
 | 3 | 有激活的 text-input，按的是字符键 | 合成器充当输入法：`commit_string` 再 `done` |
 | 4 | 其他情况，包括各种功能键 | 通过 seat 发按键事件（`KeyboardHandle::input`） |
 
-这些动作都是出站操作：
+这些动作都是出站操作。`Op::Osk(output, OskOp)` 带产生这个动作的输出，bin 按它
+决定按键和文本落到哪块屏；`SaveState` 也带输出，但写盘不看这个字段：
 
 ```rust
 pub enum OskOp {
