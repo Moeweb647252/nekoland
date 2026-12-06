@@ -243,18 +243,27 @@ pub fn sync_keyboard_focus(state: &mut Nekoland) {
         .unwrap_or(&nekoland_shell::KeyboardFocus(
             nekoland_shell::focus::FocusTarget::None,
         ));
-    let layer_focus = state.outputs.iter().find_map(|(_, output)| {
-        let map = layer_map_for_output(output);
-        [Layer::Overlay, Layer::Top].into_iter().find_map(|layer| {
-            map.layers_on(layer)
-                .rev()
-                .find(|surface| {
-                    surface.cached_state().keyboard_interactivity
-                        == KeyboardInteractivity::Exclusive
-                })
-                .map(|surface| surface.wl_surface().clone())
-        })
-    });
+    let active_output = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::components::ActiveOutput>()
+        .and_then(|active| active.0);
+    let layer_focus = state
+        .outputs
+        .iter()
+        .filter(|(entity, _)| active_output.is_none_or(|active| *entity == active))
+        .find_map(|(_, output)| {
+            let map = layer_map_for_output(output);
+            [Layer::Overlay, Layer::Top].into_iter().find_map(|layer| {
+                map.layers_on(layer)
+                    .rev()
+                    .find(|surface| {
+                        surface.cached_state().keyboard_interactivity
+                            == KeyboardInteractivity::Exclusive
+                    })
+                    .map(|surface| surface.wl_surface().clone())
+            })
+        });
     let lock_focus = state
         .shell
         .world()

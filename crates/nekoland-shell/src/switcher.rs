@@ -31,6 +31,7 @@ pub struct Switcher {
     pub modifier: Option<SwitcherModifier>,
     pub selected: usize,
     pub opened_by: InputKind,
+    pub output: Option<Entity>,
 }
 
 impl Switcher {
@@ -40,6 +41,7 @@ impl Switcher {
         backwards: bool,
         item_count: usize,
         opened_by: InputKind,
+        output: Entity,
     ) -> bool {
         if item_count == 0 {
             self.reset();
@@ -50,6 +52,7 @@ impl Switcher {
             self.visible = false;
             self.modifier = Some(modifier);
             self.opened_by = opened_by;
+            self.output = Some(output);
             self.selected = if backwards {
                 item_count - 1
             } else {
@@ -77,13 +80,14 @@ impl Switcher {
         true
     }
 
-    pub fn release(&mut self, modifier: SwitcherModifier) -> Option<usize> {
+    pub fn release(&mut self, modifier: SwitcherModifier) -> Option<(Entity, usize)> {
         if !self.active || self.modifier != Some(modifier) {
             return None;
         }
         let selected = self.selected;
+        let output = self.output?;
         self.reset();
-        Some(selected)
+        Some((output, selected))
     }
 
     pub fn cancel(&mut self) -> bool {
@@ -119,31 +123,46 @@ mod tests {
     #[test]
     fn first_tab_selects_previous_window_and_waits_to_show() {
         let mut switcher = Switcher::default();
-        assert!(switcher.step(SwitcherModifier::Alt, false, 3, InputKind::Keyboard));
+        let output = Entity::from_bits(1);
+        assert!(switcher.step(SwitcherModifier::Alt, false, 3, InputKind::Keyboard, output));
         assert!(switcher.active);
         assert!(!switcher.visible);
         assert_eq!(switcher.selected, 1);
         assert!(switcher.show());
         assert!(switcher.visible);
-        assert_eq!(switcher.release(SwitcherModifier::Alt), Some(1));
+        assert_eq!(switcher.release(SwitcherModifier::Alt), Some((output, 1)));
         assert!(!switcher.active);
     }
 
     #[test]
     fn shift_tab_starts_at_the_oldest_recent_window() {
         let mut switcher = Switcher::default();
-        switcher.step(SwitcherModifier::Super, true, 3, InputKind::Keyboard);
+        let output = Entity::from_bits(1);
+        switcher.step(
+            SwitcherModifier::Super,
+            true,
+            3,
+            InputKind::Keyboard,
+            output,
+        );
         assert_eq!(switcher.selected, 2);
         switcher.show();
-        switcher.step(SwitcherModifier::Super, true, 3, InputKind::Keyboard);
+        switcher.step(
+            SwitcherModifier::Super,
+            true,
+            3,
+            InputKind::Keyboard,
+            output,
+        );
         assert_eq!(switcher.selected, 1);
     }
 
     #[test]
     fn release_without_show_still_commits_quick_press() {
         let mut switcher = Switcher::default();
-        switcher.step(SwitcherModifier::Alt, false, 2, InputKind::Keyboard);
-        assert_eq!(switcher.release(SwitcherModifier::Alt), Some(1));
+        let output = Entity::from_bits(1);
+        switcher.step(SwitcherModifier::Alt, false, 2, InputKind::Keyboard, output);
+        assert_eq!(switcher.release(SwitcherModifier::Alt), Some((output, 1)));
         assert_eq!(switcher.release(SwitcherModifier::Alt), None);
     }
 }

@@ -17,14 +17,13 @@ use super::{InputCmd, KeyAction, StageCmd, UiActionMsg};
 pub fn handle_key_actions(
     mut actions: MessageReader<KeyAction>,
     focus: Res<KeyboardFocus>,
+    active: Res<crate::components::ActiveOutput>,
     windows: Query<&OnOutput>,
     modes: Query<&OutputMode>,
-    outputs: Query<Entity, With<OutputStage>>,
     mut stage_cmds: MessageWriter<StageCmd>,
     mut input_cmds: MessageWriter<InputCmd>,
     mut ui_actions: MessageWriter<UiActionMsg>,
 ) {
-    let fallback = outputs.iter().next().unwrap_or(Entity::PLACEHOLDER);
     for KeyAction(action) in actions.read() {
         let focused = match focus.0 {
             FocusTarget::Window(window) => Some(window),
@@ -32,7 +31,8 @@ pub fn handle_key_actions(
         };
         let output = focused
             .and_then(|window| windows.get(window).ok().map(|on| on.0))
-            .unwrap_or(fallback);
+            .or(active.0)
+            .unwrap_or(Entity::PLACEHOLDER);
         match action {
             BindingAction::Launchpad => {
                 ui_actions.write(UiActionMsg {
@@ -107,8 +107,12 @@ pub fn handle_key_actions(
 pub fn handle_key_presses(
     mut presses: MessageReader<super::KeyPress>,
     mut switcher: ResMut<crate::switcher::Switcher>,
+    active: Res<crate::components::ActiveOutput>,
     mut ops: ResMut<crate::ops::PendingOps>,
     stages: Query<(Entity, &OutputStage)>,
+    windows: Query<&OnOutput>,
+    focus: Res<KeyboardFocus>,
+    mut input: ResMut<super::SystemInput>,
     mut stage_cmds: MessageWriter<StageCmd>,
 ) {
     const KEY_TAB: u32 = 0xff09;
@@ -129,7 +133,27 @@ pub fn handle_key_presses(
             if press.pressed
                 && let Some(modifier) = modifier.or(switcher.modifier)
             {
-                switcher.step(modifier, press.shift, 2, crate::ui::InputKind::Keyboard);
+                let output = match focus.0 {
+                    FocusTarget::Window(window) => windows.get(window).ok().map(|on| on.0),
+                    _ => None,
+                }
+                .or(active.0)
+                .unwrap_or(Entity::PLACEHOLDER);
+                let count = stages
+                    .get(output)
+                    .ok()
+                    .map(|(_, stage)| stage.0.recents.len())
+                    .unwrap_or(0);
+                switcher.step(
+                    modifier,
+                    press.shift,
+                    count,
+                    crate::ui::InputKind::Keyboard,
+                    output,
+                );
+                if modifier == crate::switcher::SwitcherModifier::Super {
+                    input.super_used = true;
+                }
                 ops.push(crate::ops::Op::ArmTimer(
                     crate::ops::TimerKey::SwitcherShow,
                     crate::switcher::Switcher::quick_press_delay(),
@@ -147,23 +171,24 @@ pub fn handle_key_presses(
         }
         if (press.keysym == KEY_ALT_L || press.keysym == KEY_ALT_R)
             && !press.pressed
-            && let Some(index) = switcher.release(crate::switcher::SwitcherModifier::Alt)
+            && let Some((output, index)) = switcher.release(crate::switcher::SwitcherModifier::Alt)
         {
             ops.push(crate::ops::Op::DisarmTimer(
                 crate::ops::TimerKey::SwitcherShow,
             ));
-            if let Some((output, _)) = stages.iter().next() {
+            if stages.get(output).is_ok() {
                 stage_cmds.write(StageCmd::SelectRecent { output, index });
             }
         }
         if (press.keysym == KEY_SUPER_L || press.keysym == KEY_SUPER_R)
             && !press.pressed
-            && let Some(index) = switcher.release(crate::switcher::SwitcherModifier::Super)
+            && let Some((output, index)) =
+                switcher.release(crate::switcher::SwitcherModifier::Super)
         {
             ops.push(crate::ops::Op::DisarmTimer(
                 crate::ops::TimerKey::SwitcherShow,
             ));
-            if let Some((output, _)) = stages.iter().next() {
+            if stages.get(output).is_ok() {
                 stage_cmds.write(StageCmd::SelectRecent { output, index });
             }
         }

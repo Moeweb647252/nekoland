@@ -94,6 +94,7 @@ fn initialize_resources(app: &mut App) {
         .init_resource::<ops::PendingConfigures>()
         .init_resource::<ops::PendingOutputChanges>()
         .init_resource::<ShellConfig>()
+        .init_resource::<components::ActiveOutput>()
         .init_resource::<RedrawRequest>()
         .init_resource::<PendingTransaction>()
         .init_resource::<ops::LayoutStats>()
@@ -182,6 +183,7 @@ fn add_ingest_systems(app: &mut App) {
             policy::ingest_fcitx_messages,
             policy::ingest_text_input_messages,
             policy::ingest_activity,
+            policy::track_active_output,
             policy::ingest_app_list,
             policy::ingest_switcher,
             policy::ingest_client_messages,

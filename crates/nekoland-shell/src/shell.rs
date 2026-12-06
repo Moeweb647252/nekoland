@@ -62,6 +62,12 @@ impl Shell {
         app.insert_resource(FrameClock::default());
         app.insert_resource(crate::ShellConfig(config.clone()));
         let now = app.world().resource::<FrameClock>().now;
+        let active = app
+            .world()
+            .get_resource::<crate::components::ActiveOutput>()
+            .copied()
+            .unwrap_or_default();
+        app.world_mut().insert_resource(active);
         app.world_mut()
             .resource_mut::<crate::system::Power>()
             .last_activity = now;
@@ -150,7 +156,8 @@ impl Shell {
     pub fn spawn_output(&mut self, info: OutputInfo, mode: OutputMode, position: Point) -> Entity {
         let status_height = 0.0;
         let logical = mode.logical_size();
-        self.app
+        let entity = self
+            .app
             .world_mut()
             .spawn((
                 info,
@@ -168,11 +175,23 @@ impl Shell {
                     (logical.height - status_height).max(1.0),
                 )),
             ))
-            .id()
+            .id();
+        let world = self.app.world_mut();
+        let mut active =
+            *world.get_resource_or_insert_with(crate::components::ActiveOutput::default);
+        if active
+            .0
+            .is_none_or(|output| world.get_entity(output).is_err())
+        {
+            active.0 = Some(entity);
+            world.insert_resource(active);
+        }
+        entity
     }
 
     pub fn spawn_window(&mut self) -> Entity {
-        self.app
+        let window = self
+            .app
             .world_mut()
             .spawn((
                 Window,
@@ -187,7 +206,15 @@ impl Shell {
                 WantsDecoration::default(),
                 Decoration::default(),
             ))
-            .id()
+            .id();
+        let world = self.app.world_mut();
+        let active = world
+            .get_resource::<crate::components::ActiveOutput>()
+            .and_then(|active| active.0);
+        if let Some(output) = active {
+            world.entity_mut(window).insert(OnOutput(output));
+        }
+        window
     }
 
     pub fn spawn_layer(
@@ -259,6 +286,21 @@ impl Shell {
         world.entity_mut(entity).despawn();
         for (window, output) in moved_windows {
             world.write_message(crate::policy::StageCmd::MoveToOutput { window, output });
+        }
+        if world
+            .get_resource::<crate::components::ActiveOutput>()
+            .is_some_and(|active| active.0 == Some(entity))
+        {
+            let fallback = world
+                .try_query::<(Entity, &OutputInfo)>()
+                .and_then(|mut query| {
+                    query
+                        .iter(world)
+                        .find(|(_, info)| info.internal)
+                        .or_else(|| query.iter(world).next())
+                        .map(|(output, _)| output)
+                });
+            world.insert_resource(crate::components::ActiveOutput(fallback));
         }
         self.app
             .world_mut()
@@ -689,11 +731,15 @@ fn touch_is_locked(world: &World) -> bool {
 }
 
 fn active_internal_ui_surface(world: &World) -> Option<Entity> {
+    let active = world
+        .get_resource::<crate::components::ActiveOutput>()
+        .and_then(|active| active.0);
     world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
         .and_then(|mut query| {
             query
                 .iter(world)
+                .filter(|(_, surface)| active.is_none_or(|output| surface.output == output))
                 .filter(|(_, surface)| internal_ui_visible(world, surface.kind))
                 .map(|(entity, surface)| (surface_layer(surface.kind), entity))
                 .max()
@@ -739,13 +785,27 @@ fn internal_ui_visible(world: &World, kind: crate::ui::SurfaceKind) -> bool {
     }
 }
 
-fn ui_surface_of_kind(world: &World, kind: crate::ui::SurfaceKind) -> Option<Entity> {
+fn ui_surface_on_output(
+    world: &World,
+    output: Entity,
+    kind: crate::ui::SurfaceKind,
+) -> Option<Entity> {
+    ui_surface_with_output(world, kind, Some(output))
+}
+
+fn ui_surface_with_output(
+    world: &World,
+    kind: crate::ui::SurfaceKind,
+    output: Option<Entity>,
+) -> Option<Entity> {
     world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
         .and_then(|mut query| {
             query
                 .iter(world)
-                .find(|(_, surface)| surface.kind == kind)
+                .find(|(_, surface)| {
+                    surface.kind == kind && output.is_none_or(|output| surface.output == output)
+                })
                 .map(|(entity, _)| entity)
         })
 }
@@ -817,7 +877,7 @@ fn touch_on_power_dialog(
     if !menu.open {
         return None;
     }
-    let entity = ui_surface_of_kind(world, crate::ui::SurfaceKind::PowerDialog)?;
+    let entity = ui_surface_on_output(world, output, crate::ui::SurfaceKind::PowerDialog)?;
     let surface = world.get::<crate::ui::UiSurface>(entity)?;
     if surface.output != output {
         return None;
@@ -836,28 +896,31 @@ fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOw
     if let Some(kind) = world
         .get_resource::<crate::ui::TopBarMenu>()
         .and_then(|menu| menu.open)
-        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::Menu(kind))
+        && let Some(entity) =
+            ui_surface_on_output(world, output, crate::ui::SurfaceKind::Menu(kind))
     {
         candidates.push((3, entity));
     }
     if world
         .get_resource::<crate::ControlCenter>()
         .is_some_and(|panel| panel.open || panel.progress > 0.0)
-        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::ControlCenter)
+        && let Some(entity) =
+            ui_surface_on_output(world, output, crate::ui::SurfaceKind::ControlCenter)
     {
         candidates.push((2, entity));
     }
     if world
         .get_resource::<crate::system::NotificationPanel>()
         .is_some_and(|panel| panel.open || panel.progress > 0.0)
-        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::NotificationCenter)
+        && let Some(entity) =
+            ui_surface_on_output(world, output, crate::ui::SurfaceKind::NotificationCenter)
     {
         candidates.push((2, entity));
     }
     if world
         .get_resource::<crate::switcher::Switcher>()
         .is_some_and(|switcher| switcher.visible)
-        && let Some(entity) = ui_surface_of_kind(world, crate::ui::SurfaceKind::Switcher)
+        && let Some(entity) = ui_surface_on_output(world, output, crate::ui::SurfaceKind::Switcher)
     {
         candidates.push((4, entity));
     }
@@ -881,7 +944,7 @@ fn touch_on_launchpad(world: &World, output: Entity, point: Point) -> Option<Tou
     {
         return None;
     }
-    let entity = ui_surface_of_kind(world, crate::ui::SurfaceKind::Launchpad)?;
+    let entity = ui_surface_on_output(world, output, crate::ui::SurfaceKind::Launchpad)?;
     let surface = world.get::<crate::ui::UiSurface>(entity)?;
     (surface.output == output && surface.rect.contains(point)).then_some(TouchOwner::Ui(entity))
 }
@@ -1602,6 +1665,103 @@ mod tests {
             shell.pointer_owner(output, Point::new(350.0, 110.0)),
             TouchOwner::Client
         );
+    }
+
+    #[test]
+    fn duplicate_ui_surfaces_hit_the_active_outputs_copy() {
+        let (mut shell, first) = output_shell();
+        let second = shell.spawn_output(
+            OutputInfo {
+                name: "second".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: false,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        let (first_surface, second_surface) = {
+            let world = shell.app.world_mut();
+            let first_surface = world
+                .spawn(crate::ui::UiSurface {
+                    output: first,
+                    kind: crate::ui::SurfaceKind::Launchpad,
+                    rect: Rect::new(0.0, 0.0, 800.0, 600.0),
+                    density: crate::ui::Density::Comfortable,
+                    opened_by: InputKind::Keyboard,
+                })
+                .id();
+            let second_surface = world
+                .spawn(crate::ui::UiSurface {
+                    output: second,
+                    kind: crate::ui::SurfaceKind::Launchpad,
+                    rect: Rect::new(0.0, 0.0, 800.0, 600.0),
+                    density: crate::ui::Density::Comfortable,
+                    opened_by: InputKind::Keyboard,
+                })
+                .id();
+            world.resource_mut::<crate::apps::Launchpad>().open = true;
+            world.insert_resource(crate::components::ActiveOutput(Some(second)));
+            (first_surface, second_surface)
+        };
+
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::apps::Launchpad>()
+            .open = true;
+        assert_eq!(
+            shell.touch_owner(second, Point::new(400.0, 300.0), 0),
+            TouchOwner::Ui(second_surface)
+        );
+        shell
+            .app
+            .world_mut()
+            .insert_resource(crate::components::ActiveOutput(Some(first)));
+        assert_eq!(
+            shell.touch_owner(first, Point::new(400.0, 300.0), 0),
+            TouchOwner::Ui(first_surface)
+        );
+    }
+
+    #[test]
+    fn new_windows_start_on_the_active_output() {
+        let (mut shell, first) = output_shell();
+        let second = shell.spawn_output(
+            OutputInfo {
+                name: "second".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: false,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        shell
+            .app
+            .world_mut()
+            .insert_resource(crate::components::ActiveOutput(Some(second)));
+        let window = shell.spawn_window();
+        assert_eq!(shell.world().get::<OnOutput>(window).unwrap().0, second);
+
+        shell
+            .app
+            .world_mut()
+            .insert_resource(crate::components::ActiveOutput(Some(first)));
+        let window = shell.spawn_window();
+        assert_eq!(shell.world().get::<OnOutput>(window).unwrap().0, first);
     }
 
     #[test]

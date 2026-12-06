@@ -120,7 +120,21 @@ impl WlrLayerShellHandler for Nekoland {
         let output = wl_output
             .as_ref()
             .and_then(Output::from_resource)
-            .or_else(|| self.outputs.first().map(|(_, output)| output.clone()));
+            .or_else(|| {
+                let active = self
+                    .shell
+                    .world()
+                    .get_resource::<nekoland_shell::components::ActiveOutput>()
+                    .and_then(|active| active.0);
+                active
+                    .and_then(|entity| {
+                        self.outputs
+                            .iter()
+                            .find(|(candidate, _)| *candidate == entity)
+                            .map(|(_, output)| output.clone())
+                    })
+                    .or_else(|| self.outputs.first().map(|(_, output)| output.clone()))
+            });
         let Some(output) = output else {
             return;
         };
@@ -351,9 +365,11 @@ impl XdgShellHandler for Nekoland {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = smithay::desktop::Window::new_wayland_window(surface.clone());
         let output = self
-            .outputs
-            .first()
-            .map(|(entity, _)| *entity)
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::components::ActiveOutput>()
+            .and_then(|active| active.0)
+            .or_else(|| self.outputs.first().map(|(entity, _)| *entity))
             .unwrap_or(Entity::PLACEHOLDER);
         let entity = self.shell.spawn_window();
         self.handles.windows.insert(entity, window);

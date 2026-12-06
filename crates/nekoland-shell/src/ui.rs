@@ -450,6 +450,7 @@ pub struct UiSurfaceState<'w> {
     system: Res<'w, crate::system::SystemStatus>,
     password: Res<'w, UiPasswordDraft>,
     power_menu: Res<'w, PowerMenu>,
+    active_output: Res<'w, crate::components::ActiveOutput>,
     lock: Res<'w, crate::system::SessionLock>,
     power: Res<'w, crate::system::Power>,
     reveal: Res<'w, crate::system::StatusBarReveal>,
@@ -481,7 +482,6 @@ pub fn sync_ui_surfaces(
         crate::system::PowerState::Off | crate::system::PowerState::Suspending
     );
     let reveal_visible = state.reveal.visible;
-    let active_output = outputs.iter().map(|(entity, _)| entity).next();
     let title_window_infos = collect_title_windows(&title_windows);
     let output_infos = collect_output_infos(&outputs, &state.devices, &stages, &title_window_infos);
     let mut desired: Vec<SurfaceSpec> = Vec::new();
@@ -493,7 +493,7 @@ pub fn sync_ui_surfaces(
             locked,
             power_off,
             reveal_visible,
-            active_output,
+            state.active_output.0,
             &title_window_infos,
         );
     }
@@ -882,7 +882,7 @@ fn push_switcher(
     state: &OutputSurfaces<'_>,
 ) {
     let switcher = state.switcher;
-    if !switcher.visible || ctx.locked || ctx.power_off {
+    if !switcher.visible || ctx.locked || ctx.power_off || switcher.output != Some(ctx.output) {
         return;
     }
     let cards = state.recents.max(1);

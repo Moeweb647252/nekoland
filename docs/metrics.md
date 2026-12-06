@@ -922,3 +922,35 @@ accept/read/flush 轮次不算空闲唤醒。
   `rect = [237, 241, 1440, 721]`，确认逻辑空间是横屏。raw 截图
   `target/test-artifacts/tablet-landscape-default.png` 已抓取；旋转输出截图
   仍需按 DRM transform 做一次本地旋转后查看。
+
+## 设计重构 F-08：ActiveOutput — 2026-12-06
+
+- 目标：把“最近一次明确操作输入所在输出”做成唯一事实源，替换焦点、切换器、
+  UI 命中、新窗口和无显式 `wl_output` 的 layer 各自取首输出的做法。
+- 方案审查：要求输入事件自带的 `output` 直接参与比较，不做第二次命中测试；
+  hover 和键盘不更新；切换器激活时冻结输出；输出失效时回退到内置输出，
+  其次第一个输出。
+- 实现：
+  - `components::ActiveOutput` 资源，`IngestSet::track_active_output` 读取触摸
+    `Down`、指针按键按下/滚轮、`SwipeMsg::Begin`；
+  - `update_focus` 只读活动输出的舞台；Canvas 只选该输出最上层窗口；
+  - `Switcher` 记录打开输出，Tab 计数和松开选择都绑定这个输出；
+  - `ui_surface_on_output` 按输出过滤菜单、控制中心、通知中心、切换器、
+    电源框和 Launchpad；内置 UI 键盘焦点只看活动输出；
+  - 新窗口、无 `wl_output` 的 layer 和 bin 的 exclusive layer 焦点都读
+    `ActiveOutput`；
+  - `spawn_output` 初始化活动输出，`despawn` 输出时回退到内置输出，
+    其次第一个输出。
+- 验证：
+  - `cargo fmt --check` 通过；
+  - `cargo clippy -p nekoland-shell -p nekoland --all-targets -- -D warnings`
+    通过；
+  - `cargo test -p nekoland-shell --lib`：`167 passed`；
+  - `cargo test -p nekoland --lib`：`27 passed`；
+  - `cargo test --workspace -- --test-threads=1`：`345 passed`，`0 failed`。
+- 合理性评估：
+  - 更新成本是 O(1) 比较；没有输出列表扫描，也没有额外命中测试。
+  - `ActiveOutput` 只存实体，不存 smithay 对象，符合 R-CRATE-1/2。
+  - 资源失效由删除输出路径清理；切换器绑定输出避免“切换中焦点漂移”。
+  - 仍留给 F-09（电源框/通知气泡的打开输出策略）和 F-26（输入事件的真实
+    来源输出，尤其 libinput 与 IPC wire type）；本项没有把它们混进来。

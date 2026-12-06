@@ -825,7 +825,8 @@ pub fn ingest_app_list(
 pub fn ingest_switcher(
     mut messages: MessageReader<SwitcherMsg>,
     mut switcher: ResMut<crate::switcher::Switcher>,
-    mut stages: Query<(Entity, &mut crate::components::OutputStage)>,
+    stages: Query<&mut crate::components::OutputStage>,
+    active: Res<crate::components::ActiveOutput>,
     mut ops: ResMut<PendingOps>,
     mut stage_cmds: MessageWriter<StageCmd>,
 ) {
@@ -835,15 +836,19 @@ pub fn ingest_switcher(
                 modifier,
                 backwards,
             } => {
-                let Some((_, count)) = stages
-                    .iter_mut()
-                    .next()
-                    .map(|(_, stage)| (stage.0.recents.len(), stage.0.recents.len()))
-                else {
+                let Some(output) = active.0 else {
                     continue;
                 };
+                let Some(count) = stages.get(output).ok().map(|stage| stage.0.recents.len()) else {
+                    continue;
+                };
+                if switcher.active && switcher.output != Some(output) {
+                    continue;
+                }
                 let was_active = switcher.active;
-                if switcher.step(*modifier, *backwards, count, InputKind::Keyboard) && !was_active {
+                if switcher.step(*modifier, *backwards, count, InputKind::Keyboard, output)
+                    && !was_active
+                {
                     ops.push(Op::ArmTimer(
                         TimerKey::SwitcherShow,
                         crate::switcher::Switcher::quick_press_delay(),
@@ -851,8 +856,8 @@ pub fn ingest_switcher(
                 }
             }
             SwitcherMsg::Release { modifier } => {
-                if let Some(index) = switcher.release(*modifier)
-                    && let Some((output, _)) = stages.iter_mut().next()
+                if let Some((output, index)) = switcher.release(*modifier)
+                    && stages.get(output).is_ok()
                 {
                     stage_cmds.write(StageCmd::SelectRecent { output, index });
                 }

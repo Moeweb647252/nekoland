@@ -45,6 +45,15 @@ pub struct OutputInfo {
     pub internal: bool,
 }
 
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ActiveOutput(pub Option<Entity>);
+
+impl ActiveOutput {
+    pub fn entity(self) -> Option<Entity> {
+        self.0
+    }
+}
+
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputDevices {
     pub touchscreens: BTreeMap<String, Entity>,

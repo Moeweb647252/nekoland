@@ -1,5 +1,6 @@
 //! Input-driven shell policy that does not depend on smithay (R-CRATE-1).
 
+mod active_output;
 mod decorations;
 mod ingest;
 mod input;
@@ -12,6 +13,7 @@ mod system;
 mod top_edge;
 mod ui_input;
 
+pub use active_output::*;
 pub use decorations::*;
 pub use ingest::*;
 pub use input::*;
@@ -578,6 +580,8 @@ mod tests {
             .unwrap()
             .0
             .activate_single(second);
+        app.world_mut()
+            .insert_resource(crate::components::ActiveOutput(Some(output)));
         app.world_mut().write_message(SwitcherMsg::Step {
             modifier: SwitcherModifier::Alt,
             backwards: false,
@@ -619,6 +623,8 @@ mod tests {
             .unwrap()
             .0
             .activate_single(second);
+        app.world_mut()
+            .insert_resource(crate::components::ActiveOutput(Some(output)));
         app.world_mut().write_message(KeyPress {
             keysym: 0xff09,
             pressed: true,
