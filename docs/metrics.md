@@ -1325,3 +1325,25 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-36 第三阶段：顶栏窗口入口 — 2026-12-07
+
+- 目标：07 §4 规定顶栏左侧依次是系统、应用、窗口；当前 `menu_order` 不生成
+  `Window`，顶栏也没有窗口入口。
+- 实现：
+  - `menu_order` 在有应用时插入 `TopBarMenuKind::Window`；
+  - `nekoland-ui` 的顶栏在应用名之后绘制“窗口”，注册 `OpenWindowMenu`，
+    并支持悬停切换菜单；
+  - 菜单仍由 `front_window`/`windows_for_app` 提供内容。
+- 验证：
+  - shell `menu_order_follows_available_items` 断言顺序含 Window；
+  - `cargo test -p nekoland-ui --lib`：`8 passed`；
+  - m5 `top_bar_pointer_keyboard_and_outside_click_follow_menu_rules` 通过；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all
+    --check` 通过。
+- 合理性评估：
+  - Window 入口只在有前台应用时出现，和 spec 的“应用菜单：当前应用名称”并列；
+  - 菜单打开后 `menu_model` 仍用 `MenuAnchor` 查找 "window" widget 锚点，位置
+    跟随实际渲染。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

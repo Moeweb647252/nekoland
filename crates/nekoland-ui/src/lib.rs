@@ -214,6 +214,36 @@ pub fn paint_top_bar(
         {
             clicked.push(UiAction::OpenAppMenu);
         }
+        x = rect.right() + 4.0;
+    }
+
+    if state.app_name.is_some() {
+        let galley = p.layout_no_wrap("窗口".to_owned(), regular_font(m.bar_font), text);
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(galley.size().x + 18.0, h));
+        let (r, was_clicked) = item(
+            ui,
+            UiAction::OpenWindowMenu,
+            "top.window",
+            rect,
+            state.open_menu == Some(TopBarMenuKind::Window),
+        );
+        widget(widgets, rect, UiAction::OpenWindowMenu, "窗口");
+        p.galley(
+            Pos2::new(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            text,
+        );
+        focus_ring(&p, &r, rect, 6, t.accent);
+        if was_clicked {
+            clicked.push(UiAction::OpenWindowMenu);
+        }
+        if track_hover
+            && state.open_menu.is_some()
+            && state.open_menu != Some(TopBarMenuKind::Window)
+            && r.hovered()
+        {
+            clicked.push(UiAction::OpenWindowMenu);
+        }
     }
 
     let mut right = full.right() - 8.0;

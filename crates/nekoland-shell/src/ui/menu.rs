@@ -304,6 +304,7 @@ pub fn menu_order(
     let mut menus = vec![TopBarMenuKind::System];
     if has_app {
         menus.push(TopBarMenuKind::App);
+        menus.push(TopBarMenuKind::Window);
     }
     if ime_available {
         menus.push(TopBarMenuKind::Ime);
@@ -359,6 +360,7 @@ mod tests {
             vec![
                 TopBarMenuKind::System,
                 TopBarMenuKind::App,
+                TopBarMenuKind::Window,
                 TopBarMenuKind::Ime,
                 TopBarMenuKind::Battery,
             ]
