@@ -366,6 +366,12 @@ pub struct UpdateOutput {               // bin 持有，每轮复用；update() 
 
 - 渲染、命中测试、`dump`、拼界面块的 View，都通过 `world()` 读。
 - 每帧都要遍历的东西（按层级排好的窗口、layer、界面块），由 shell 提供只读遍历接口，bin 不自己建 `QueryState`。
+- 窗口的绘制顺序和命中顺序都取 `Shell::visible_window_order(output)`：
+  根窗口按 `(Stacking, Entity)` 排序，每棵 `ParentWindow` 子树紧跟在根之后，
+  同一层按同样的键排序；子窗口必须和根在同一个输出上、已映射。
+  绘制按返回顺序从底到顶，命中从顶到底反向遍历。`Single` / `Split` 的根集合
+  只来自舞台，子树仍然按 `ParentWindow` 展开；`Canvas` 的根不含任何带
+  `ParentWindow` 的窗口，避免同一个子窗口被画两次。
 - bin 不自己判断 `Changed`：`update()` 结束时 tracker 已经清掉，bin 读到的都是“没变”。变化由 `ExportSet` 在 `update()` 里整理进 `UpdateOutput`。
 
 **测试**：策略的集成测试只用 `Shell` 的公开接口（`send`、上表的方法、`update`），不需要 smithay。
