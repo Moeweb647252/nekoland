@@ -908,7 +908,7 @@ fn handle_osk_actions(
         }
         UiAction::OskKey(key) => {
             let outcome = osk.release_key(key, std::time::Duration::ZERO);
-            ops.push(Op::Osk(crate::ops::OskOp::Outcome(outcome)));
+            ops.push(Op::Osk(message.output, crate::ops::OskOp::Outcome(outcome)));
             true
         }
         UiAction::OskAlternate(index) => {
@@ -916,9 +916,10 @@ fn handle_osk_actions(
             if let Some(popup) = osk.alternate.take()
                 && let Some(option) = popup.options.get(index)
             {
-                ops.push(Op::Osk(crate::ops::OskOp::Outcome(
-                    crate::osk::OskOutcome::Commit(option.clone()),
-                )));
+                ops.push(Op::Osk(
+                    message.output,
+                    crate::ops::OskOp::Outcome(crate::osk::OskOutcome::Commit(option.clone())),
+                ));
             }
             true
         }

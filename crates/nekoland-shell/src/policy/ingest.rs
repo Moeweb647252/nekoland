@@ -1054,15 +1054,18 @@ pub fn timer_input(
                 }
             }
             TimerKey::KeyRepeat => {
-                let backspace = osk.touches.values().any(|touch| {
+                let backspace = osk.touches.values().find(|touch| {
                     touch.key.is_some_and(|key| {
                         matches!(osk.action(key), Some(crate::osk::OskKeyAction::Backspace))
                     })
                 });
-                if backspace {
-                    ops.push(Op::Osk(crate::ops::OskOp::Outcome(
-                        crate::osk::OskOutcome::KeyTap("BackSpace".to_owned()),
-                    )));
+                if let Some(touch) = backspace {
+                    ops.push(Op::Osk(
+                        touch.output,
+                        crate::ops::OskOp::Outcome(crate::osk::OskOutcome::KeyTap(
+                            "BackSpace".to_owned(),
+                        )),
+                    ));
                     let rate = config.0.input.keyboard.repeat_rate.max(1) as u64;
                     ops.push(Op::ArmTimer(
                         TimerKey::KeyRepeat,

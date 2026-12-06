@@ -135,12 +135,9 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::Dbus(request) => {
                 crate::dbus::send(state, dbus_request(request));
             }
-            nekoland_shell::ops::Op::Osk(op) => match op {
+            nekoland_shell::ops::Op::Osk(output, op) => match op {
                 nekoland_shell::ops::OskOp::Outcome(outcome) => {
-                    let output = state.outputs.first().map(|(entity, _)| *entity);
-                    if let Some(output) = output {
-                        crate::bridge::apply_osk_outcome(state, output, outcome);
-                    }
+                    crate::bridge::apply_osk_outcome(state, output, outcome);
                 }
                 nekoland_shell::ops::OskOp::SaveState(saved) => {
                     if let Some(path) = crate::osk_state::state_path()

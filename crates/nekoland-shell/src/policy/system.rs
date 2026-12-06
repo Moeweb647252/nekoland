@@ -190,6 +190,7 @@ pub fn apply_osk_commands(
     mut commands: MessageReader<OskCmd>,
     mut osk: ResMut<crate::osk::Osk>,
     mut ops: ResMut<PendingOps>,
+    active: Res<crate::components::ActiveOutput>,
 ) {
     for command in commands.read() {
         match command {
@@ -205,7 +206,10 @@ pub fn apply_osk_commands(
             OskCmd::Toggle => osk.manual_toggle(),
             OskCmd::SetForm(form) => {
                 if osk.set_form(*form) {
-                    ops.push(Op::Osk(crate::ops::OskOp::SaveState(osk.state())));
+                    ops.push(Op::Osk(
+                        active.0.unwrap_or(Entity::PLACEHOLDER),
+                        crate::ops::OskOp::SaveState(osk.state()),
+                    ));
                 }
             }
             OskCmd::ToggleFormPicker => {

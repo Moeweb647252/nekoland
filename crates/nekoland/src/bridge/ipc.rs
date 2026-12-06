@@ -810,19 +810,25 @@ impl Nekoland {
     }
 
     fn dump_osk(&self, osk: &nekoland_shell::osk::Osk) -> serde_json::Value {
-        let geometry = self.outputs.first().and_then(|(entity, _)| {
-            self.shell.world().get::<OutputMode>(*entity).map(|mode| {
-                nekoland_shell::osk::geometry(
-                    ShellRect::new(
-                        0.0,
-                        0.0,
-                        mode.logical_size().width,
-                        mode.logical_size().height,
-                    ),
-                    osk,
-                )
-            })
-        });
+        let geometry = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::components::ActiveOutput>()
+            .and_then(|active| active.0)
+            .or_else(|| self.outputs.first().map(|(entity, _)| *entity))
+            .and_then(|entity| {
+                self.shell.world().get::<OutputMode>(entity).map(|mode| {
+                    nekoland_shell::osk::geometry(
+                        ShellRect::new(
+                            0.0,
+                            0.0,
+                            mode.logical_size().width,
+                            mode.logical_size().height,
+                        ),
+                        osk,
+                    )
+                })
+            });
         serde_json::json!({
             "visible": osk.visible,
             "mode": format!("{:?}", osk.mode),

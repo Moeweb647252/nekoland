@@ -132,7 +132,7 @@ pub enum Op {
     SetBacklight(f32),
     SetVolume(f64),
     Dbus(DbusRequest),
-    Osk(OskOp),
+    Osk(Entity, OskOp),
     SetPower(PowerState),
     StartLocker,
     RotateOutput {

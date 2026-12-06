@@ -1419,3 +1419,28 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## F-26 收口：OSK 动作携带产生它的输出 — 2026-12-07
+
+- 问题：`Op::Osk(OskOp::Outcome)` 不带输出，bin 执行时取
+  `state.outputs.first()`；在第二块屏上按键时，文本/按键会落到首输出。
+  同一问题也影响 `dump_osk` 的几何计算和 KeyRepeat 的 Backspace。
+- 实现：
+  - spec 02 §5、08 §4 把 `Op::Osk` 改成 `Osk(Entity, OskOp)`；
+  - OSK 触摸按 `touch.output` 写 Op；`UiActionMsg` 按 `message.output` 写；
+  - KeyRepeat 从按住 Backspace 的 OSK 触点取输出；
+  - `OskCmd::SetForm` 的 SaveState 取 `ActiveOutput`；
+  - bin 的 `apply_op_list` 直接用 Op 携带的输出；`dump_osk` 也按
+    `ActiveOutput` 取几何。
+- 验证：
+  - shell 新增 `key_outcome_carries_the_touch_output`；
+  - m4 八项全部通过（OSK 三种形态、Backspace repeat、敏感输入和
+    text-input commit）；
+  - m5 `network_password_uses_osk_and_reaches_network_manager` 通过；
+  - `cargo check --workspace --all-targets`、`cargo clippy --workspace
+    --all-targets -- -D warnings`、`cargo fmt --check` 通过。
+- 合理性评估：输出在产生 outcome 的一刻确定，bin 不再按首输出猜；
+  `SaveState` 是全局键盘状态，输出字段只占位，不参与写盘。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

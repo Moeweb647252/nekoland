@@ -208,19 +208,20 @@ pub fn end_osk_touches(
         if !state.valid {
             continue;
         }
+        let output = touch.output;
         if state.drag {
-            ops.push(Op::Osk(OskOp::SaveState(osk.state())));
+            ops.push(Op::Osk(output, OskOp::SaveState(osk.state())));
         } else if state.form_picker {
             if let Some(form) = state.form_choice {
                 osk.set_form(form);
-                ops.push(Op::Osk(OskOp::SaveState(osk.state())));
+                ops.push(Op::Osk(output, OskOp::SaveState(osk.state())));
             }
             osk.close_form_picker();
         } else if state.form_button {
             osk.toggle_form_picker();
         } else if let Some(key) = state.key {
             let outcome = osk.release_key(key, touch.time);
-            ops.push(Op::Osk(OskOp::Outcome(outcome)));
+            ops.push(Op::Osk(output, OskOp::Outcome(outcome)));
             ops.push(Op::DisarmTimer(TimerKey::KeyRepeat));
         } else if state.candidate {
             let screen = screen(&modes, touch.output);
@@ -346,5 +347,31 @@ mod tests {
         });
         app.update();
         assert!(app.world().resource::<Osk>().touches.is_empty());
+    }
+
+    #[test]
+    fn key_outcome_carries_the_touch_output() {
+        let (mut app, output, screen) = visible_osk_app();
+        let point = {
+            let osk = app.world().resource::<Osk>();
+            let visual = geometry(screen, osk);
+            key_center(&visual, 0)
+        };
+        for phase in [TouchPhase::Down, TouchPhase::Up] {
+            app.world_mut().write_message(OwnedTouch {
+                slot: TouchSlot(3),
+                phase,
+                pos: point,
+                output,
+                time: std::time::Duration::from_millis(10),
+                owner: crate::TouchOwner::Osk,
+            });
+            app.update();
+        }
+        let ops = app.world_mut().resource_mut::<PendingOps>().take();
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Op::Osk(entity, _) if *entity == output))
+        );
     }
 }
