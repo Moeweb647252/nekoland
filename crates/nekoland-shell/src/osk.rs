@@ -344,6 +344,7 @@ pub struct ImeEntry {
 
 #[derive(Resource, Debug, Clone)]
 pub struct Osk {
+    applied_config: Option<nekoland_config::OskConfig>,
     pub mode: nekoland_config::OskMode,
     pub form: OskForm,
     pub form_picker_open: bool,
@@ -388,6 +389,7 @@ impl Default for Osk {
         let library = OskLibrary::default();
         let layout = library.get("us").expect("builtin us layout").clone();
         Self {
+            applied_config: None,
             mode: nekoland_config::OskMode::Auto,
             form: OskForm::Floating,
             form_picker_open: false,
@@ -489,6 +491,7 @@ impl Osk {
     }
 
     pub fn apply_config(&mut self, config: &nekoland_config::Config) {
+        self.applied_config = Some(config.osk.clone());
         self.mode = config.osk.mode;
         self.default_layout = config.osk.layout.clone();
         self.height_landscape = config.osk.height_landscape;
@@ -1089,14 +1092,9 @@ pub fn candidate_window(bar_width: f64) -> usize {
     ((bar_width / 56.0).floor() as usize).clamp(1, 9)
 }
 
-pub fn apply_shell_config_system(
-    config: Res<ShellConfig>,
-    mut osk: ResMut<Osk>,
-    mut applied: Local<Option<nekoland_config::OskConfig>>,
-) {
-    if applied.as_ref() != Some(&config.0.osk) {
+pub fn apply_shell_config_system(config: Res<ShellConfig>, mut osk: ResMut<Osk>) {
+    if osk.applied_config.as_ref() != Some(&config.0.osk) {
         osk.apply_config(&config.0);
-        *applied = Some(config.0.osk.clone());
     }
 }
 
@@ -1375,5 +1373,48 @@ mod tests {
             column: 2,
         };
         assert!(osk.alternates_for(e).is_empty());
+    }
+
+    #[test]
+    fn shell_config_application_is_change_driven_and_keeps_user_state() {
+        use bevy_ecs::schedule::Schedule;
+        let mut world = World::new();
+        world.init_resource::<crate::ShellConfig>();
+        world.init_resource::<Osk>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(apply_shell_config_system);
+        let mut config = crate::config::Config::default();
+        config.osk.layout = "us-wide".to_owned();
+        *world.resource_mut::<crate::ShellConfig>() = crate::ShellConfig(config);
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<Osk>().layout.name, "us-wide");
+
+        {
+            let mut osk = world.resource_mut::<Osk>();
+            osk.form = OskForm::Docked;
+            osk.choose_layout();
+            osk.shift = true;
+            osk.layer = 1;
+        }
+        let config_before = world.resource::<crate::ShellConfig>().0.clone();
+        schedule.run(&mut world);
+        assert!(world.resource::<Osk>().shift);
+        assert_eq!(world.resource::<Osk>().layer, 1);
+
+        let mut config_after = config_before.clone();
+        config_after.ui.accent = "#123456".to_owned();
+        *world.resource_mut::<crate::ShellConfig>() = crate::ShellConfig(config_after);
+        schedule.run(&mut world);
+        assert!(world.resource::<Osk>().shift);
+        assert_eq!(world.resource::<Osk>().layer, 1);
+
+        let mut osk_config = config_before;
+        osk_config.osk.layout = "us".to_owned();
+        *world.resource_mut::<crate::ShellConfig>() = crate::ShellConfig(osk_config);
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<Osk>().layout.name, "us-wide");
+        assert_eq!(world.resource::<Osk>().default_layout, "us");
+        assert!(!world.resource::<Osk>().shift);
+        assert_eq!(world.resource::<Osk>().layer, 0);
     }
 }

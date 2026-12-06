@@ -596,10 +596,16 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.animation.damping_ratio <= 0.0 {
         return Err(invalid("animation.damping_ratio", "must be positive"));
     }
-    if config.osk.height_landscape <= 0.0 || config.osk.height_landscape >= 1.0 {
+    if !config.osk.height_landscape.is_finite()
+        || config.osk.height_landscape <= 0.0
+        || config.osk.height_landscape >= 1.0
+    {
         return Err(invalid("osk.height_landscape", "must be between 0 and 1"));
     }
-    if config.osk.height_portrait <= 0.0 || config.osk.height_portrait >= 1.0 {
+    if !config.osk.height_portrait.is_finite()
+        || config.osk.height_portrait <= 0.0
+        || config.osk.height_portrait >= 1.0
+    {
         return Err(invalid("osk.height_portrait", "must be between 0 and 1"));
     }
     if config.power.dim_after > config.power.off_after && config.power.off_after != 0 {
@@ -734,6 +740,12 @@ long_press_ms = 500
                 error,
                 ConfigError::InvalidValue { ref field, .. } if field == "osk.height_portrait"
             ));
+        }
+        for value in ["NaN", "inf", "-inf"] {
+            let text = format!("[osk]\nheight_landscape = {value}");
+            parse(&text).expect_err("non-finite OSK height must fail");
+            let text = format!("[osk]\nheight_portrait = {value}");
+            parse(&text).expect_err("non-finite OSK height must fail");
         }
     }
 }

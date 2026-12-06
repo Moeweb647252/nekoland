@@ -1212,3 +1212,31 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-27：OSK 配置快照与 NaN 校验 — 2026-12-07
+
+- 目标：OSK 配置的应用状态不再藏在 `Local` 里；`ShellConfig` 和上次应用的
+  `OskConfig` 都没变时跳过重放，保持用户的 shift/layer/form 状态；配置校验
+  拒绝非有限高度。
+- 实现：
+  - `Osk` 增加私有的 `applied_config: Option<OskConfig>` 快照，`apply_config`
+    时写入；
+  - `apply_shell_config_system` 只比较快照，不依赖 system 私有的 `Local`；
+    首次运行因为快照为 `None` 一定会应用；
+  - `nekoland-config` 的 OSK 高度校验加 `is_finite()`。
+- 验证：
+  - 新增 `shell_config_application_is_change_driven_and_keeps_user_state`：
+    首轮应用 `us-wide`；只改无关的 accent 时不重置 shift/layer；再改 OSK
+    配置时重新应用并重置按键状态；
+  - `invalid_osk_heights_are_reported` 增加 `NaN`/`inf`/`-inf` 的拒绝断言；
+  - `cargo test -p nekoland-shell --lib`：`180 passed`；
+  - `cargo test -p nekoland-config`：`11 passed`；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all
+    --check` 通过。
+- 合理性评估：
+  - 快照字段随 `Osk` 资源走，其他 system/测试可以观察，不需要跨 system 的
+    隐式 `Local` 状态；`Option` 区分“从未应用”和“应用了默认值”。
+  - 比较粒度是 `OskConfig` 而不是整个 `ShellConfig`，无关配置变化不会重置
+    屏幕键盘。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
