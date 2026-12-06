@@ -3634,6 +3634,114 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_split_title_bar_to_the_top_restores_instead_of_fullscreen() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(40.0, 80.0, 340.0, 300.0));
+        let second = canvas_window(&mut shell, output, Rect::new(420.0, 80.0, 340.0, 300.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .split(
+                first,
+                second,
+                crate::stage::Ratio::ONE_HALF,
+                Rect::new(0.0, 0.0, 800.0, 600.0),
+                |_| 0.0,
+            )
+            .unwrap();
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        let title = {
+            let rect = shell.world().get::<LayoutRect>(first).unwrap().0;
+            Point::new(rect.x + rect.width * 0.5, rect.y + 8.0)
+        };
+        let start = title;
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Down,
+            start,
+            output,
+            0,
+        ));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Motion,
+            Point::new(start.x, 4.0),
+            output,
+            100,
+        ));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            shell
+                .world()
+                .get::<SnapPreview>(first)
+                .is_some_and(|preview| preview.maximized),
+            "dragging to the top edge must show the maximize preview first"
+        );
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Split { .. }
+        ));
+        shell.send(owned_touch(
+            1,
+            crate::gesture::TouchPhase::Up,
+            Point::new(start.x, 4.0),
+            output,
+            200,
+        ));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Single(window) if window == first
+        ));
+    }
+
+    #[test]
+    fn leaving_split_does_not_enable_a_stale_fullscreen_request() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 400.0, 400.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 0.0, 400.0, 400.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .split(
+                first,
+                second,
+                crate::stage::Ratio::ONE_HALF,
+                Rect::new(0.0, 0.0, 800.0, 600.0),
+                |_| 0.0,
+            )
+            .unwrap();
+        shell.send(crate::policy::ClientMsg::FullscreenRequest(first, true));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(shell.world().get::<WantsFullscreen>(first).is_none());
+
+        shell.send(crate::policy::StageCmd::LeaveSplit {
+            output,
+            keep: first,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let states = shell
+            .world()
+            .get::<TargetStates>(first)
+            .copied()
+            .unwrap_or_default();
+        assert!(!states.fullscreen);
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Single(window) if window == first
+        ));
+    }
+
+    #[test]
     fn split_windows_get_tiled_edge_states() {
         let (mut shell, output) = output_shell();
         let first = canvas_window(&mut shell, output, Rect::new(40.0, 80.0, 340.0, 300.0));
