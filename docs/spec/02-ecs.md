@@ -202,6 +202,7 @@ pub enum TouchOwner {             // touch_owner / pointer_owner 的结果（§6
 }
 pub struct OwnedPointer { /* 指针在内置界面上的移动、点击、滚轮 */ }
 pub struct PointerAt { pub output: Entity, pub pos: Point64 } // 指针每次移动都写，不论归谁；一轮只看最后一条。shell 用它判断顶边停留（05 §6）
+pub struct InputCmd { /* 内部输入命令，带 output；由 bin 注入，见 05 §1 */ }
 pub enum KeyOwner {               // key_owner 的结果（§6），对应 05 §5 filter 的第 2 到 4 步
     Client,                       // 往下走：查快捷键绑定，没命中就转发给焦点客户端
     LockSurface,                  // 会话锁定：只转发给锁屏 surface

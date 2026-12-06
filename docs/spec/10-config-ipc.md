@@ -176,7 +176,7 @@ child_log = ""               # 子进程输出写到这个文件；留空就丢�
 
 | 命令 | 参数 |
 |---|---|
-| `inject touch` | `down <slot> <x> <y>`、`motion <slot> <x> <y>`、`up <slot>`、`frame`、`cancel`。坐标是输出本地的逻辑坐标，可以加 `--output` |
+| `inject touch` | `down <slot> <x> <y>`、`motion <slot> <x> <y>`、`up <slot>`、`frame`、`cancel`。坐标是输出本地的逻辑坐标，可以加 `--output`；wire type 带目标输出，不合法时拒绝 |
 | `inject key` | keysym 名称或 keycode，再加 `press`、`release` 或 `tap` |
 | `inject pointer` | `motion <x> <y>`、`button <名称> press/release`（名称是 `left`、`right`、`middle`）、`axis <dx> <dy>`、`swipe-begin <手指数>`、`swipe-update <dx> <dy>`、`swipe-end`、`swipe-cancel` |
 | `inject tablet` | `proximity-in <x> <y>`、`motion <x> <y> <压力> <倾角X> <倾角Y>`、`tip-down`、`tip-up`、`button <按钮> press/release`、`proximity-out` |
