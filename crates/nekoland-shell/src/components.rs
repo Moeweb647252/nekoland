@@ -271,6 +271,14 @@ pub struct ActivationToken(pub u64);
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParentWindow(pub Entity);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParentChange {
+    #[default]
+    Keep,
+    Clear,
+    Set(Entity),
+}
+
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modal;
 

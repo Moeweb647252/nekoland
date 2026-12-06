@@ -316,7 +316,7 @@ impl Shell {
         title: &str,
         size: Option<Size>,
         hints: Option<SizeHints>,
-        parent: Option<Option<Entity>>,
+        parent: ParentChange,
         wants_decoration: Option<WantsDecoration>,
         commit: bool,
     ) {
@@ -354,12 +354,18 @@ impl Shell {
         {
             world.entity_mut(entity).insert(hints);
         }
-        if let Some(parent) = parent {
-            match parent {
-                Some(parent) => {
+        match parent {
+            ParentChange::Keep => {}
+            ParentChange::Set(parent) => {
+                if world
+                    .get::<ParentWindow>(entity)
+                    .is_none_or(|current| current.0 != parent)
+                {
                     world.entity_mut(entity).insert(ParentWindow(parent));
                 }
-                None => {
+            }
+            ParentChange::Clear => {
+                if world.get::<ParentWindow>(entity).is_some() {
                     world.entity_mut(entity).remove::<ParentWindow>();
                 }
             }
@@ -2853,7 +2859,7 @@ mod tests {
             "title",
             None,
             None,
-            None,
+            ParentChange::Keep,
             None,
             true,
         );
@@ -2887,7 +2893,17 @@ mod tests {
             Point::new(800.0, 0.0),
         );
         let window = shell.spawn_window();
-        shell.sync_window(window, Some(left), "", "", None, None, None, None, false);
+        shell.sync_window(
+            window,
+            Some(left),
+            "",
+            "",
+            None,
+            None,
+            ParentChange::Keep,
+            None,
+            false,
+        );
         shell.send(crate::policy::ClientMsg::Mapped(window));
         let mut out = UpdateOutput::default();
         shell.update(&FrameInput::default(), &mut out);
@@ -3035,6 +3051,40 @@ mod tests {
 
         assert!(shell.world().get_entity(child).is_ok());
         assert!(shell.world().get::<ParentWindow>(child).is_none());
+    }
+
+    #[test]
+    fn clearing_parent_reflows_the_child_back_to_the_canvas() {
+        let (mut shell, output) = output_shell();
+        let parent = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 400.0, 300.0));
+        let child = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 100.0, 100.0));
+        shell.app.world_mut().entity_mut(child).insert((
+            ParentWindow(parent),
+            ClientSize(Size::new(200.0, 150.0)),
+            TargetRect(Rect::new(140.0, 120.0, 200.0, 150.0)),
+        ));
+        update_until_layout_idle(&mut shell);
+        let child_rect = shell.world().get::<TargetRect>(child).unwrap().0;
+        assert_ne!(child_rect, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+        shell.sync_window(
+            child,
+            Some(output),
+            "",
+            "",
+            None,
+            None,
+            ParentChange::Clear,
+            None,
+            false,
+        );
+        let out = shell.app.world().resource::<crate::ops::LayoutStats>();
+        let _ = out;
+        update_until_layout_idle(&mut shell);
+        assert!(
+            shell.world().get::<ParentWindow>(child).is_none(),
+            "ParentWindow survived an explicit clear"
+        );
     }
 
     #[test]

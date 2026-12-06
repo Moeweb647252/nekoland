@@ -20,6 +20,7 @@ pub fn window_layout_changed(
     viewports: Query<Entity, Changed<CanvasViewport>>,
     areas: Query<Entity, Changed<WorkArea>>,
     modes: Query<Entity, Changed<OutputMode>>,
+    mut removed_parents: RemovedComponents<ParentWindow>,
     windows: Query<
         Entity,
         Or<(
@@ -32,6 +33,9 @@ pub fn window_layout_changed(
         )>,
     >,
 ) -> bool {
+    if removed_parents.read().next().is_some() {
+        return true;
+    }
     !(stages.is_empty()
         && viewports.is_empty()
         && areas.is_empty()

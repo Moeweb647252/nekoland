@@ -374,8 +374,17 @@ impl XdgShellHandler for Nekoland {
         let entity = self.shell.spawn_window();
         self.handles.windows.insert(entity, window);
         self.handles.toplevels.insert(entity, surface.clone());
-        self.shell
-            .sync_window(entity, Some(output), "", "", None, None, None, None, false);
+        self.shell.sync_window(
+            entity,
+            Some(output),
+            "",
+            "",
+            None,
+            None,
+            nekoland_shell::components::ParentChange::Keep,
+            None,
+            false,
+        );
         runtime::set_surface_entity(surface.wl_surface(), entity);
         smithay::wayland::compositor::add_pre_commit_hook::<Nekoland, _>(
             surface.wl_surface(),

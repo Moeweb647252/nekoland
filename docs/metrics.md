@@ -1005,3 +1005,23 @@ accept/read/flush 轮次不算空闲唤醒。
   - 输出是事件字段而不是全局查找结果，后续命中、手势和焦点都不需要再猜“这是哪块屏”。
   - `ActiveOutput` 仍然只由明确操作更新；hover/键盘不更新，和 05 §1 一致。
   - 多输出触摸取消不再清空其它输出的 slot；真实设备取消和 IPC 取消共用同一条路径。
+
+## 设计重构 F-15：清除 xdg parent — 2026-12-06
+
+- 目标：`xdg_toplevel.set_parent(NULL)` 真正移除 `ParentWindow`，不再被当成
+  “保持不变”；父窗口销毁时仍清理子窗口引用。
+- 实现：
+  - 新增 `components::ParentChange::{Keep, Clear, Set(Entity)}`，`Shell::sync_window`
+    不再用 `Option<Option<Entity>>`；
+  - `runtime::sync_window_info` 每次读 XDG pending parent，发送 `Set` 或 `Clear`；
+  - `window_layout_changed` 加 `RemovedComponents<ParentWindow>`，清除后立即重排；
+  - `dump` 的窗口项增加 `parent`，端到端测试可观察投影。
+- 验证：
+  - `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+    通过；
+  - `cargo test --workspace -- --test-threads=1` 通过；
+  - 新增 m2 `clearing_the_xdg_parent_removes_the_parent_window_projection`；
+  - 新增 shell `clearing_parent_reflows_the_child_back_to_the_canvas`。
+- 合理性评估：
+  - parent 的三种状态在类型里显式表达，不再有“外层 None 到底是没变还是要清除”
+    的歧义；清除和设置都只在实际值变化时写组件，保留 R-STATE-1。

@@ -56,13 +56,8 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
     });
     let parent_entity = parent
         .and_then(|surface| surface_entity(&surface))
-        .filter(|parent| {
-            state
-                .shell
-                .world()
-                .get::<ParentWindow>(entity)
-                .is_none_or(|current| current.0 != *parent)
-        });
+        .map(ParentChange::Set)
+        .unwrap_or(ParentChange::Clear);
     state.shell.sync_window(
         entity,
         Some(output_of(state, entity)),
@@ -70,7 +65,7 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
         &title,
         None,
         None,
-        parent_entity.map(Some),
+        parent_entity,
         None,
         false,
     );
@@ -129,7 +124,7 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         &title,
         None,
         hints,
-        None,
+        ParentChange::Keep,
         None,
         false,
     );
@@ -168,7 +163,7 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         &title,
         size,
         hints,
-        None,
+        ParentChange::Keep,
         None,
         true,
     );

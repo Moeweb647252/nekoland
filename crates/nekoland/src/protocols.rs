@@ -680,7 +680,7 @@ fn sync_decoration(
         &title,
         None,
         None,
-        None,
+        nekoland_shell::components::ParentChange::Keep,
         Some(wants),
         false,
     );

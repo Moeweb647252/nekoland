@@ -49,6 +49,7 @@ pub struct ToplevelConfig {
     pub fixed_size: bool,
     pub min_size: Option<(i32, i32)>,
     pub dialog: bool,
+    pub dialog_unparent_after_map: bool,
     pub modal: bool,
     pub dialog_color: [u8; 4],
     pub popup: bool,
@@ -86,6 +87,7 @@ impl Default for ToplevelConfig {
             fixed_size: false,
             min_size: None,
             dialog: false,
+            dialog_unparent_after_map: false,
             modal: false,
             dialog_color: [40, 80, 220, 255],
             popup: false,
@@ -199,6 +201,7 @@ struct State {
     dialog_xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
     dialog_buffer: Option<wl_buffer::WlBuffer>,
     dialog_configured: bool,
+    dialog_unparented: bool,
     modal_dialog: Option<xdg_dialog_v1::XdgDialogV1>,
     popup_surface: Option<wl_surface::WlSurface>,
     popup_xdg: Option<(xdg_surface::XdgSurface, xdg_popup::XdgPopup)>,
@@ -265,6 +268,7 @@ impl ToplevelClient {
             dialog_xdg: None,
             dialog_buffer: None,
             dialog_configured: false,
+            dialog_unparented: false,
             modal_dialog: None,
             popup_surface: None,
             popup_xdg: None,
@@ -727,6 +731,13 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                 {
                     surface.attach(Some(buffer), 0, 0);
                     surface.commit();
+                }
+                if state.config.dialog_unparent_after_map
+                    && !state.dialog_unparented
+                    && let Some((_, dialog)) = state.dialog_xdg.as_ref()
+                {
+                    state.dialog_unparented = true;
+                    dialog.set_parent(None);
                 }
             } else {
                 state.configured = true;
@@ -1230,6 +1241,7 @@ pub fn main() -> anyhow::Result<()> {
                 config.min_size = Some((width.parse()?, height.parse()?));
             }
             "--dialog" => config.dialog = true,
+            "--dialog-unparent-after-map" => config.dialog_unparent_after_map = true,
             "--modal" => config.modal = true,
             "--popup" => config.popup = true,
             "--fullscreen" => config.fullscreen = true,

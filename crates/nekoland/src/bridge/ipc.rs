@@ -1111,17 +1111,19 @@ fn dump_windows(world: &bevy_ecs::prelude::World) -> Vec<serde_json::Value> {
             &OnOutput,
             Option<&TargetRect>,
             Option<&LayoutRect>,
+            Option<&nekoland_shell::components::ParentWindow>,
             &TargetStates,
         ), (With<nekoland_shell::components::Window>, Without<Unmapped>)>()
         .map(|mut query| {
             query
                 .iter(world)
-                .map(|(entity, app, output, target, layout, states)| {
+                .map(|(entity, app, output, target, layout, parent, states)| {
                     serde_json::json!({
                         "id": entity.to_bits(),
                         "app_id": app.app_id,
                         "title": app.title,
                         "output": output.0.to_bits(),
+                        "parent": parent.map(|parent| parent.0.to_bits()),
                         "target": target.map(|rect| Rect::new(
                             rect.0.x as i32,
                             rect.0.y as i32,

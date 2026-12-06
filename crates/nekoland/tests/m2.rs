@@ -1751,6 +1751,61 @@ fn parented_dialog_is_centered_and_rendered_above_parent() {
 }
 
 #[test]
+fn clearing_the_xdg_parent_removes_the_parent_window_projection() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.unparent",
+                "--dialog",
+                "--dialog-unparent-after-map",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.unparent.dialog")
+        })
+        .unwrap();
+    let dialog_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.unparent.dialog")
+        .unwrap()
+        .id;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let dump = compositor.dump().unwrap();
+        let dialog = dump["windows"].as_array().and_then(|windows| {
+            windows
+                .iter()
+                .find(|window| window["id"].as_u64() == Some(dialog_id))
+        });
+        if let Some(dialog) = dialog {
+            if dialog["parent"].is_null() {
+                break;
+            }
+            assert!(
+                dialog["parent"].as_u64().is_some(),
+                "dialog parent projection was not set before it was cleared: {dialog}"
+            );
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dialog kept its ParentWindow after set_parent(NULL): {dump}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
 fn popup_is_positioned_and_rendered() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let client = common::ensure_testclient().unwrap();
