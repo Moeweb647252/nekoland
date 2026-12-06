@@ -1066,3 +1066,32 @@ accept/read/flush 轮次不算空闲唤醒。
   - 缩略图、layer、UI 各自的层级不变；本项只改应用窗口树。
   - 残留风险：title bar 的 `UiSurface` 仍按窗口实体单独查询，但它现在在同一
     棵树的反向遍历里先于根内容判定，不会遮挡子窗口。
+
+## 设计重构 F-04：Split 成员离开时保留搭档 — 2026-12-07
+
+- 目标：`RecentItem::Split` 只能表示“这两个窗口当前成对出现”。当其中一个
+  被单独激活、移出分屏或关闭时，另一个窗口必须回到 `Single` 的 MRU 位置，
+  不能从历史里消失，也不能顶替被操作的那个窗口。
+- 实现：
+  - `activate_single` / `focus_floating` 统一走 `promote_recent`：从 Split 中
+    取一个成员时，先在原位把搭档还原成 `Single`，再把被取的窗口放到 MRU 最前；
+  - `take_recent` 被 `split` 用来组成新的 Split 时，同样原位还原旧搭档，并返回
+    真正被取走的实体；修复之前“拆 a 时返回 b”的错误；
+  - `remove` 不再对包含目标的 Split 整项删除，而是原位替换成另一个成员；
+    真正关闭的 `Single` 才删除。
+- 验证：
+  - 新增 `closing_a_split_member_keeps_the_other_member_in_mru`
+    （原实现下失败：只剩第三个窗口）；
+  - 新增 `splitting_an_existing_split_keeps_its_partner_in_mru`
+    （原实现下失败：旧搭档被丢掉）；
+  - 新增 `activating_a_split_member_splits_it_out_without_losing_the_partner`
+    （原实现下失败：`Single(a)` 仍停留在 Split 项里）；
+  - `cargo test -p nekoland-shell --lib`：`175 passed`。
+- 合理性评估：
+  - MRU 现在始终是 `Single` 链加至多一个当前 `Split` 项；离开 Split 的所有
+    路径（激活、重新分屏、关闭、退出分屏）都收敛到同一条还原规则。
+  - `RecentItem::Split` 的表示方式没变，窗口列表和缩略图仍按现有分组展示；
+    等后续要支持“历史里的多个分屏组”时再评估是否改成更一般的分组模型。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

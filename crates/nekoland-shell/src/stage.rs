@@ -192,12 +192,7 @@ impl Stage {
     }
 
     pub fn activate_single(&mut self, entity: Entity) {
-        if let Some(position) = self.recents.iter().position(|item| item.contains(entity)) {
-            let item = self.recents.remove(position);
-            self.recents.insert(0, item);
-        } else {
-            self.recents.insert(0, RecentItem::Single(entity));
-        }
+        self.promote_recent(entity);
         self.mode = StageMode::Single(entity);
     }
 
@@ -281,12 +276,7 @@ impl Stage {
     }
 
     pub fn focus_floating(&mut self, entity: Entity) {
-        if let Some(position) = self.recents.iter().position(|item| item.contains(entity)) {
-            let item = self.recents.remove(position);
-            self.recents.insert(0, item);
-        } else {
-            self.recents.insert(0, RecentItem::Single(entity));
-        }
+        self.promote_recent(entity);
         self.mode = StageMode::Canvas;
     }
 
@@ -412,15 +402,29 @@ impl Stage {
             return match self.recents.remove(position) {
                 RecentItem::Single(window) => window,
                 RecentItem::Split { first, second, .. } => {
-                    if first == entity {
-                        second
-                    } else {
-                        first
-                    }
+                    let other = if first == entity { second } else { first };
+                    self.recents.insert(position, RecentItem::Single(other));
+                    entity
                 }
             };
         }
         entity
+    }
+
+    /// Moves `entity` to the front of the MRU. If it was part of a split,
+    /// restores the other member as a `Single` at the split's old position,
+    /// so taking one window out never loses its partner from the history.
+    fn promote_recent(&mut self, entity: Entity) {
+        if let Some(position) = self.recents.iter().position(|item| item.contains(entity)) {
+            match self.recents.remove(position) {
+                RecentItem::Single(_) => {}
+                RecentItem::Split { first, second, .. } => {
+                    let other = if first == entity { second } else { first };
+                    self.recents.insert(position, RecentItem::Single(other));
+                }
+            }
+        }
+        self.recents.insert(0, RecentItem::Single(entity));
     }
 
     pub fn previous_app(&mut self) {
@@ -452,7 +456,23 @@ impl Stage {
     }
 
     pub fn remove(&mut self, entity: Entity) {
-        self.recents.retain(|item| !item.contains(entity));
+        let mut index = 0;
+        while index < self.recents.len() {
+            if !self.recents[index].contains(entity) {
+                index += 1;
+                continue;
+            }
+            match self.recents[index].clone() {
+                RecentItem::Single(_) => {
+                    self.recents.remove(index);
+                }
+                RecentItem::Split { first, second, .. } => {
+                    let other = if first == entity { second } else { first };
+                    self.recents[index] = RecentItem::Single(other);
+                    index += 1;
+                }
+            }
+        }
         let switched = match &self.mode {
             StageMode::Single(window) if *window == entity => Some(self.next_after_close()),
             StageMode::Split { first, second, .. } if *first == entity => {
@@ -828,6 +848,108 @@ mod tests {
         };
         stage.remove(b);
         assert_eq!(stage.mode, StageMode::Single(a));
+    }
+
+    #[test]
+    fn closing_a_split_member_keeps_the_other_member_in_mru() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        stage
+            .split(a, b, Ratio::ONE_HALF, fit_area(), |_| 0.0)
+            .unwrap();
+
+        stage.remove(b);
+        assert_eq!(stage.mode, StageMode::Single(a));
+        assert_eq!(
+            stage.recents,
+            vec![RecentItem::Single(a), RecentItem::Single(c)],
+            "closing one split member must promote the survivor, not erase it from MRU"
+        );
+
+        stage.remove(a);
+        assert_eq!(stage.mode, StageMode::Single(c));
+    }
+
+    #[test]
+    fn splitting_an_existing_split_keeps_its_partner_in_mru() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        stage
+            .split(a, b, Ratio::ONE_HALF, fit_area(), |_| 0.0)
+            .unwrap();
+
+        stage
+            .split(a, c, Ratio::ONE_HALF, fit_area(), |_| 0.0)
+            .unwrap();
+        assert!(matches!(
+            stage.mode,
+            StageMode::Split {
+                first,
+                second,
+                focused: Side::First,
+                ..
+            } if first == a && second == c
+        ));
+        assert_eq!(
+            stage.recents,
+            vec![
+                RecentItem::Split {
+                    first: a,
+                    second: c,
+                    ratio: Ratio::ONE_HALF,
+                },
+                RecentItem::Single(b),
+            ],
+            "taking a member out of a previous split must restore the previous partner"
+        );
+    }
+
+    #[test]
+    fn activating_a_split_member_splits_it_out_without_losing_the_partner() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        stage
+            .split(a, b, Ratio::ONE_HALF, fit_area(), |_| 0.0)
+            .unwrap();
+
+        stage.activate_single(a);
+        assert_eq!(stage.mode, StageMode::Single(a));
+        assert_eq!(
+            stage.recents,
+            vec![
+                RecentItem::Single(a),
+                RecentItem::Single(b),
+                RecentItem::Single(c),
+            ]
+        );
+        stage.activate_single(b);
+        assert_eq!(stage.mode, StageMode::Single(b));
+        assert_eq!(
+            stage.recents,
+            vec![
+                RecentItem::Single(b),
+                RecentItem::Single(a),
+                RecentItem::Single(c),
+            ]
+        );
     }
 
     #[test]
