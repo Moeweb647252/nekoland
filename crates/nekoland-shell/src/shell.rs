@@ -642,6 +642,24 @@ impl Shell {
         TouchOwner::Stage
     }
 
+    /// Mapped windows on one output in paint order: roots first by
+    /// `(Stacking, Entity)`, then each root's subtree by the same key at
+    /// every depth. `ParentWindow` is the only hierarchy fact; children on
+    /// another output or still `Unmapped` are omitted, and cycles are cut.
+    pub fn visible_window_order(&self, output: Entity) -> Vec<Entity> {
+        let world = self.app.world();
+        let Some(stage) = world.get::<OutputStage>(output) else {
+            return Vec::new();
+        };
+        let roots = stage_root_windows(world, output, &stage.0.mode);
+        let mut ordered = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        for root in roots {
+            push_window_tree(world, output, root, &mut visited, &mut ordered);
+        }
+        ordered
+    }
+
     pub fn pointer_owner(&self, output: Entity, point: Point) -> TouchOwner {
         let world = self.app.world();
         let Some(mode) = world.get::<OutputMode>(output) else {
@@ -1027,58 +1045,11 @@ fn surface_layer(kind: crate::ui::SurfaceKind) -> u32 {
 }
 
 fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
-    let touchscreen = world
-        .get_resource::<crate::components::InputDevices>()
-        .is_some_and(|devices| {
-            devices
-                .touchscreens
-                .values()
-                .any(|mapped| *mapped == output)
-        });
-    let metrics = world
-        .get_resource::<crate::ShellConfig>()
-        .map(|config| {
-            crate::ui::UiMetrics::of(crate::ui::Density::resolve(&config.0, touchscreen, false))
-        })
-        .unwrap_or_else(|| crate::ui::UiMetrics::of(crate::ui::Density::Compact));
     let stage = world.get::<OutputStage>(output)?;
-    let mut windows: Vec<(Entity, u32)> = world
-        .try_query::<(Entity, &crate::components::OnOutput, &LayoutRect)>()
-        .map(|mut query| {
-            query
-                .iter(world)
-                .filter(|(entity, on, _)| {
-                    on.0 == output
-                        && world.get::<crate::components::Window>(*entity).is_some()
-                        && world.get::<crate::components::Unmapped>(*entity).is_none()
-                })
-                .filter(|(entity, _, _)| {
-                    stage.0.mode.windows().contains(entity)
-                        || matches!(&stage.0.mode, crate::stage::StageMode::Canvas)
-                })
-                .filter(|(_, _, rect)| {
-                    let edge = metrics.resize_edge as f64;
-                    rect.0.contains(point)
-                        || Rect::new(
-                            rect.0.x - edge,
-                            rect.0.y - edge,
-                            rect.0.width + edge * 2.0,
-                            rect.0.height + edge * 2.0,
-                        )
-                        .contains(point)
-                })
-                .map(|(entity, _, _)| {
-                    (
-                        entity,
-                        world
-                            .get::<Stacking>(entity)
-                            .map_or(0, |stacking| stacking.0),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    windows.sort_by_key(|(entity, stacking)| (*stacking, *entity));
+    let windows = stage_root_windows(world, output, &stage.0.mode)
+        .into_iter()
+        .flat_map(|root| window_tree(world, output, root))
+        .collect::<Vec<_>>();
     let title_bars: Vec<(Entity, Rect, Entity)> = world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
         .map(|mut query| {
@@ -1093,7 +1064,7 @@ fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchO
                 .collect()
         })
         .unwrap_or_default();
-    for (entity, _) in windows.into_iter().rev() {
+    for entity in windows.into_iter().rev() {
         let Some(rect) = world.get::<LayoutRect>(entity).map(|rect| rect.0) else {
             continue;
         };
@@ -1102,15 +1073,6 @@ fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchO
             .find(|(_, bar_rect, window)| *window == entity && bar_rect.contains(point))
         {
             return Some(title_bar_owner(*bar, *bar_rect, point));
-        }
-        let edge = metrics.resize_edge as f64;
-        let local = Point::new(point.x - rect.x, point.y - rect.y);
-        let resize = local.x <= edge
-            || local.y <= edge
-            || local.x >= rect.width - edge
-            || local.y >= rect.height - edge;
-        if resize {
-            return Some(TouchOwner::Stage);
         }
         if rect.contains(point) {
             return Some(TouchOwner::Client);
@@ -1131,6 +1093,84 @@ fn touch_on_divider(world: &World, output: Entity, point: Point) -> bool {
     };
     let vertical = area.0.height > area.0.width;
     crate::stage::divider_hit(area.0, *ratio, vertical, point)
+}
+
+fn stage_root_windows(
+    world: &World,
+    output: Entity,
+    mode: &crate::stage::StageMode,
+) -> Vec<Entity> {
+    match mode {
+        crate::stage::StageMode::Canvas => {
+            let mut roots = world
+                .try_query::<(Entity, &OnOutput, Option<&Stacking>)>()
+                .map(|mut query| {
+                    query
+                        .iter(world)
+                        .filter(|(entity, on, _)| {
+                            on.0 == output
+                                && world.get::<crate::components::Window>(*entity).is_some()
+                                && world.get::<ParentWindow>(*entity).is_none()
+                                && world.get::<Unmapped>(*entity).is_none()
+                                && world.get::<LayoutRect>(*entity).is_some()
+                        })
+                        .map(|(entity, _, stacking)| {
+                            (entity, stacking.map_or(0, |stacking| stacking.0))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            roots.sort_by_key(|(entity, stacking)| (*stacking, *entity));
+            roots.into_iter().map(|(entity, _)| entity).collect()
+        }
+        crate::stage::StageMode::Single(window) => vec![*window],
+        crate::stage::StageMode::Split { first, second, .. } => vec![*first, *second],
+        crate::stage::StageMode::Overview { .. } => Vec::new(),
+    }
+}
+
+fn window_tree(world: &World, output: Entity, root: Entity) -> Vec<Entity> {
+    let mut ordered = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    push_window_tree(world, output, root, &mut visited, &mut ordered);
+    ordered
+}
+
+fn push_window_tree(
+    world: &World,
+    output: Entity,
+    entity: Entity,
+    visited: &mut std::collections::HashSet<Entity>,
+    ordered: &mut Vec<Entity>,
+) {
+    if !visited.insert(entity) {
+        return;
+    }
+    let Some(on_output) = world.get::<OnOutput>(entity) else {
+        return;
+    };
+    if on_output.0 != output
+        || world.get::<crate::components::Window>(entity).is_none()
+        || world.get::<Unmapped>(entity).is_some()
+        || world.get::<LayoutRect>(entity).is_none()
+    {
+        return;
+    }
+    ordered.push(entity);
+    let mut children = world
+        .try_query::<(Entity, &ParentWindow, Option<&Stacking>)>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .filter(|(_, parent, _)| parent.0 == entity)
+                .map(|(child, _, stacking)| (child, stacking.map_or(0, |stacking| stacking.0)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    children.sort_by_key(|(child, stacking)| (*stacking, *child));
+    for (child, _) in children {
+        push_window_tree(world, output, child, visited, ordered);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1316,6 +1356,131 @@ mod tests {
         assert_eq!(
             shell.touch_owner(output, Point::new(200.0, 200.0), 0),
             TouchOwner::Client
+        );
+    }
+
+    #[test]
+    fn canvas_order_keeps_children_out_of_the_root_layer() {
+        let (mut shell, output) = output_shell();
+        let back = canvas_window(&mut shell, output, Rect::new(20.0, 20.0, 700.0, 500.0));
+        let front = canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        let child = shell.spawn_window();
+        shell
+            .app
+            .world_mut()
+            .entity_mut(child)
+            .remove::<Unmapped>()
+            .insert((
+                OnOutput(output),
+                ParentWindow(back),
+                LayoutRect(Rect::new(150.0, 150.0, 200.0, 160.0)),
+                Stacking(2),
+            ));
+        shell.app.world_mut().get_mut::<Stacking>(back).unwrap().0 = 1;
+        shell.app.world_mut().get_mut::<Stacking>(front).unwrap().0 = 3;
+
+        assert_eq!(
+            shell.visible_window_order(output),
+            vec![back, child, front],
+            "canvas roots must exclude children and append each subtree only after its root"
+        );
+    }
+
+    #[test]
+    fn single_and_split_hit_trees_include_descendants() {
+        for split in [false, true] {
+            let (mut shell, output) = output_shell();
+            let first = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 400.0, 400.0));
+            let second = canvas_window(&mut shell, output, Rect::new(400.0, 0.0, 400.0, 400.0));
+            let child = shell.spawn_window();
+            shell
+                .app
+                .world_mut()
+                .entity_mut(child)
+                .remove::<Unmapped>()
+                .insert((
+                    OnOutput(output),
+                    ParentWindow(first),
+                    LayoutRect(Rect::new(100.0, 100.0, 240.0, 160.0)),
+                    Stacking(5),
+                ));
+            let grandchild = shell.spawn_window();
+            shell
+                .app
+                .world_mut()
+                .entity_mut(grandchild)
+                .remove::<Unmapped>()
+                .insert((
+                    OnOutput(output),
+                    ParentWindow(child),
+                    LayoutRect(Rect::new(140.0, 140.0, 120.0, 90.0)),
+                    Stacking(6),
+                ));
+            {
+                let stage = &mut shell
+                    .app
+                    .world_mut()
+                    .get_mut::<OutputStage>(output)
+                    .unwrap()
+                    .0;
+                if split {
+                    stage
+                        .split(
+                            first,
+                            second,
+                            crate::stage::Ratio::ONE_HALF,
+                            Rect::new(0.0, 0.0, 800.0, 600.0),
+                            |_| 0.0,
+                        )
+                        .unwrap();
+                } else {
+                    stage.activate_single(first);
+                }
+            }
+
+            let expected = if split {
+                vec![first, child, grandchild, second]
+            } else {
+                vec![first, child, grandchild]
+            };
+            assert_eq!(
+                shell.visible_window_order(output),
+                expected,
+                "titled roots must carry their child hit/render tree"
+            );
+            assert_eq!(
+                shell.touch_owner(output, Point::new(190.0, 190.0), 0),
+                TouchOwner::Client,
+                "nested children covering the root must stay hittable"
+            );
+        }
+    }
+
+    #[test]
+    fn raising_a_child_keeps_the_root_tree_above_other_roots() {
+        let (mut shell, output) = output_shell();
+        let parent = canvas_window(&mut shell, output, Rect::new(20.0, 20.0, 700.0, 500.0));
+        let child = shell.spawn_window();
+        shell
+            .app
+            .world_mut()
+            .entity_mut(child)
+            .remove::<Unmapped>()
+            .insert((
+                OnOutput(output),
+                ParentWindow(parent),
+                LayoutRect(Rect::new(150.0, 150.0, 200.0, 160.0)),
+            ));
+        let other = canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 400.0, 300.0));
+        shell.app.world_mut().get_mut::<Stacking>(other).unwrap().0 = 9;
+
+        shell.send(crate::policy::ClientMsg::InteractedWith(child));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        assert_eq!(
+            shell.visible_window_order(output),
+            vec![other, parent, child],
+            "raising the parent root must also bring its subtree above later roots"
         );
     }
 

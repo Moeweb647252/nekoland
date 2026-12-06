@@ -1806,6 +1806,133 @@ fn clearing_the_xdg_parent_removes_the_parent_window_projection() {
 }
 
 #[test]
+fn background_parent_dialog_stays_hittable_below_a_front_root() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let parent_report = compositor.runtime_dir().join("stacking-parent-touch.txt");
+    let dialog_report = compositor.runtime_dir().join("stacking-dialog-touch.txt");
+    let mut parent = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.stack.parent",
+                "--dialog",
+                "--dialog-size",
+                "600x500",
+                "--dialog-color",
+                "0,255,0,255",
+                "--touch-report",
+                parent_report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.stack.parent.dialog")
+        })
+        .unwrap();
+    let mut front_client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.stack.front",
+                "--color",
+                "220,40,40,255",
+                "--touch-report",
+                dialog_report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.stack.front")
+        })
+        .unwrap();
+    let parent_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.stack.parent")
+        .unwrap()
+        .id;
+    let front_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.stack.front")
+        .unwrap()
+        .id;
+    let dialog_id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.stack.parent.dialog")
+        .unwrap()
+        .id;
+
+    compositor.msg(Command::Focus { id: parent_id }).unwrap();
+    for _ in 0..8 {
+        compositor.clock_advance(16).unwrap();
+    }
+    compositor.msg(Command::Focus { id: front_id }).unwrap();
+    for _ in 0..8 {
+        compositor.clock_advance(16).unwrap();
+    }
+
+    let windows = compositor
+        .wait_for(|windows| {
+            [
+                "neko.stack.parent",
+                "neko.stack.front",
+                "neko.stack.parent.dialog",
+            ]
+            .into_iter()
+            .all(|app_id| windows.iter().any(|window| window.app_id == app_id))
+        })
+        .unwrap();
+    let front_window = windows.iter().find(|window| window.id == front_id).unwrap();
+    let dialog = windows
+        .iter()
+        .find(|window| window.id == dialog_id)
+        .unwrap();
+    let x = front_window.rect.x as f64 + front_window.rect.width as f64 * 0.5;
+    let y = front_window.rect.y as f64 + front_window.rect.height as f64 * 0.5;
+    assert!(
+        x >= dialog.rect.x as f64
+            && x < (dialog.rect.x + dialog.rect.width) as f64
+            && y >= dialog.rect.y as f64
+            && y < (dialog.rect.y + dialog.rect.height) as f64,
+        "test geometry must put the front root over the background dialog: {windows:#?}"
+    );
+
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 0, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let dialog_text = std::fs::read_to_string(&dialog_report).unwrap_or_default();
+        let parent_text = std::fs::read_to_string(&parent_report).unwrap_or_default();
+        if dialog_text.lines().any(|line| line.starts_with("down ")) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background dialog did not receive the touch that passed through the front root: \
+             dialog={dialog_text:?} parent={parent_text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let _ = parent.kill();
+    let _ = parent.wait();
+    let _ = front_client.kill();
+    let _ = front_client.wait();
+}
+
+#[test]
 fn popup_is_positioned_and_rendered() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let client = common::ensure_testclient().unwrap();

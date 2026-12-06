@@ -51,6 +51,7 @@ pub struct ToplevelConfig {
     pub dialog: bool,
     pub dialog_unparent_after_map: bool,
     pub modal: bool,
+    pub dialog_size: (u32, u32),
     pub dialog_color: [u8; 4],
     pub popup: bool,
     pub popup_color: [u8; 4],
@@ -89,6 +90,7 @@ impl Default for ToplevelConfig {
             dialog: false,
             dialog_unparent_after_map: false,
             modal: false,
+            dialog_size: (320, 240),
             dialog_color: [40, 80, 220, 255],
             popup: false,
             popup_color: [240, 150, 20, 255],
@@ -635,8 +637,8 @@ impl State {
             self.modal_dialog = Some(xdg_dialog);
         }
         let mut config = self.config.clone();
-        config.width = 320;
-        config.height = 240;
+        config.width = self.config.dialog_size.0;
+        config.height = self.config.dialog_size.1;
         config.color = self.config.dialog_color;
         self.dialog_buffer = make_buffer(&shm, qh, &config);
         surface.commit();
@@ -1242,6 +1244,11 @@ pub fn main() -> anyhow::Result<()> {
             }
             "--dialog" => config.dialog = true,
             "--dialog-unparent-after-map" => config.dialog_unparent_after_map = true,
+            "--dialog-size" => {
+                let size = args.next().context("--dialog-size")?;
+                let (width, height) = size.split_once('x').context("WxH")?;
+                config.dialog_size = (width.parse()?, height.parse()?);
+            }
             "--modal" => config.modal = true,
             "--popup" => config.popup = true,
             "--fullscreen" => config.fullscreen = true,

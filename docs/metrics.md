@@ -1025,3 +1025,44 @@ accept/read/flush 轮次不算空闲唤醒。
 - 合理性评估：
   - parent 的三种状态在类型里显式表达，不再有“外层 None 到底是没变还是要清除”
     的歧义；清除和设置都只在实际值变化时写组件，保留 R-STATE-1。
+
+## 设计重构 F-31/F-34/F-40：统一子窗口树顺序 — 2026-12-07
+
+- 目标：渲染、指针/触摸命中、标题栏命中和焦点使用同一棵
+  `ParentWindow` 树；Canvas 根不重复绘制子窗口；Single/Split 的子对话框
+  和孙窗口可命中；视觉顺序与命中顺序严格互为反向。
+- 实现：
+  - `Shell::visible_window_order(output)` 作为唯一只读顺序：Canvas 根按
+    `(Stacking, Entity)` 排序且 `Without<ParentWindow>`；Single/Split 的根取
+    舞台；每个根先序展开后代，同层按同样的键排序；过滤 `Unmapped`、异输出，
+    并用 visited 集合切断父子环。
+  - `bridge/frame.rs` 的 `visible_windows` 只按该顺序组装 render handles；
+    删除旧的“根排一次 + 子窗口 append 到所有根末尾”双路径。
+  - `bridge/gesture.rs` 的 `focus_under` 反向遍历同一顺序；删除扁平的
+    `window_is_on_stage` 查询。
+  - `shell.rs` 的 `touch_on_window` 反向遍历同一顺序，子窗口先于根标题栏
+    测试；`policy/ingest.rs` 的焦点、激活和 InteractedWith 统一提升根窗口，
+    子窗口跟随根子树。
+- 验证：
+  - shell 新增 `canvas_order_keeps_children_out_of_the_root_layer`、
+    `single_and_split_hit_trees_include_descendants`
+    （含孙窗口和 Single/Split 两种模式）、
+    `raising_a_child_keeps_the_root_tree_above_other_roots`；
+  - m2 新增 `background_parent_dialog_stays_hittable_below_a_front_root`：
+    前台根窗口覆盖后台父窗口时，触摸仍进入后台 ParentWindow 的子对话框；
+  - `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+    通过；
+  - `cargo test --workspace --no-fail-fast -- --test-threads=1` 通过
+    （m0 17、m2 29、m3 30、m4 8、m5 27、m6 12、shell 172）。
+- 度量（AGENTS.md §4）：
+  - `shell_write_api` 白名单：13；
+  - bin `relayout()` + `dispatch()`：0；
+  - bin `queue_redraw` + `queue_all_outputs()`：32；
+  - bin 构造 `UiActionMsg`：1；
+  - shell `fn …(world: &mut World)`：2（均为测试辅助函数）。
+- 合理性评估：
+  - 顺序只在 shell 算一次，bin 不再维护第二套排序；渲染与命中共用同一组
+    根/子树事实，F-31、F-34、F-40 的共同根因消失。
+  - 缩略图、layer、UI 各自的层级不变；本项只改应用窗口树。
+  - 残留风险：title bar 的 `UiSurface` 仍按窗口实体单独查询，但它现在在同一
+    棵树的反向遍历里先于根内容判定，不会遮挡子窗口。

@@ -525,8 +525,20 @@ fn ingest_client_message(
             fullscreen_request(entity, fullscreen, stages, windows, commands);
         }
         ClientMsg::ActivateRequest(entity) => {
+            let Some(root) = root_window(entity, windows) else {
+                return;
+            };
+            let output = windows
+                .get(root)
+                .ok()
+                .and_then(|(_, _, output)| output.map(|output| output.0));
             raise(entity, stacking);
-            focus_command(entity, windows, stage_cmds);
+            if let Some(output) = output {
+                stage_cmds.write(StageCmd::FocusFloating {
+                    output,
+                    window: root,
+                });
+            }
         }
         ClientMsg::Modal(entity, modal) => set_modal(entity, modal, commands),
         ClientMsg::TransactionFinished => {
@@ -573,8 +585,20 @@ fn ingest_client_message(
             );
         }
         ClientMsg::WindowMenuRequest { window, pos: _ } => {
+            let Some(root) = root_window(window, windows) else {
+                return;
+            };
+            let output = windows
+                .get(root)
+                .ok()
+                .and_then(|(_, _, output)| output.map(|output| output.0));
             raise(window, stacking);
-            focus_command(window, windows, stage_cmds);
+            if let Some(output) = output {
+                stage_cmds.write(StageCmd::FocusFloating {
+                    output,
+                    window: root,
+                });
+            }
             menu.set(
                 Some(crate::ui::TopBarMenuKind::Window),
                 crate::ui::InputKind::Pointer,
@@ -654,10 +678,11 @@ fn mapped(
     commands
         .entity(entity)
         .remove::<crate::components::Unmapped>();
-    raise(entity, stacking);
     let Ok((_, parent, output)) = windows.get(entity) else {
         return;
     };
+    let root = parent.and_then(|parent| root_window(parent.0, windows));
+    raise(root.unwrap_or(entity), stacking);
     if parent.is_none()
         && let Some(output) = output
         && let Ok(mut stage) = stages.get_mut(output.0)
@@ -767,15 +792,18 @@ fn interacted_with(
     )>,
     stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
 ) {
-    raise(entity, stacking);
-    if let Ok((_, _, Some(output))) = windows.get(entity)
+    let Some(root) = root_window(entity, windows) else {
+        return;
+    };
+    raise(root, stacking);
+    if let Ok((_, _, Some(output))) = windows.get(root)
         && let Ok(mut stage) = stages.get_mut(output.0)
     {
         match &stage.0.mode {
             crate::stage::StageMode::Split { first, second, .. } => {
-                let side = if *first == entity {
+                let side = if *first == root {
                     crate::stage::Side::First
-                } else if *second == entity {
+                } else if *second == root {
                     crate::stage::Side::Second
                 } else {
                     return;
@@ -783,26 +811,32 @@ fn interacted_with(
                 stage.0.focus_side(side);
             }
             crate::stage::StageMode::Single(_) | crate::stage::StageMode::Overview { .. } => {}
-            crate::stage::StageMode::Canvas => stage.0.focus_floating(entity),
+            crate::stage::StageMode::Canvas => stage.0.focus_floating(root),
         }
     }
 }
 
-fn focus_command(
+fn root_window(
     entity: Entity,
     windows: &Query<(
         Entity,
         Option<&crate::components::ParentWindow>,
         Option<&crate::components::OnOutput>,
     )>,
-    stage_cmds: &mut MessageWriter<StageCmd>,
-) {
-    if let Ok((_, _, Some(output))) = windows.get(entity) {
-        stage_cmds.write(StageCmd::FocusFloating {
-            output: output.0,
-            window: entity,
-        });
+) -> Option<Entity> {
+    windows.get(entity).ok()?;
+    let mut root = entity;
+    let limit = windows.iter().count();
+    for _ in 0..=limit {
+        let Ok((_, Some(parent), _)) = windows.get(root) else {
+            return Some(root);
+        };
+        if parent.0 == root {
+            return None;
+        }
+        root = parent.0;
     }
+    None
 }
 
 fn raise(entity: Entity, stacking: &mut Query<(Entity, &mut crate::components::Stacking)>) {

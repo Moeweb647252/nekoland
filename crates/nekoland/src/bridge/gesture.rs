@@ -1,37 +1,5 @@
 use super::*;
 
-pub(super) fn window_is_on_stage(
-    world: &bevy_ecs::prelude::World,
-    output: Entity,
-    entity: Entity,
-) -> bool {
-    if world
-        .get::<nekoland_shell::components::Unmapped>(entity)
-        .is_some()
-    {
-        return false;
-    }
-    let Some(stage) = world
-        .get::<nekoland_shell::components::OutputStage>(output)
-        .map(|stage| stage.0.mode.clone())
-    else {
-        return true;
-    };
-    let mut root = entity;
-    while let Some(parent) = world
-        .get::<nekoland_shell::components::ParentWindow>(root)
-        .map(|parent| parent.0)
-    {
-        root = parent;
-    }
-    match stage {
-        StageMode::Canvas => true,
-        StageMode::Single(window) => root == window,
-        StageMode::Split { first, second, .. } => root == first || root == second,
-        StageMode::Overview { .. } => false,
-    }
-}
-
 pub(crate) fn pointer_motion_from_touchpad(state: &mut Nekoland, output: Entity, dx: f64, dy: f64) {
     let Some(focus) = focus_under(
         state,
@@ -176,23 +144,11 @@ pub(crate) fn focus_under(
             &[LayerShellLayer::Bottom, LayerShellLayer::Background],
         );
     }
-    let world = state.shell.world();
-    let mut candidates: Vec<(Entity, u32)> = world
-        .iter_entities()
-        .filter_map(|entity| {
-            let entity = entity.id();
-            state.handles.windows.get(&entity)?;
-            world.get::<LayoutRect>(entity)?;
-            let on_output = world.get::<OnOutput>(entity)?;
-            if on_output.0 != output || !window_is_on_stage(world, output, entity) {
-                return None;
-            }
-            let stacking = world.get::<Stacking>(entity).map_or(0, |value| value.0);
-            Some((entity, stacking))
-        })
-        .collect();
-    candidates.sort_by_key(|(entity, stacking)| (*stacking, *entity));
-    for (window_entity, _) in candidates.into_iter().rev() {
+    let order = state.shell.visible_window_order(output);
+    for window_entity in order.into_iter().rev() {
+        if !state.handles.windows.contains_key(&window_entity) {
+            continue;
+        }
         let window = state.handles.windows.get(&window_entity)?.clone();
         let rect = state.shell.world().get::<LayoutRect>(window_entity)?.0;
         let content_offset = window_content_offset(state.shell.world(), window_entity, rect);
