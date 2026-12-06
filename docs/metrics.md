@@ -1273,3 +1273,31 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-23：OSK 文件 I/O 移回 bin — 2026-12-07
+
+- 目标：`nekoland-shell` 不读文件、不拼路径；OSK 状态、override 布局和保存
+  都由 bin 处理，符合 02 §6 和 U0-24。
+- 实现：
+  - 新增 `nekoland/src/osk_state.rs`：`state_path`、`load_state`、`save_state`、
+    用户布局扫描 `load_user_layouts`；
+  - `Shell::new` 增加第三个参数 `Vec<OskLayout>`，只把已解析布局注入
+    `OskLibrary::insert`；删掉 `Osk::load_user_overrides`、`OskLibrary::load_overrides`
+    和 shell 里的 `state_path/load_state/save_state`；
+  - `Nekoland::new` 启动时从 bin 模块读状态和布局；`OskOp::SaveState` 由
+    `bridge::ops` 调 `crate::osk_state::save_state`。
+- 验证：
+  - bin 新增 `state_file_saves_and_loads` 和 `user_layout_overrides_replace_and_add_layouts`
+    （坏 TOML 被跳过）；
+  - shell 新增 `shell_production_code_has_no_file_io`：扫描生产代码（跳过测试模块），
+    禁止出现 `std::fs::`；
+  - `cargo test -p nekoland --lib osk_state::`：`2 passed`；
+  - `cargo test -p nekoland-shell --lib`：`180 passed`；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all
+    --check` 通过。
+- 合理性评估：
+  - shell 现在只接受已解析的 `OskState`/`OskLayout`，任何库或测试构造 `Shell`
+    都不会隐式访问用户目录。
+  - 保存仍走 `OskOp::SaveState`，副作用留在 bin 的 op 执行层。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

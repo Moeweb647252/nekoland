@@ -1,11 +1,6 @@
 //! On-screen keyboard policy: layouts, content purposes and key state (08).
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -80,28 +75,6 @@ impl OskState {
         }
         Ok(())
     }
-}
-
-pub fn state_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(base.join("nekoland/osk.toml"))
-}
-
-pub fn load_state(path: &Path) -> Result<OskState, String> {
-    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    OskState::parse(&text)
-}
-
-pub fn save_state(path: &Path, state: OskState) -> Result<(), String> {
-    state.validate()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    fs::write(path, state.to_toml()?).map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -290,22 +263,8 @@ impl Default for OskLibrary {
 }
 
 impl OskLibrary {
-    pub fn load_overrides(&mut self, directory: &Path) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("toml") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            if let Ok(layout) = OskLayout::parse(&text) {
-                self.layouts.insert(layout.name.clone(), layout);
-            }
-        }
+    pub fn insert(&mut self, layout: OskLayout) {
+        self.layouts.insert(layout.name.clone(), layout);
     }
 
     pub fn get(&self, name: &str) -> Option<&OskLayout> {
@@ -545,16 +504,6 @@ impl Osk {
 
     pub fn shrinks_work_area(&self) -> bool {
         self.visible && self.resize_apps && self.form == OskForm::Docked
-    }
-
-    pub fn load_user_overrides(&mut self) {
-        let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        else {
-            return;
-        };
-        self.library.load_overrides(&base.join("nekoland/osk"));
     }
 
     pub fn content_activated(
@@ -1309,26 +1258,6 @@ mod tests {
         assert!(OskState::parse("form = \"sideways\"").is_err());
         assert!(OskState::parse("unknown = 1").is_err());
         assert!(OskState::parse("position = [nan, 0]").is_err());
-    }
-
-    #[test]
-    fn osk_state_file_saves_and_loads() {
-        let directory = std::env::temp_dir().join(format!(
-            "nekoland-osk-state-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let path = directory.join("nekoland/osk.toml");
-        let state = OskState {
-            form: OskForm::Docked,
-            position: Some([12.0, 34.0]),
-        };
-        save_state(&path, state).unwrap();
-        assert_eq!(load_state(&path).unwrap(), state);
-        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]

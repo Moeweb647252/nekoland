@@ -15,6 +15,7 @@ pub mod ipc;
 pub mod ipc_runtime;
 pub mod loader;
 pub mod loop_timer;
+pub mod osk_state;
 pub mod power;
 pub mod protocols;
 pub mod runtime;

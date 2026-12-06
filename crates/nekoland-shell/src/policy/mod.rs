@@ -863,6 +863,7 @@ mod tests {
         let mut shell = crate::Shell::new(
             crate::config::Config::default(),
             crate::osk::OskState::default(),
+            Vec::new(),
         );
         let output = shell.spawn_output(
             crate::components::OutputInfo {
@@ -913,6 +914,7 @@ mod tests {
         let mut shell = crate::Shell::new(
             crate::config::Config::default(),
             crate::osk::OskState::default(),
+            Vec::new(),
         );
         let battery = shell
             .world()

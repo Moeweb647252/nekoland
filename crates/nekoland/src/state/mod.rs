@@ -348,10 +348,13 @@ impl Nekoland {
 
         let backend = create_backend(&config, options, &dh)?;
         let proto = configure_graphics_protocols(&dh, &backend, Protocols::new(&dh))?;
-        let saved_osk = nekoland_shell::osk::state_path()
-            .and_then(|path| nekoland_shell::osk::load_state(&path).ok())
+        let saved_osk = crate::osk_state::state_path()
+            .and_then(|path| crate::osk_state::load_state(&path).ok())
             .unwrap_or_default();
-        let mut shell = nekoland_shell::Shell::new(config.clone(), saved_osk);
+        let user_layouts = crate::osk_state::load_user_layouts()
+            .into_values()
+            .collect();
+        let mut shell = nekoland_shell::Shell::new(config.clone(), saved_osk, user_layouts);
 
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)

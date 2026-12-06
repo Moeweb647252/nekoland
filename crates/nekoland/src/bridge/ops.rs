@@ -143,8 +143,8 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                     }
                 }
                 nekoland_shell::ops::OskOp::SaveState(saved) => {
-                    if let Some(path) = nekoland_shell::osk::state_path()
-                        && let Err(error) = nekoland_shell::osk::save_state(&path, saved)
+                    if let Some(path) = crate::osk_state::state_path()
+                        && let Err(error) = crate::osk_state::save_state(&path, saved)
                     {
                         tracing::warn!(%error, "failed to save OSK state");
                     }

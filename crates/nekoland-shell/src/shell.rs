@@ -57,7 +57,11 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(config: nekoland_config::Config, saved: crate::osk::OskState) -> Self {
+    pub fn new(
+        config: nekoland_config::Config,
+        saved: crate::osk::OskState,
+        user_layouts: Vec<crate::osk::OskLayout>,
+    ) -> Self {
         let mut app = crate::shell_app();
         app.insert_resource(FrameClock::default());
         app.insert_resource(crate::ShellConfig(config.clone()));
@@ -79,7 +83,9 @@ impl Shell {
         }
         {
             let mut osk = app.world_mut().resource_mut::<crate::osk::Osk>();
-            osk.load_user_overrides();
+            for layout in user_layouts {
+                osk.library.insert(layout);
+            }
             osk.apply_config(&config);
             osk.apply_state(saved);
         }
@@ -1371,6 +1377,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shell_production_code_has_no_file_io() {
+        let mut sources = Vec::new();
+        source_texts(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut sources,
+        );
+        let needles = [["std::fs", "::"].concat()];
+        let hits: usize = sources
+            .iter()
+            .map(|source| {
+                let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+                production
+                    .lines()
+                    .filter(|line| {
+                        needles.iter().any(|needle| line.contains(needle))
+                            && !line.trim_start().starts_with("//")
+                    })
+                    .count()
+            })
+            .sum();
+        assert_eq!(
+            hits, 0,
+            "shell production code must not read or write files"
+        );
+    }
+
     use super::*;
     use crate::ops::TimerKey;
 
@@ -1378,6 +1411,7 @@ mod tests {
         Shell::new(
             nekoland_config::Config::default(),
             crate::osk::OskState::default(),
+            Vec::new(),
         )
     }
 
