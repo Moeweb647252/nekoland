@@ -158,6 +158,13 @@ pub(crate) use window::{
 };
 use window_list::build_window_list;
 
+fn set_ui_rect(state: &mut Nekoland, entity: Entity, rect: ShellRect) {
+    state.shell.set_ui_rect(entity, rect);
+    if let Some(surface) = state.ui.surface_mut(entity) {
+        surface.rect = rect;
+    }
+}
+
 const ROTATION_SNAPSHOT_FADE: Duration = Duration::from_millis(220);
 
 mod clipped_surface;

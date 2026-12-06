@@ -3334,6 +3334,18 @@ mod tests {
     }
 
     #[test]
+    fn popup_constraint_uses_the_parents_output_work_area() {
+        let (mut shell, output) = output_shell();
+        let parent = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 400.0, 300.0));
+        let area = shell.world().get::<WorkArea>(output).unwrap().0;
+        assert_eq!(shell.popup_constraint(parent), area);
+        assert_eq!(
+            shell.popup_constraint(Entity::PLACEHOLDER),
+            Rect::new(0.0, 0.0, 800.0, 600.0)
+        );
+    }
+
+    #[test]
     fn destroying_a_single_window_removes_it_from_the_stage() {
         let (mut shell, output) = output_shell();
         let first = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 240.0, 180.0));

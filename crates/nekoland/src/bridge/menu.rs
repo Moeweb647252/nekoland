@@ -85,6 +85,7 @@ pub(super) fn build_menu(
         }
     };
     refresh_menu(state, output, entity, &input);
+    crate::bridge::set_ui_rect(state, entity, rect);
     menu_elements(state, entity, rect, scale)
 }
 

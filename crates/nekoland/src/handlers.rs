@@ -7,7 +7,7 @@ use smithay::{
         Client, Resource,
         protocol::{wl_output, wl_seat, wl_surface::WlSurface},
     },
-    utils::{Logical, Point, Serial},
+    utils::{Logical, Point, Rectangle, Serial},
     wayland::{buffer::BufferHandler, pointer_constraints::PointerConstraintsHandler},
     wayland::{
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
@@ -390,13 +390,16 @@ impl XdgShellHandler for Nekoland {
             surface.wl_surface(),
             |state, _dh, surface| crate::transaction::pre_commit(state, surface),
         );
-        self.handles.runtime.insert(entity, entity.to_bits());
         let foreign = self.proto.foreign_toplevels.new_toplevel::<Self>("", "");
         self.session.foreign_toplevels.insert(entity, foreign);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
-        let _ = positioner;
+        let target = popup_target(self, &surface);
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_unconstrained_geometry(target);
+            state.positioner = positioner;
+        });
         let _ = self.popups.track_popup(surface.into());
     }
 
@@ -417,8 +420,9 @@ impl XdgShellHandler for Nekoland {
         positioner: PositionerState,
         token: u32,
     ) {
+        let target = popup_target(self, &surface);
         surface.with_pending_state(|state| {
-            state.geometry = positioner.get_geometry();
+            state.geometry = positioner.get_unconstrained_geometry(target);
             state.positioner = positioner;
         });
         let _ = surface.send_repositioned(token);
@@ -534,8 +538,6 @@ impl XdgShellHandler for Nekoland {
         }
         self.handles.windows.remove(&entity);
         self.handles.toplevels.remove(&entity);
-        self.handles.last_configured.remove(&entity);
-        self.handles.runtime.remove(&entity);
         crate::transaction::remove_window(self, entity);
         self.shell.despawn(entity);
         self.queue_redraw(output);
@@ -556,6 +558,33 @@ impl XdgShellHandler for Nekoland {
     fn ack_configure(&mut self, surface: WlSurface, configure: Configure) {
         let _ = (surface, configure);
     }
+}
+
+fn popup_target(
+    state: &Nekoland,
+    surface: &PopupSurface,
+) -> Rectangle<i32, smithay::utils::Logical> {
+    let empty = Rectangle::new((0, 0).into(), (800, 600).into());
+    let Some(parent) = surface.get_parent_surface() else {
+        return empty;
+    };
+    let root = std::iter::successors(Some(parent.clone()), |surface| {
+        smithay::wayland::compositor::get_parent(surface)
+    })
+    .last()
+    .unwrap_or(parent);
+    let Some(entity) = runtime::surface_entity(&root) else {
+        return empty;
+    };
+    let constraint = state.shell.popup_constraint(entity);
+    Rectangle::new(
+        (constraint.x as i32, constraint.y as i32).into(),
+        (
+            constraint.width.max(1.0) as i32,
+            constraint.height.max(1.0) as i32,
+        )
+            .into(),
+    )
 }
 
 fn begin_client_gesture(

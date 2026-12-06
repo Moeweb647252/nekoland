@@ -1065,17 +1065,23 @@ fn apply_surface_diff(
                 .iter()
                 .find(|(candidate, _)| *candidate == entity)
                 .map(|(_, surface)| surface)
-                && (surface.rect != *rect
-                    || surface.density != *density
-                    || surface.opened_by != *opened_by)
             {
-                commands.entity(entity).insert(UiSurface {
-                    output: *output,
-                    kind: *kind,
-                    rect: *rect,
-                    density: *density,
-                    opened_by: *opened_by,
-                });
+                let next_rect = if matches!(kind, SurfaceKind::Menu(_)) {
+                    Rect::new(surface.rect.x, surface.rect.y, rect.width, rect.height)
+                } else {
+                    *rect
+                };
+                if surface.rect != next_rect
+                    || surface.density != *density
+                    || surface.opened_by != *opened_by
+                {
+                    commands.entity(entity).insert(UiSurface {
+                        rect: next_rect,
+                        density: *density,
+                        opened_by: *opened_by,
+                        ..*surface
+                    });
+                }
             }
             existing.retain(|(_, candidate, _)| *candidate != entity);
         } else {

@@ -394,6 +394,28 @@ fn ime_menu_lists_and_switches_input_methods() {
             })
         })
     });
+    let ime_x = dump["ui"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .find(|node| node["action"].as_str() == Some("ime"))
+        })
+        .and_then(|node| node["rect"]["x"].as_f64())
+        .expect("IME top bar widget x");
+    let menu_x = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"].as_str() == Some("Menu"))
+        })
+        .and_then(|surface| surface["rect"]["x"].as_f64())
+        .expect("IME menu surface rect");
+    assert!(
+        (menu_x - ime_x).abs() <= 8.0,
+        "menu surface must use the rendered anchor: menu x={menu_x}, ime x={ime_x}"
+    );
     tap_ui_text(&compositor, &dump, "英语（美国）", 2);
     wait_for_json(&compositor, |dump| {
         dump["osk"]["current_ime"].as_str() == Some("keyboard-us")

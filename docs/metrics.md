@@ -1240,3 +1240,36 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-22：菜单实测矩形与 popup 约束 — 2026-12-07
+
+- 目标：内容定宽弹出层（菜单）的 `UiSurface.rect` 使用实际渲染锚点，
+  触点归属和 dump 不再用 shell 的占位值；popup 按 parent 输出工作区约束，
+  删除 `Handles` 的两个死字段。
+- 实现：
+  - `bridge/menu.rs` 排完版后调用新的 `bridge::set_ui_rect`，同时写 shell 的
+    `UiSurface.rect` 和 bin 的 `SurfaceRuntime.rect`；
+  - `apply_surface_diff` 对已存在的菜单只更新尺寸，保留 bin 回写的 x/y；
+  - `popup_target` 从 `PopupSurface` 的 parent surface 找到根窗口实体，调用
+    `Shell::popup_constraint` 得到该输出工作区，用于
+    `PositionerState::get_unconstrained_geometry`；`new_popup` 和
+    `reposition_request` 都走这条路径；
+  - 删除 `Handles.last_configured` 和 `Handles.runtime`，以及对应写入点。
+- 验证：
+  - m5 的 `ime_menu_lists_and_switches_input_methods` 增加断言：菜单 surface
+    的 x 必须与顶栏 IME 控件的实际 x 相差不超过 8；修复前是 8 对 333，失败；
+  - m2 的 `popup_is_positioned_and_rendered` 通过；
+  - shell 新增 `popup_constraint_uses_the_parents_output_work_area`；
+  - `cargo test -p nekoland --test m2`：`29 passed`；
+  - `cargo test -p nekoland --test m5`：`27 passed`（含 60 秒静默测试）；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all
+    --check` 通过。
+- 合理性评估：
+  - 菜单矩形的事实源回到 07 §2.9：shell 只给锚点，渲染出的实际矩形回写；
+    shell 的同步逻辑不再每轮覆盖实测位置。
+  - popup 约束仍由 shell 计算，bin 只负责把协议对象映射到窗口实体和
+    `WlSurface` 的坐标，不新增 shell 对 smithay 的依赖。
+  - 未完成：`top_bar_pointer_keyboard_and_outside_click_follow_menu_rules` 仍
+    用旧路径回归，菜单贴边翻转等更细的 positioner 行为没有独立截图测试。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

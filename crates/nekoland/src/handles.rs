@@ -9,7 +9,7 @@ use smithay::{
     wayland::shell::xdg::ToplevelSurface,
 };
 
-use nekoland_shell::components::{LastConfigured, OutputInfo};
+use nekoland_shell::components::OutputInfo;
 
 use crate::bridge::RedrawState;
 
@@ -20,9 +20,7 @@ pub struct Handles {
     pub windows: HashMap<Entity, Window>,
     pub layers: HashMap<Entity, LayerSurface>,
     pub toplevels: HashMap<Entity, ToplevelSurface>,
-    pub last_configured: HashMap<Entity, LastConfigured>,
     pub redraw: HashMap<Entity, RedrawState>,
-    pub runtime: HashMap<Entity, u64>,
 }
 
 impl Handles {
