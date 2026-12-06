@@ -204,20 +204,15 @@ fn menu_window_rows(
     state: &Nekoland,
     output: Entity,
 ) -> (Option<Entity>, Vec<nekoland_shell::ui::WindowMenuRow>) {
-    let focused_window = state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::OutputStage>(output)
-        .and_then(|stage| stage.0.mode.focused());
-    let windows = state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::OutputStage>(output)
-        .map(|stage| {
-            stage
-                .0
-                .mode
-                .windows()
+    let focused_window = state.shell.front_window(output);
+    let app_id = focused_window
+        .and_then(|window| state.shell.world().get::<AppInfo>(window))
+        .map(|info| info.app_id.clone());
+    let windows = app_id
+        .map(|app_id| {
+            state
+                .shell
+                .windows_for_app(output, &app_id)
                 .into_iter()
                 .filter_map(|window| {
                     state.shell.world().get::<AppInfo>(window).map(|info| {

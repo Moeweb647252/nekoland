@@ -256,27 +256,13 @@ fn top_bar_clock(state: &Nekoland, config: &nekoland_shell::config::Config) -> S
 }
 
 pub(super) fn top_bar_app_name(state: &mut Nekoland, output: Entity) -> Option<String> {
-    let overview = state
+    let window = state.shell.front_window(output)?;
+    let info = state
         .shell
         .world()
-        .get::<OutputStage>(output)
-        .is_some_and(|stage| matches!(stage.0.mode, StageMode::Overview { .. }));
-    if overview {
-        return None;
-    }
-    let app = {
-        let world = state.shell.world();
-        world
-            .try_query::<(&AppInfo, &TargetStates, &OnOutput, &CanvasRect)>()
-            .and_then(|mut query| {
-                query
-                    .iter(world)
-                    .find(|(_, states, on, _)| on.0 == output && states.activated)
-                    .map(|(app, ..)| (app.app_id.clone(), app.title.clone()))
-            })
-    };
-    app.map(|(app_id, title)| state.ui.app_display_name(&app_id, &title))
-        .filter(|name| !name.is_empty())
+        .get::<AppInfo>(window)
+        .map(|info| (info.app_id.clone(), info.title.clone()))?;
+    Some(state.ui.app_display_name(&info.0, &info.1)).filter(|name| !name.is_empty())
 }
 
 #[derive(Hash)]

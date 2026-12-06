@@ -1131,6 +1131,54 @@ fn stage_root_windows(
     }
 }
 
+impl Shell {
+    /// The window whose application the top bar and window menu describe.
+    /// Canvas uses the highest root stack; Single uses its window; Split uses
+    /// the focused side; Overview has no foreground window.
+    pub fn front_window(&self, output: Entity) -> Option<Entity> {
+        let world = self.app.world();
+        let stage = world.get::<OutputStage>(output)?;
+        match &stage.0.mode {
+            crate::stage::StageMode::Canvas => stage_root_windows(world, output, &stage.0.mode)
+                .into_iter()
+                .filter(|window| {
+                    world
+                        .get::<TargetStates>(*window)
+                        .is_some_and(|states| states.activated)
+                })
+                .last(),
+            crate::stage::StageMode::Single(_) | crate::stage::StageMode::Split { .. } => {
+                stage.0.mode.focused()
+            }
+            crate::stage::StageMode::Overview { .. } => None,
+        }
+    }
+
+    /// Root windows of one application on one output, in visible order.
+    pub fn windows_for_app(&self, output: Entity, app_id: &str) -> Vec<Entity> {
+        let world = self.app.world();
+        let stage = world.get::<OutputStage>(output);
+        let roots = match stage.map(|stage| &stage.0.mode) {
+            Some(crate::stage::StageMode::Single(window)) => vec![*window],
+            Some(crate::stage::StageMode::Split { first, second, .. }) => {
+                vec![*first, *second]
+            }
+            Some(crate::stage::StageMode::Overview { .. }) => Vec::new(),
+            _ => stage_root_windows(world, output, &crate::stage::StageMode::Canvas),
+        };
+        roots
+            .into_iter()
+            .filter(|window| {
+                world
+                    .get::<AppInfo>(*window)
+                    .is_some_and(|info| info.app_id == app_id)
+                    && world.get::<Unmapped>(*window).is_none()
+                    && world.get::<ParentWindow>(*window).is_none()
+            })
+            .collect()
+    }
+}
+
 fn window_tree(world: &World, output: Entity, root: Entity) -> Vec<Entity> {
     let mut ordered = Vec::new();
     let mut visited = std::collections::HashSet::new();
@@ -3232,6 +3280,57 @@ mod tests {
                 && target.y + target.height <= parent_target.y + parent_target.height,
             "child must be laid out inside the moved parent on the target output: {target:?} vs {parent_target:?}"
         );
+    }
+
+    fn app_window(shell: &mut Shell, output: Entity, app_id: &str, stacking: u32) -> Entity {
+        let window = canvas_window(
+            shell,
+            output,
+            Rect::new(stacking as f64, 100.0, 300.0, 200.0),
+        );
+        shell.app.world_mut().entity_mut(window).insert((
+            AppInfo {
+                app_id: app_id.to_owned(),
+                title: app_id.to_owned(),
+            },
+            Stacking(stacking),
+            TargetStates {
+                activated: true,
+                ..TargetStates::default()
+            },
+        ));
+        window
+    }
+
+    #[test]
+    fn front_window_and_app_queries_follow_the_stage() {
+        let (mut shell, output) = output_shell();
+        let first = app_window(&mut shell, output, "first", 1);
+        let second = app_window(&mut shell, output, "second", 2);
+        assert_eq!(shell.front_window(output), Some(second));
+        assert_eq!(shell.windows_for_app(output, "first"), vec![first]);
+
+        shell.send(crate::policy::StageCmd::Split {
+            output,
+            first,
+            second,
+            ratio: crate::stage::Ratio::ONE_HALF,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(shell.front_window(output), Some(first));
+        assert_eq!(shell.windows_for_app(output, "second"), vec![second]);
+
+        shell.send(crate::policy::StageCmd::FocusSide {
+            output,
+            side: crate::stage::Side::Second,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(shell.front_window(output), Some(second));
+
+        shell.send(crate::policy::StageCmd::ShowOverview { output });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(shell.front_window(output), None);
+        assert!(shell.windows_for_app(output, "first").is_empty());
     }
 
     #[test]

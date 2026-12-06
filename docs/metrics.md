@@ -1185,3 +1185,30 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-36 第一阶段：顶栏与窗口菜单统一查询 — 2026-12-07
+
+- 目标：顶栏应用名和窗口菜单不再自己从 `StageMode` 枚举窗口；前台窗口和
+  同应用窗口都由 shell 的只读查询给出。
+- 实现：
+  - `Shell::front_window(output)`：Canvas 取 `(Stacking, Entity)` 最高的已
+    激活根窗口，Single 返回自身，Split 返回焦点侧，Overview 返回 `None`；
+  - `Shell::windows_for_app(output, app_id)`：在 Canvas/Single/Split 下按可见
+    顺序返回同应用的根窗口，过滤 `Unmapped` 和 `ParentWindow` 子窗口；
+  - bin 的 `top_bar_app_name` 改用 `front_window`；`menu_window_rows` 改用
+    `front_window` + `windows_for_app`，不再读 `OutputStage.mode.windows()`。
+- 验证：
+  - shell 新增 `front_window_and_app_queries_follow_the_stage`：覆盖 Canvas
+    的 Stacking 选择、Split 焦点侧切换、Overview 空结果和同应用过滤；
+  - `cargo test -p nekoland-shell --lib`：`179 passed`；
+  - `cargo check -p nekoland --all-targets`、`cargo clippy --workspace
+    --all-targets -- -D warnings`、`cargo fmt --all --check` 通过。
+- 合理性评估：
+  - 查询只返回实体，标题和 app_id 仍由 bin 读 `AppInfo` 组装 View；shell
+    不依赖显示文本。
+  - Canvas 的最大 Stacking 与 F-31/F-34/F-40 的可见顺序同源，避免顶栏指向
+    被覆盖的后台窗口。
+  - 未完成：窗口菜单的“目标窗口”和锚点仍是打开时的即时值，没有独立状态；
+    需要新增 `TopBarMenu` 字段或 Message，按 spec 02 §4.1 先提出来再写。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

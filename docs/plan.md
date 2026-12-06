@@ -109,6 +109,12 @@
     首输出误处理；指针、绝对指针、tablet 和双输出 swipe 都带来源输出；IPC
     增加 `*On` 和 `CancelAll`，未知输出直接拒绝。headless 双输出回归测试和
     全量测试通过。
+  - 2026-12-07 F-36 第一阶段：顶栏应用名和窗口菜单统一走 shell 的只读查询。
+    新增 `Shell::front_window(output)`（Canvas 取最高 Stacking 的已激活根窗口，
+    Single 取本身，Split 取焦点侧，Overview 不返回）和
+    `Shell::windows_for_app(output, app_id)`（Canvas/Single/Split 下按可见顺序
+    返回同应用根窗口，过滤 Unmapped 和子窗口）。窗口菜单的“目标窗口”和打开
+    锚点还没有独立事实源；要补时先按 spec 02 §4.1 提出来。
 
 ## 1. 前提
 
