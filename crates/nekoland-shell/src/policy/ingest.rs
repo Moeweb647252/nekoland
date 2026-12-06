@@ -279,11 +279,26 @@ pub fn ingest_status_messages(
 ) {
     for message in messages.read() {
         match message {
-            SystemMsg::Battery(battery) => system.battery = battery.clone(),
-            SystemMsg::Network(network) => system.network = network.clone(),
-            SystemMsg::Bluetooth(bluetooth) => system.bluetooth = bluetooth.clone(),
-            SystemMsg::Volume(volume) => system.volume = volume.clone(),
-            SystemMsg::Backlight(backlight) => system.backlight = backlight.clone(),
+            SystemMsg::Battery(battery) if system.battery != *battery => {
+                system.battery = battery.clone();
+            }
+            SystemMsg::Network(network) if system.network != *network => {
+                system.network = network.clone();
+            }
+            SystemMsg::Bluetooth(bluetooth) if system.bluetooth != *bluetooth => {
+                system.bluetooth = bluetooth.clone();
+            }
+            SystemMsg::Volume(volume) if system.volume != *volume => {
+                system.volume = volume.clone();
+            }
+            SystemMsg::Backlight(backlight) if system.backlight != *backlight => {
+                system.backlight = backlight.clone();
+            }
+            SystemMsg::Battery(_)
+            | SystemMsg::Network(_)
+            | SystemMsg::Bluetooth(_)
+            | SystemMsg::Volume(_)
+            | SystemMsg::Backlight(_) => {}
             _ => {}
         }
     }
@@ -855,7 +870,9 @@ pub fn ingest_app_list(
     mut list: ResMut<crate::apps::AppList>,
 ) {
     for crate::apps::AppListMsg(entries) in messages.read() {
-        list.entries = entries.clone();
+        if list.entries != *entries {
+            list.entries = entries.clone();
+        }
     }
 }
 

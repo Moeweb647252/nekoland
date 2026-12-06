@@ -907,4 +907,74 @@ mod tests {
                 .contains("keyboard")
         );
     }
+
+    #[test]
+    fn duplicate_status_and_app_list_do_not_advance_change_ticks() {
+        let mut shell = crate::Shell::new(
+            crate::config::Config::default(),
+            crate::osk::OskState::default(),
+        );
+        let battery = shell
+            .world()
+            .resource::<crate::system::SystemStatus>()
+            .battery
+            .clone();
+        shell.send(SystemMsg::Battery(battery));
+        shell.update(
+            &crate::FrameInput::default(),
+            &mut crate::UpdateOutput::default(),
+        );
+        let entries = shell
+            .world()
+            .resource::<crate::apps::AppList>()
+            .entries
+            .clone();
+        shell.send(crate::apps::AppListMsg(entries));
+        shell.update(
+            &crate::FrameInput::default(),
+            &mut crate::UpdateOutput::default(),
+        );
+        let status_tick = shell
+            .world()
+            .get_resource_change_ticks::<crate::system::SystemStatus>()
+            .map(|ticks| ticks.changed);
+        let app_tick = shell
+            .world()
+            .get_resource_change_ticks::<crate::apps::AppList>()
+            .map(|ticks| ticks.changed);
+
+        shell.send(SystemMsg::Battery(
+            shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .battery
+                .clone(),
+        ));
+        shell.send(crate::apps::AppListMsg(
+            shell
+                .world()
+                .resource::<crate::apps::AppList>()
+                .entries
+                .clone(),
+        ));
+        shell.update(
+            &crate::FrameInput::default(),
+            &mut crate::UpdateOutput::default(),
+        );
+
+        assert_eq!(
+            shell
+                .world()
+                .get_resource_change_ticks::<crate::system::SystemStatus>()
+                .map(|ticks| ticks.changed),
+            status_tick
+        );
+        assert_eq!(
+            shell
+                .world()
+                .get_resource_change_ticks::<crate::apps::AppList>()
+                .map(|ticks| ticks.changed),
+            app_tick
+        );
+    }
 }

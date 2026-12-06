@@ -1155,3 +1155,33 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+## 设计重构 F-17：状态资源只在值变化时写 — 2026-12-07
+
+- 目标：`SystemStatus` 的五个子状态和 `AppList` 收到相同值时不再推进 Bevy
+  change tick，`export_damage` 也就不再因此重画所有输出。
+- 实现：
+  - `ingest_status_messages` 的 Battery/Network/Bluetooth/Volume/Backlight
+    分支先比较字段，只有不同才赋值；
+  - `ingest_app_list` 先比较 `entries`，相同就跳过；
+  - 没有引入新的资源或 Message，仍由 `ResMut` 的 change tick 驱动
+    `export_damage`。
+- 验证：
+  - 新增 `duplicate_status_and_app_list_do_not_advance_change_ticks`：先喂一次
+    正常值建立基线，再喂完全相同的 Battery 和 AppList，断言两者
+    `get_resource_change_ticks().changed` 不变；修复前分别是 `Tick 142` 对
+    `Tick 4`，测试失败；
+  - `cargo test -p nekoland-shell --lib`：`178 passed`；
+  - `cargo test -p nekoland --test m5 system_status_tracks_private_dbus_services`
+    通过；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all
+    --check` 通过。
+- 合理性评估：
+  - 去重放在写入方，符合 R-STATE-1；`Res::is_changed()` 的语义保持原样，
+    读取方不需要理解字段粒度。
+  - `SystemStatus` 仍是整体资源，但只有真实字段变化才标记，避免为了拆
+    资源而引入额外的查询和同步成本。
+  - 剩余风险：`export_damage` 仍把任一状态变化扩大到所有输出；这属于
+    输出筛选的后续优化，不在 F-17 的“相同值不写”范围内。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
