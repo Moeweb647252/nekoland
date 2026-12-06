@@ -46,7 +46,12 @@ pub(super) fn build_menu(
         x: 8.0,
         y: UiMetrics::of(density).bar_height + 4.0,
     });
-    let context = menu_context(state, output);
+    let target = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::TopBarMenu>()
+        .and_then(|menu| menu.target);
+    let context = menu_context(state, output, target);
     let model = menu_model(kind, &context, anchor, density, menu.opened_by);
     if model.height() <= 1.0 || (model.rows.is_empty() && model.detail.is_none()) {
         return None;
@@ -115,7 +120,7 @@ fn menu_anchor(
     })
 }
 
-fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
+fn menu_context(state: &mut Nekoland, output: Entity, target: Option<Entity>) -> MenuContext {
     let osk = state
         .shell
         .world()
@@ -161,7 +166,7 @@ fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
         password_ssid: system.password_ssid.clone(),
         password,
     };
-    let (focused_window, windows) = menu_window_rows(state, output);
+    let (focused_window, windows) = menu_window_rows(state, output, target);
     let other_outputs = state
         .shell
         .world()
@@ -220,8 +225,9 @@ fn menu_context(state: &mut Nekoland, output: Entity) -> MenuContext {
 fn menu_window_rows(
     state: &Nekoland,
     output: Entity,
+    target: Option<Entity>,
 ) -> (Option<Entity>, Vec<nekoland_shell::ui::WindowMenuRow>) {
-    let focused_window = state.shell.front_window(output);
+    let focused_window = target.or_else(|| state.shell.front_window(output));
     let app_id = focused_window
         .and_then(|window| state.shell.world().get::<AppInfo>(window))
         .map(|info| info.app_id.clone());

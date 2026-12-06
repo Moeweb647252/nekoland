@@ -534,7 +534,10 @@ fn ingest_client_message(
             unmap(entity, stages, windows, commands)
         }
         ClientMsg::Destroyed(entity) => {
-            destroyed(entity, stages, gestures, pointer, windows, commands)
+            destroyed(entity, stages, gestures, pointer, windows, commands);
+            if menu.target == Some(entity) {
+                menu.close();
+            }
         }
         ClientMsg::FullscreenRequest(entity, fullscreen) => {
             fullscreen_request(entity, fullscreen, stages, windows, commands);
@@ -604,10 +607,7 @@ fn ingest_client_message(
                 return;
             };
             raise(window, stacking);
-            menu.set(
-                Some(crate::ui::TopBarMenuKind::Window),
-                crate::ui::InputKind::Pointer,
-            );
+            menu.open_window(crate::ui::InputKind::Pointer, window);
         }
         ClientMsg::LayerMapped(_) | ClientMsg::LayerDestroyed(_) => {}
     }

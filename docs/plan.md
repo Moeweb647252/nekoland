@@ -115,6 +115,9 @@
     `Shell::windows_for_app(output, app_id)`（Canvas/Single/Split 下按可见顺序
     返回同应用根窗口，过滤 Unmapped 和子窗口）。窗口菜单的“目标窗口”和打开
     锚点还没有独立事实源；要补时先按 spec 02 §4.1 提出来。
+  - 2026-12-07 F-36 收口：spec 02 §3 登记 `TopBarMenu` 资源，07 §5.3 规定
+    窗口菜单打开时记录目标窗口，目标销毁时关闭菜单。相应代码已按该规则实现；
+    协议 `show_window_menu(pos)` 的窗口本地坐标暂不当作输出锚点使用。
 
 ## 1. 前提
 

@@ -424,7 +424,8 @@ fn switch_top_bar_menu(
     }
     let index = ordering.iter().position(|kind| *kind == open).unwrap_or(0) as isize;
     let next = (index + delta).rem_euclid(ordering.len() as isize) as usize;
-    menu.open = Some(ordering[next]);
+    let opened_by = menu.opened_by;
+    menu.set(Some(ordering[next]), opened_by);
 }
 
 fn handle_network_actions(

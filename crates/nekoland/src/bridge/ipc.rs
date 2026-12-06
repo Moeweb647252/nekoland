@@ -784,6 +784,11 @@ impl Nekoland {
                     .shell.world()
                     .get_resource::<nekoland_shell::ui::TopBarMenu>()
                     .map(|menu| format!("{:?}", menu.opened_by)),
+                "target": self
+                    .shell.world()
+                    .get_resource::<nekoland_shell::ui::TopBarMenu>()
+                    .and_then(|menu| menu.target)
+                    .map(|entity| entity.to_bits()),
             }),
         );
         object.insert(

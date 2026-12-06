@@ -3428,6 +3428,64 @@ mod tests {
     }
 
     #[test]
+    fn window_menu_keeps_the_target_it_was_opened_for() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 300.0, 200.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 40.0, 300.0, 200.0));
+        shell.send(crate::policy::ClientMsg::WindowMenuRequest {
+            window: first,
+            pos: Point::new(120.0, 18.0),
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.open, Some(crate::ui::TopBarMenuKind::Window));
+        assert_eq!(menu.opened_by, InputKind::Pointer);
+        assert_eq!(menu.target, Some(first));
+
+        shell
+            .app
+            .world_mut()
+            .get_mut::<crate::components::Stacking>(second)
+            .unwrap()
+            .0 = 99;
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(shell.front_window(output), Some(second));
+        let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.target, Some(first));
+
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Pointer,
+            action: UiAction::CloseTopBarMenu,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.open, None);
+        assert_eq!(menu.target, None);
+    }
+
+    #[test]
+    fn destroying_the_window_menu_target_closes_the_menu() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 300.0, 200.0));
+        shell.send(crate::policy::ClientMsg::WindowMenuRequest {
+            window,
+            pos: Point::ZERO,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.world().resource::<crate::ui::TopBarMenu>().target,
+            Some(window)
+        );
+        shell.send(crate::policy::ClientMsg::Destroyed(window));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let menu = *shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.open, None);
+        assert_eq!(menu.target, None);
+    }
+
+    #[test]
     fn popup_constraint_uses_the_parents_output_work_area() {
         let (mut shell, output) = shell_with_output_mode(
             Size::new(1200.0, 800.0),

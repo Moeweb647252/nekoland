@@ -1388,3 +1388,34 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 设计重构 F-36 收口：窗口菜单绑定打开时的目标 — 2026-12-07
+
+- 目标：07 §5.3 的窗口菜单要操作“打开它的那个窗口”；此前只记录
+  `TopBarMenu.open`，右键/长按后菜单内容会随 `front_window` 变化，目标窗口
+  销毁后菜单也可能继续存在。
+- 实现：
+  - `TopBarMenu` 新增 `target: Option<Entity>`；
+  - `ClientMsg::WindowMenuRequest` 和标题栏右键路径调用
+    `TopBarMenu::open_window(opened_by, target)`；
+  - 顶栏切换菜单改用 `TopBarMenu::set`，非窗口菜单和关闭时清空目标；
+  - `ClientMsg::Destroyed` 命中目标时关闭菜单；
+  - bin 的窗口菜单用 `target.or_else(front_window)` 取目标，IPC dump 增加
+    `target`。
+- 验证：
+  - shell 新增 `window_menu_keeps_the_target_it_was_opened_for`：菜单打开后
+    前台窗口变化，目标仍不变；关闭后目标清空；
+  - shell 新增 `destroying_the_window_menu_target_closes_the_menu`：目标销毁后
+    `open` 和 `target` 都清空；
+  - `cargo test -p nekoland-shell --lib`：`187 passed`；
+  - 全量 `cargo test --workspace -- --test-threads=1` 通过；
+  - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --check`
+    通过。
+- 合理性评估：
+  - 目标窗口是菜单打开时的事实，不随前台焦点漂移；生命周期清理复用
+    `Destroyed` 消息，不引入新的 shell 写 API。
+  - 协议 `show_window_menu` 的 `pos` 是窗口本地坐标，和输出坐标不同；本项
+    只保存目标窗口，不把 `pos` 误当锚点。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

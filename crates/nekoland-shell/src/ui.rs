@@ -341,6 +341,7 @@ pub enum TopBarMenuKind {
 pub struct TopBarMenu {
     pub open: Option<TopBarMenuKind>,
     pub opened_by: InputKind,
+    pub target: Option<Entity>,
 }
 
 impl TopBarMenu {
@@ -349,18 +350,29 @@ impl TopBarMenu {
         self.open = next;
         if next.is_some() {
             self.opened_by = opened_by;
+        } else {
+            self.target = None;
         }
     }
 
     pub fn set(&mut self, menu: Option<TopBarMenuKind>, opened_by: InputKind) {
         if menu.is_some() {
             self.opened_by = opened_by;
+        } else {
+            self.target = None;
         }
         self.open = menu;
     }
 
+    pub fn open_window(&mut self, opened_by: InputKind, target: Entity) {
+        self.open = Some(TopBarMenuKind::Window);
+        self.opened_by = opened_by;
+        self.target = Some(target);
+    }
+
     pub fn close(&mut self) {
         self.open = None;
+        self.target = None;
     }
 }
 
