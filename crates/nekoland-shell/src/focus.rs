@@ -22,6 +22,7 @@ type FocusWindow<'a> = (
     Option<&'a OnOutput>,
     Option<&'a ParentWindow>,
     Option<&'a TargetStates>,
+    Option<&'a crate::components::Modal>,
 );
 
 pub fn update_focus(
@@ -42,7 +43,7 @@ pub fn update_focus(
     let stage = active.and_then(|output| stages.get(output).ok());
     let topmost = windows
         .iter()
-        .filter(|(_, _, on, parent, states)| {
+        .filter(|(_, _, on, parent, states, _)| {
             on.is_some_and(|on| Some(on.0) == active)
                 && parent.is_none()
                 && states.is_none_or(|states| !states.suspended)
@@ -63,16 +64,13 @@ pub fn update_focus(
         }),
         _ => None,
     };
-    let focused = focused.map(|parent| {
-        windows
-            .iter()
-            .filter(|(_, _, _, child_parent, _)| {
-                child_parent.is_some_and(|value| value.0 == parent)
-            })
-            .map(|(entity, ..)| entity)
-            .last()
-            .unwrap_or(parent)
-    });
+    let focused = focused
+        .map(|parent| child_focus(&windows, active, &parent).unwrap_or(parent))
+        .filter(|window| {
+            windows
+                .get(*window)
+                .is_ok_and(|(_, _, _, _, states, _)| states.is_none_or(|states| !states.suspended))
+        });
     let window_list_open = window_list.progress > 0.0
         || stages
             .iter()
@@ -100,6 +98,61 @@ pub fn update_focus(
     focus.set_if_neq(KeyboardFocus(next));
 }
 
+fn child_focus(
+    windows: &Query<FocusWindow, (With<Window>, Without<Unmapped>)>,
+    active: Option<Entity>,
+    root: &Entity,
+) -> Option<Entity> {
+    let modal = windows
+        .iter()
+        .filter(|(entity, _, on, _, states, modal)| {
+            *entity != *root
+                && on.is_some_and(|on| Some(on.0) == active)
+                && states.is_none_or(|states| !states.suspended)
+                && modal.is_some()
+        })
+        .filter(|(entity, ..)| descendant_of(windows, *entity, *root))
+        .max_by_key(|(entity, stacking, ..)| (stacking.0, *entity))
+        .map(|(entity, ..)| entity);
+    modal.or_else(|| {
+        windows
+            .iter()
+            .filter(|(entity, _, on, parent, states, _)| {
+                *entity != *root
+                    && on.is_some_and(|on| Some(on.0) == active)
+                    && parent.is_some_and(|parent| parent.0 == *root)
+                    && states.is_none_or(|states| !states.suspended)
+            })
+            .max_by_key(|(entity, stacking, ..)| (stacking.0, *entity))
+            .map(|(entity, ..)| entity)
+    })
+}
+
+fn descendant_of(
+    windows: &Query<FocusWindow, (With<Window>, Without<Unmapped>)>,
+    entity: Entity,
+    root: Entity,
+) -> bool {
+    let mut current = entity;
+    let limit = windows.iter().count();
+    for _ in 0..limit {
+        let Ok((_, _, _, parent, _, _)) = windows.get(current) else {
+            return false;
+        };
+        let Some(parent) = parent else {
+            return false;
+        };
+        if parent.0 == root {
+            return true;
+        }
+        if parent.0 == current {
+            return false;
+        }
+        current = parent.0;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +160,7 @@ mod tests {
         components::{OnOutput, OutputStage, TargetStates, Window},
         stage::Stage,
     };
+    use bevy_ecs::system::RunSystemOnce;
 
     fn spawn_output(world: &mut World) -> Entity {
         world
@@ -275,5 +329,149 @@ mod tests {
             world.get_resource::<KeyboardFocus>().unwrap().0,
             FocusTarget::Window(first_window)
         );
+    }
+
+    #[test]
+    fn child_focus_prefers_a_modal_dialog_and_its_own_stacking() {
+        let mut app = crate::shell_app();
+        app.finish();
+        app.cleanup();
+        let (root, old_modal, new_non_modal, other_output_modal) = {
+            let world = app.world_mut();
+            let output = spawn_output(world);
+            let other = spawn_output(world);
+            world.insert_resource(crate::components::ActiveOutput(Some(output)));
+            let root = world
+                .spawn((
+                    Window,
+                    Stacking(1),
+                    OnOutput(output),
+                    TargetStates::default(),
+                ))
+                .id();
+            let old_modal = world
+                .spawn((
+                    Window,
+                    Stacking(5),
+                    OnOutput(output),
+                    ParentWindow(root),
+                    crate::components::Modal,
+                    TargetStates::default(),
+                ))
+                .id();
+            let new_non_modal = world
+                .spawn((
+                    Window,
+                    Stacking(6),
+                    OnOutput(output),
+                    ParentWindow(root),
+                    TargetStates::default(),
+                ))
+                .id();
+            let other_output_modal = world
+                .spawn((
+                    Window,
+                    Stacking(8),
+                    OnOutput(other),
+                    ParentWindow(root),
+                    crate::components::Modal,
+                    TargetStates::default(),
+                ))
+                .id();
+            world
+                .get_mut::<OutputStage>(output)
+                .unwrap()
+                .0
+                .focus_floating(root);
+            (root, old_modal, new_non_modal, other_output_modal)
+        };
+        app.update();
+        let world = app.world();
+        assert_eq!(
+            world.get_resource::<KeyboardFocus>().unwrap().0,
+            FocusTarget::Window(old_modal),
+            "the visible modal dialog must beat newer non-modal or hidden children"
+        );
+
+        let world = app.world_mut();
+        world.get_mut::<Stacking>(old_modal).unwrap().0 = 9;
+        world.get_mut::<Stacking>(new_non_modal).unwrap().0 = 10;
+        app.update();
+        assert_eq!(
+            app.world().get_resource::<KeyboardFocus>().unwrap().0,
+            FocusTarget::Window(old_modal),
+            "modal focus must not switch to a non-modal child with higher stacking"
+        );
+
+        let world = app.world_mut();
+        world
+            .entity_mut(old_modal)
+            .remove::<crate::components::Modal>();
+        world
+            .entity_mut(new_non_modal)
+            .insert(crate::components::Modal);
+        app.update();
+        assert_eq!(
+            app.world().get_resource::<KeyboardFocus>().unwrap().0,
+            FocusTarget::Window(new_non_modal),
+            "after the old modal closes, the new modal child takes focus"
+        );
+        let _ = (root, other_output_modal);
+    }
+
+    #[test]
+    fn suspended_modal_children_do_not_take_focus() {
+        let mut app = crate::shell_app();
+        app.finish();
+        app.cleanup();
+        let (output, root, suspended_modal, visible_child) = {
+            let world = app.world_mut();
+            let output = spawn_output(world);
+            world.insert_resource(crate::components::ActiveOutput(Some(output)));
+            let root = world
+                .spawn((
+                    Window,
+                    Stacking(1),
+                    OnOutput(output),
+                    TargetStates::default(),
+                ))
+                .id();
+            let suspended_modal = world
+                .spawn((
+                    Window,
+                    Stacking(9),
+                    OnOutput(output),
+                    ParentWindow(root),
+                    crate::components::Modal,
+                    TargetStates {
+                        suspended: true,
+                        ..TargetStates::default()
+                    },
+                ))
+                .id();
+            let visible_child = world
+                .spawn((
+                    Window,
+                    Stacking(2),
+                    OnOutput(output),
+                    ParentWindow(root),
+                    TargetStates::default(),
+                ))
+                .id();
+            world
+                .get_mut::<OutputStage>(output)
+                .unwrap()
+                .0
+                .activate_single(root);
+            (output, root, suspended_modal, visible_child)
+        };
+        let world = app.world_mut();
+        world.run_system_once(update_focus).unwrap();
+        assert_eq!(
+            app.world().get_resource::<KeyboardFocus>().unwrap().0,
+            FocusTarget::Window(visible_child),
+            "a suspended modal must not take or hold focus"
+        );
+        let _ = (output, root, suspended_modal);
     }
 }
