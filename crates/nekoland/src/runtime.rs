@@ -293,25 +293,6 @@ pub fn sync_keyboard_focus(state: &mut Nekoland) {
     }
 }
 
-pub fn output_enter(state: &mut Nekoland) {
-    for (entity, output) in state.outputs.iter() {
-        let stage = state
-            .shell
-            .world()
-            .get::<OutputStage>(*entity)
-            .map(|s| s.0.clone());
-        let Some(stage) = stage else {
-            continue;
-        };
-        for window in stage.mode.windows() {
-            if let Some(handle) = state.handles.windows.get(&window) {
-                let _ = handle;
-            }
-        }
-        let _ = output;
-    }
-}
-
 pub fn focus(state: &mut Nekoland) {
     sync_keyboard_focus(state);
 }
