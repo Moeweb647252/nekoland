@@ -1145,6 +1145,19 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 设计重构 B-18：UI damage 按目标输出 — 2026-12-08
+
+- 方案：`export_damage` 不再把所有 UI 资源变化广播到所有输出。电源菜单、
+  通知气泡和切换器用资源里记录的目标输出；Launchpad、窗口列表、控制中心、
+  通知中心、OSD、OSK、顶栏/菜单、应用列表和系统状态按实际存在的 `UiSurface`
+  找输出；锁屏和顶栏露出仍影响全部输出。
+- 验证：新增 `banner_damage_only_targets_its_output`，双输出下 banner 变化
+  只 redraw 第二个输出；m2/m3/m5/m6 全部通过；10 µs bench 仍为
+  `[9.882, 9.895, 9.898] µs`。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，

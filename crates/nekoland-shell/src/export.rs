@@ -256,6 +256,7 @@ pub fn export_damage(
     surfaces: Query<&UiSurface, Changed<UiSurface>>,
     outputs: Query<Entity, (Changed<OutputMode>, Without<Unmapped>)>,
     all_outputs: Query<Entity, With<OutputMode>>,
+    all_surfaces: Query<&UiSurface>,
     state: DamageState,
     mut redraw: ResMut<RedrawRequest>,
 ) {
@@ -283,24 +284,92 @@ pub fn export_damage(
     for output in &outputs {
         redraw.queue(output);
     }
-    let global_changed = state.app_list.is_changed()
-        || state.osd.is_changed()
-        || state.power_menu.is_changed()
-        || state.top_bar_menu.is_changed()
-        || state.control_center.is_changed()
-        || state.notification_panel.is_changed()
-        || state.notifications.is_changed()
-        || state.banner.is_changed()
-        || state.system.is_changed()
-        || state.lock.is_changed()
-        || state.reveal.is_changed()
-        || state.launchpad.is_changed()
-        || state.window_list.is_changed()
-        || state.switcher.is_changed()
-        || state.osk.is_changed();
-    if global_changed {
+    if state.app_list.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(kind, crate::ui::SurfaceKind::Launchpad)
+        });
+    }
+    if state.osd.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(kind, crate::ui::SurfaceKind::Osd)
+        });
+    }
+    if state.power_menu.is_changed()
+        && let Some(output) = state.power_menu.output
+    {
+        redraw.queue(output);
+    }
+    if state.top_bar_menu.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(
+                kind,
+                crate::ui::SurfaceKind::TopBar | crate::ui::SurfaceKind::Menu(_)
+            )
+        });
+    }
+    if state.control_center.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(kind, crate::ui::SurfaceKind::ControlCenter)
+        });
+    }
+    if state.notification_panel.is_changed() || state.notifications.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(
+                kind,
+                crate::ui::SurfaceKind::NotificationCenter | crate::ui::SurfaceKind::TopBar
+            )
+        });
+    }
+    if state.banner.is_changed()
+        && let Some(output) = state.banner.output
+    {
+        redraw.queue(output);
+    }
+    if state.system.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(
+                kind,
+                crate::ui::SurfaceKind::TopBar
+                    | crate::ui::SurfaceKind::ControlCenter
+                    | crate::ui::SurfaceKind::NotificationCenter
+            )
+        });
+    }
+    if state.lock.is_changed() || state.reveal.is_changed() {
         for output in &all_outputs {
             redraw.queue(output);
+        }
+    }
+    if state.launchpad.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(kind, crate::ui::SurfaceKind::Launchpad)
+        });
+    }
+    if state.window_list.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(kind, crate::ui::SurfaceKind::WindowList)
+        });
+    }
+    if state.switcher.is_changed()
+        && let Some(output) = state.switcher.output
+    {
+        redraw.queue(output);
+    }
+    if state.osk.is_changed() {
+        queue_kind(&all_surfaces, &mut redraw, |kind| {
+            matches!(kind, crate::ui::SurfaceKind::Osk)
+        });
+    }
+}
+
+fn queue_kind(
+    surfaces: &Query<&UiSurface>,
+    redraw: &mut RedrawRequest,
+    matches: impl Fn(crate::ui::SurfaceKind) -> bool,
+) {
+    for surface in surfaces {
+        if matches(surface.kind) {
+            redraw.queue(surface.output);
         }
     }
 }

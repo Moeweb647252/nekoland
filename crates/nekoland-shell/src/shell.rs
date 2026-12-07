@@ -4638,6 +4638,59 @@ mod tests {
     }
 
     #[test]
+    fn banner_damage_only_targets_its_output() {
+        let (mut shell, first) = output_shell();
+        let second = shell.spawn_output(
+            OutputInfo {
+                name: "second".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: false,
+            },
+            OutputMode {
+                size_px: Size::new(640.0, 480.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::new(800.0, 0.0),
+        );
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        {
+            let mut banner = shell
+                .app
+                .world_mut()
+                .resource_mut::<crate::system::NotificationBanner>();
+            banner.visible = true;
+            banner.output = Some(second);
+            banner.notification = Some(crate::system::Notification {
+                id: 1,
+                app_name: "test".to_owned(),
+                summary: "hello".to_owned(),
+                body: String::new(),
+                urgency: 0,
+                actions: Vec::new(),
+                received: Duration::ZERO,
+            });
+        }
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.redraw.contains(&second),
+            "banner output was not redrawn: {:?}",
+            out.redraw
+        );
+        assert!(
+            !out.redraw.contains(&first),
+            "banner damage leaked to the other output: {:?}",
+            out.redraw
+        );
+    }
+
+    #[test]
     fn clock_timer_redraws_only_a_visible_top_bar() {
         let (mut shell, output) = output_shell();
         let mut out = UpdateOutput::default();

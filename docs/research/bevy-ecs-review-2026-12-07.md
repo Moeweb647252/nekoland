@@ -392,6 +392,28 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
    也没有引入新的唤醒源。50 个真实窗口已覆盖布局、标题栏、export 和 damage
    路径，比原来的空壳 100 窗口更接近实际工作量。
 
+### 设计项修复记录：B-18
+
+1. **重构方案**：`export_damage` 不再把 15 个 UI 资源折叠成
+   `global_changed → 所有输出`。有明确目标输出的资源只 queue 那个输出；
+   没有单输出字段的全局资源（Launchpad、窗口列表、控制中心、通知中心、
+   OSD、OSK、顶栏/菜单、状态、应用列表）通过 `UiSurface` 查询找到实际存在的
+   对应界面块，只 queue 拥有这些块的输出。锁屏和顶栏露出确实影响所有输出，
+   保留全输出广播。
+2. **方案审查**：damage 的目标是“可见内容发生变化的输出”，不是“状态属于
+   哪个资源”。因此按界面块所在输出来派发，不把全局资源强行绑定到某个输出；
+   没有对应 surface 时自然不排队。`PowerMenu`/`Banner`/`Switcher` 使用资源里
+   已经记录的目标输出。
+3. **实施**：`export_damage` 增加 `all_surfaces` 查询和 `queue_kind` 辅助函数；
+   按资源分别 queue Launchpad、WindowList、ControlCenter、NotificationCenter、
+   TopBar、Osd、Osk、应用列表、系统状态、菜单、锁屏/露出和目标输出。
+4. **验证**：新增
+   `shell::tests::banner_damage_only_targets_its_output`：双输出下把 banner
+   放到第二个输出，更新后 `out.redraw` 只包含第二个输出；`export_damage`
+   的 run condition 和无变化跳过仍由 B-17/B-22/B-23 的 10 µs bench 覆盖。
+5. **合理性评估**：多输出时一块屏的电源框、气泡或切换器不再触发另一块屏的
+   完整 `prepare_frame`；全局界面按实际 surface 分发，也不依赖“主输出”假设。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |
