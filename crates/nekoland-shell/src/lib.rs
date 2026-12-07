@@ -23,6 +23,7 @@ pub mod switcher;
 pub mod system;
 pub mod time;
 pub mod ui;
+pub(crate) mod window_tree;
 
 pub use bevy_app;
 pub use bevy_ecs;
@@ -205,12 +206,14 @@ fn add_update_systems(app: &mut App) {
                 policy::queue_layout_transactions,
                 policy::sync_layout_rects,
                 policy::layout_thumbnails,
-                policy::derive_window_states,
+                policy::derive_window_states.run_if(policy::window_state_inputs_changed),
             )
                 .chain()
                 .in_set(PolicySet::Layout),
             policy::apply_stage_commands.in_set(PolicySet::Stage),
-            focus::update_focus.in_set(PolicySet::Focus),
+            focus::update_focus
+                .run_if(policy::focus_inputs_changed)
+                .in_set(PolicySet::Focus),
             (
                 animation::advance_visual_animations,
                 policy::begin_foreground_animations,

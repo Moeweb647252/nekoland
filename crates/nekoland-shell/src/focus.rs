@@ -28,6 +28,14 @@ type FocusWindow<'a> = (
 pub fn update_focus(
     stages: Query<(Entity, &OutputStage)>,
     windows: Query<FocusWindow, (With<Window>, Without<Unmapped>)>,
+    tree_windows: Query<(
+        Entity,
+        &OnOutput,
+        Option<&ParentWindow>,
+        Option<&Stacking>,
+        Option<&crate::components::Unmapped>,
+        Option<&crate::components::LayoutRect>,
+    )>,
     active: Res<crate::components::ActiveOutput>,
     menu: Res<crate::ui::TopBarMenu>,
     panel: Res<crate::ControlCenter>,
@@ -65,7 +73,7 @@ pub fn update_focus(
         _ => None,
     };
     let focused = focused
-        .map(|parent| child_focus(&windows, active, &parent).unwrap_or(parent))
+        .map(|parent| tree_focus(&windows, &tree_windows, active, parent).unwrap_or(parent))
         .filter(|window| {
             windows
                 .get(*window)
@@ -98,59 +106,45 @@ pub fn update_focus(
     focus.set_if_neq(KeyboardFocus(next));
 }
 
-fn child_focus(
+fn tree_focus(
     windows: &Query<FocusWindow, (With<Window>, Without<Unmapped>)>,
+    tree_windows: &Query<(
+        Entity,
+        &OnOutput,
+        Option<&ParentWindow>,
+        Option<&Stacking>,
+        Option<&crate::components::Unmapped>,
+        Option<&crate::components::LayoutRect>,
+    )>,
     active: Option<Entity>,
-    root: &Entity,
-) -> Option<Entity> {
-    let modal = windows
-        .iter()
-        .filter(|(entity, _, on, _, states, modal)| {
-            *entity != *root
-                && on.is_some_and(|on| Some(on.0) == active)
-                && states.is_none_or(|states| !states.suspended)
-                && modal.is_some()
-        })
-        .filter(|(entity, ..)| descendant_of(windows, *entity, *root))
-        .max_by_key(|(entity, stacking, ..)| (stacking.0, *entity))
-        .map(|(entity, ..)| entity);
-    modal.or_else(|| {
-        windows
-            .iter()
-            .filter(|(entity, _, on, parent, states, _)| {
-                *entity != *root
-                    && on.is_some_and(|on| Some(on.0) == active)
-                    && parent.is_some_and(|parent| parent.0 == *root)
-                    && states.is_none_or(|states| !states.suspended)
-            })
-            .max_by_key(|(entity, stacking, ..)| (stacking.0, *entity))
-            .map(|(entity, ..)| entity)
-    })
-}
-
-fn descendant_of(
-    windows: &Query<FocusWindow, (With<Window>, Without<Unmapped>)>,
-    entity: Entity,
     root: Entity,
-) -> bool {
-    let mut current = entity;
-    let limit = windows.iter().count();
-    for _ in 0..limit {
-        let Ok((_, _, _, parent, _, _)) = windows.get(current) else {
-            return false;
-        };
-        let Some(parent) = parent else {
-            return false;
-        };
-        if parent.0 == root {
-            return true;
-        }
-        if parent.0 == current {
-            return false;
-        }
-        current = parent.0;
-    }
-    false
+) -> Option<Entity> {
+    let output = active?;
+    let tree = crate::window_tree::WindowTree::build_from_params(tree_windows, output);
+    let descendants = tree.descendants(&[root]);
+    let modal = descendants
+        .iter()
+        .filter_map(|entity| {
+            let (_, stacking, _, _, states, is_modal) = windows.get(*entity).ok()?;
+            (is_modal.is_some() && states.is_none_or(|states| !states.suspended))
+                .then_some((stacking.0, *entity))
+        })
+        .max();
+    modal.map(|(_, entity)| entity).or_else(|| {
+        tree.children(root)
+            .iter()
+            .filter(|child| {
+                windows.get(**child).is_ok_and(|(_, _, _, _, states, _)| {
+                    states.is_none_or(|states| !states.suspended)
+                })
+            })
+            .max_by_key(|child| {
+                windows
+                    .get(**child)
+                    .map_or((0, **child), |(_, stacking, ..)| (stacking.0, **child))
+            })
+            .copied()
+    })
 }
 
 #[cfg(test)]

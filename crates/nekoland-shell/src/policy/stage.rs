@@ -531,7 +531,14 @@ pub fn derive_window_states(
     power: Res<crate::system::Power>,
     stages: Query<&OutputStage>,
     areas: Query<&WorkArea>,
-    parents: Query<&crate::components::ParentWindow>,
+    tree_windows: Query<(
+        Entity,
+        &OnOutput,
+        Option<&crate::components::ParentWindow>,
+        Option<&crate::components::Stacking>,
+        Option<&crate::components::Unmapped>,
+        Option<&crate::components::LayoutRect>,
+    )>,
     mut windows: Query<(
         Entity,
         &OnOutput,
@@ -544,21 +551,27 @@ pub fn derive_window_states(
         power.state,
         crate::system::PowerState::Off | crate::system::PowerState::Suspending
     );
-    let parent_limit = parents.iter().count();
+    let trees: std::collections::HashMap<Entity, crate::window_tree::WindowTree> = stages
+        .iter()
+        .map(|stage| stage.0.mode.clone())
+        .flat_map(|mode| mode.windows())
+        .filter_map(|window| windows.get(window).ok().map(|(_, on, _, _)| on.0))
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .map(|output| {
+            (
+                output,
+                crate::window_tree::WindowTree::build_from_params(&tree_windows, output),
+            )
+        })
+        .collect();
     for (entity, output, wants, mut states) in &mut windows {
         let Ok(stage) = stages.get(output.0) else {
             continue;
         };
-        let mut root = entity;
-        for _ in 0..parent_limit {
-            let Ok(parent) = parents.get(root) else {
-                break;
-            };
-            if parent.0 == root {
-                break;
-            }
-            root = parent.0;
-        }
+        let root = trees
+            .get(&output.0)
+            .map_or(entity, |tree| tree.root_of(entity));
         let activated = match &stage.0.mode {
             StageMode::Canvas => true,
             StageMode::Single(focused) => root == *focused,

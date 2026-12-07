@@ -1565,3 +1565,15 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2。
+
+## 设计重构 B-11：统一窗口树与变化驱动 — 2026-12-08
+
+- 方案：新增只读 `WindowTree`，从当前 `ParentWindow`/`OnOutput`/`Unmapped`
+  组件一次建树，提供 `children`、`root_of`、`ordered`、`descendants`；渲染顺序、
+  焦点选择和 `derive_window_states` 共用同一索引，不跨帧缓存。
+- 行为：`update_focus` 与 `derive_window_states` 加输入 run condition；焦点选择
+  从两次全表扫描变为一次建树 + 子树收集；状态推导从每窗口父链回溯变为树索引。
+- 验证：`cargo test -p nekoland-shell --lib` 201 passed；新增 100 层父子链测试，
+  断言顺序、长度和根节点稳定；原有焦点/嵌套状态/窗口顺序测试全部通过。
+- 合理性：树只读、由组件现算，没有新的状态写者；环切断、跨输出和 `Unmapped`
+  过滤保持一致；B-34 的可见顺序复杂度问题可直接复用这棵树。

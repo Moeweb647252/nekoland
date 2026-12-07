@@ -673,12 +673,8 @@ impl Shell {
             return Vec::new();
         };
         let roots = stage_root_windows(world, output, &stage.0.mode);
-        let mut ordered = Vec::new();
-        let mut visited = std::collections::HashSet::new();
-        for root in roots {
-            push_window_tree(world, output, root, &mut visited, &mut ordered);
-        }
-        ordered
+        let tree = WindowTree::build(world, output);
+        tree.ordered(&roots)
     }
 
     pub fn pointer_owner(&self, output: Entity, point: Point) -> TouchOwner {
@@ -1072,10 +1068,8 @@ fn surface_layer(kind: crate::ui::SurfaceKind) -> u32 {
 
 fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
     let stage = world.get::<OutputStage>(output)?;
-    let windows = stage_root_windows(world, output, &stage.0.mode)
-        .into_iter()
-        .flat_map(|root| window_tree(world, output, root))
-        .collect::<Vec<_>>();
+    let roots = stage_root_windows(world, output, &stage.0.mode);
+    let windows = WindowTree::build(world, output).ordered(&roots);
     let title_bars: Vec<(Entity, Rect, Entity)> = world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
         .map(|mut query| {
@@ -1155,6 +1149,8 @@ fn stage_root_windows(
     }
 }
 
+use crate::window_tree::WindowTree;
+
 impl Shell {
     /// The window whose application the top bar and window menu describe.
     /// Canvas uses the highest root stack; Single uses its window; Split uses
@@ -1203,62 +1199,8 @@ impl Shell {
     }
 }
 
-fn window_tree(world: &World, output: Entity, root: Entity) -> Vec<Entity> {
-    let mut ordered = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    push_window_tree(world, output, root, &mut visited, &mut ordered);
-    ordered
-}
-
-fn push_window_tree(
-    world: &World,
-    output: Entity,
-    entity: Entity,
-    visited: &mut std::collections::HashSet<Entity>,
-    ordered: &mut Vec<Entity>,
-) {
-    if !visited.insert(entity) {
-        return;
-    }
-    let Some(on_output) = world.get::<OnOutput>(entity) else {
-        return;
-    };
-    if on_output.0 != output
-        || world.get::<crate::components::Window>(entity).is_none()
-        || world.get::<Unmapped>(entity).is_some()
-        || world.get::<LayoutRect>(entity).is_none()
-    {
-        return;
-    }
-    ordered.push(entity);
-    let mut children = world
-        .try_query::<(Entity, &ParentWindow, Option<&Stacking>)>()
-        .map(|mut query| {
-            query
-                .iter(world)
-                .filter(|(_, parent, _)| parent.0 == entity)
-                .map(|(child, _, stacking)| (child, stacking.map_or(0, |stacking| stacking.0)))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    children.sort_by_key(|(child, stacking)| (*stacking, *child));
-    for (child, _) in children {
-        push_window_tree(world, output, child, visited, ordered);
-    }
-}
-
 fn window_descendants(world: &World, output: Entity, roots: &[Entity]) -> Vec<Entity> {
-    let mut descendants = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    for root in roots {
-        let ordered = window_tree(world, output, *root);
-        for entity in ordered.into_iter().skip(1) {
-            if visited.insert(entity) {
-                descendants.push(entity);
-            }
-        }
-    }
-    descendants
+    WindowTree::build(world, output).descendants(roots)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1746,6 +1688,36 @@ mod tests {
             vec![other, parent, child],
             "raising the parent root must also bring its subtree above later roots"
         );
+    }
+
+    #[test]
+    fn a_hundred_level_dialog_chain_keeps_root_order_and_tree_shape() {
+        let (mut shell, output) = output_shell();
+        let parent = canvas_window(&mut shell, output, Rect::new(20.0, 20.0, 700.0, 500.0));
+        let mut chain = vec![parent];
+        for index in 0..100 {
+            let child = shell.spawn_window();
+            shell
+                .app
+                .world_mut()
+                .entity_mut(child)
+                .remove::<Unmapped>()
+                .insert((
+                    OnOutput(output),
+                    ParentWindow(chain.last().copied().unwrap()),
+                    LayoutRect(Rect::new(40.0 + index as f64, 40.0, 300.0, 200.0)),
+                ));
+            chain.push(child);
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let order = shell.visible_window_order(output);
+        assert_eq!(order.first(), Some(&parent));
+        assert_eq!(order.len(), chain.len());
+        assert_eq!(order, chain);
+        let tree = crate::window_tree::WindowTree::build(shell.world(), output);
+        let descendants = tree.descendants(&[parent]);
+        assert_eq!(descendants.len(), 100);
+        assert_eq!(descendants.last(), Some(&chain[100]));
     }
 
     #[test]

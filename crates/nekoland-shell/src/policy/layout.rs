@@ -427,6 +427,84 @@ pub fn work_area_inputs_changed(
         || power.is_changed()
 }
 
+pub fn focus_inputs_changed(
+    windows: Query<
+        Entity,
+        Or<(
+            Added<crate::components::OnOutput>,
+            Changed<crate::components::OnOutput>,
+            Added<crate::components::ParentWindow>,
+            Changed<crate::components::ParentWindow>,
+            Added<crate::components::TargetStates>,
+            Changed<crate::components::TargetStates>,
+            Added<crate::components::Stacking>,
+            Changed<crate::components::Stacking>,
+            Added<crate::components::Unmapped>,
+            Changed<crate::components::Unmapped>,
+            Added<crate::components::Modal>,
+            Changed<crate::components::Modal>,
+        )>,
+    >,
+    mut removed_modal: RemovedComponents<crate::components::Modal>,
+    stages: Query<Entity, Changed<crate::components::OutputStage>>,
+    active: Res<crate::components::ActiveOutput>,
+    menu: Res<crate::ui::TopBarMenu>,
+    panel: Res<crate::ControlCenter>,
+    notification: Res<crate::system::NotificationPanel>,
+    launchpad: Res<crate::apps::Launchpad>,
+    power_menu: Res<crate::ui::PowerMenu>,
+    window_list: Res<crate::components::WindowListState>,
+    switcher: Res<crate::switcher::Switcher>,
+    internal: Res<crate::system::InternalFocus>,
+) -> bool {
+    !windows.is_empty()
+        || removed_modal.read().next().is_some()
+        || !stages.is_empty()
+        || active.is_changed()
+        || menu.is_changed()
+        || panel.is_changed()
+        || notification.is_changed()
+        || launchpad.is_changed()
+        || power_menu.is_changed()
+        || window_list.is_changed()
+        || switcher.is_changed()
+        || internal.is_changed()
+}
+
+pub fn window_state_inputs_changed(
+    windows: Query<
+        Entity,
+        Or<(
+            Added<crate::components::OnOutput>,
+            Changed<crate::components::OnOutput>,
+            Added<crate::components::ParentWindow>,
+            Changed<crate::components::ParentWindow>,
+            Added<crate::components::TargetStates>,
+            Changed<crate::components::TargetStates>,
+            Added<crate::components::WantsFullscreen>,
+            Changed<crate::components::WantsFullscreen>,
+            Added<crate::components::Unmapped>,
+            Changed<crate::components::Unmapped>,
+        )>,
+    >,
+    mut removed_parent: RemovedComponents<crate::components::ParentWindow>,
+    mut removed_fullscreen: RemovedComponents<crate::components::WantsFullscreen>,
+    mut removed_unmapped: RemovedComponents<crate::components::Unmapped>,
+    stages: Query<Entity, Changed<crate::components::OutputStage>>,
+    areas: Query<Entity, Changed<crate::components::WorkArea>>,
+    lock: Res<crate::system::SessionLock>,
+    power: Res<crate::system::Power>,
+) -> bool {
+    removed_parent.read().next().is_some()
+        || removed_fullscreen.read().next().is_some()
+        || removed_unmapped.read().next().is_some()
+        || !windows.is_empty()
+        || !stages.is_empty()
+        || !areas.is_empty()
+        || lock.is_changed()
+        || power.is_changed()
+}
+
 pub fn layout_thumbnails(
     outputs: Query<(Entity, &OutputStage, &OutputMode)>,
     windows: Query<(Entity, &OnOutput), (With<Window>, Without<Unmapped>)>,

@@ -225,6 +225,28 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
    只有一个写者，不引入缓存副本。复核发现 `WorkArea` 自身不能作为输入（否则每轮
    自触发），已从条件中移除；锁屏和电源是输入，保留在条件里。
 
+### 设计项修复记录：B-11
+
+1. **重构方案**：把 `ParentWindow` 的父子关系一次性收成 `WindowTree`：每个输出上
+   一次遍历建立 `children`、`root_of`、`depth` 和 `subtree_max`，供
+   `derive_window_states`、`update_focus` 和 `visible_window_order` 共用。树由
+   组件数据现算，不跨帧缓存；`derive_window_states` 只在窗口集合、父关系、舞台/
+   工作区、全屏请求和锁屏/电源变化时运行。焦点用树索引直接找子对话框，不再
+   从每个节点重新查 World。
+2. **方案审查**：不能把“缓存”做成第二事实源；树在每轮 `Layout` 前从当前组件
+   重建，写者仍然只有 `ParentWindow`。必须保留环切断、跨输出与 `Unmapped`
+   过滤，以及 `(Stacking, Entity)` 的稳定顺序。`visible_window_order` 的公开
+   语义不变，B-34 的复杂度修复直接复用这棵树。
+3. **实施**：新增 `WindowTree`（普通 Rust 类型，不持有 World 借用），在
+   `shell.rs` 的只读遍历和 policy 的焦点/状态推导里共用；`update_focus` 与
+   `derive_window_states` 增加 `run_if`。实现中发现焦点树不能要求
+   `LayoutRect`（焦点先于首次排版），改为只过滤 `Unmapped`/输出/父关系。
+4. **验证**：`cargo test -p nekoland-shell --lib` 201 passed；现有窗口顺序、
+   子对话框焦点、嵌套状态测试全部通过；新增 100 层父子链测试，断言顺序与
+   树形稳定。
+5. **合理性评估**：`derive_window_states` 从每窗口父链回溯的 O(N²) 变为一次
+   建树；焦点选择从两次全表扫描变为树索引；没有引入新的状态写者或跨帧缓存。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |
