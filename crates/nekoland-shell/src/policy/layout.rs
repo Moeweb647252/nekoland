@@ -21,6 +21,7 @@ pub fn window_layout_changed(
     areas: Query<Entity, Changed<WorkArea>>,
     modes: Query<Entity, Changed<OutputMode>>,
     mut removed_parents: RemovedComponents<ParentWindow>,
+    mut removed_fullscreen: RemovedComponents<WantsFullscreen>,
     windows: Query<
         Entity,
         Or<(
@@ -28,13 +29,14 @@ pub fn window_layout_changed(
             Changed<ClientSize>,
             Changed<SizeHints>,
             Changed<ParentWindow>,
+            Changed<TargetStates>,
             Changed<WantsFullscreen>,
             Added<OnOutput>,
             Changed<OnOutput>,
         )>,
     >,
 ) -> bool {
-    if removed_parents.read().next().is_some() {
+    if removed_parents.read().next().is_some() || removed_fullscreen.read().next().is_some() {
         return true;
     }
     !(stages.is_empty()
@@ -113,14 +115,12 @@ pub fn layout_windows(
             mode.logical_size().width,
             mode.logical_size().height,
         );
-        let fullscreen =
-            wants.is_some_and(|wants| wants.0) || states.is_some_and(|states| states.fullscreen);
         match &stage.0.mode {
             StageMode::Canvas => {
                 let canvas_rect = canvas
                     .map(|canvas| canvas.0)
                     .unwrap_or_else(|| default_canvas_rect(area.0, *viewport, target.0));
-                let target = if fullscreen {
+                let target = if wants.is_some_and(|wants| wants.0) {
                     full
                 } else {
                     target_from_canvas(canvas_rect, *viewport)
@@ -128,6 +128,8 @@ pub fn layout_windows(
                 desired.insert(entity, target);
             }
             StageMode::Single(window) if *window == entity => {
+                let fullscreen = wants.is_some_and(|wants| wants.0)
+                    || states.is_some_and(|states| states.fullscreen);
                 desired.insert(entity, if fullscreen { full } else { area.0 });
             }
             StageMode::Split {
@@ -327,7 +329,7 @@ pub fn layout_work_areas(
     power: Res<crate::system::Power>,
     lock: Res<crate::system::SessionLock>,
     windows: Query<
-        (&OnOutput, Option<&WantsFullscreen>, Option<&TargetStates>),
+        (Entity, &OnOutput, Option<&WantsFullscreen>),
         (With<Window>, Without<Unmapped>),
     >,
     mut outputs: Query<(
@@ -348,12 +350,15 @@ pub fn layout_work_areas(
             f64::from(crate::system::Density::resolve(&config.0, touchscreen, false).bar_height())
                 .min(logical.height);
         let zone = zones.0;
-        let fullscreen = windows.iter().any(|(on, wants, states)| {
-            on.0 == output
-                && wants
-                    .map(|wants| wants.0)
-                    .unwrap_or_else(|| states.is_some_and(|states| states.fullscreen))
-        });
+        let fullscreen = match &stage.0.mode {
+            StageMode::Canvas => windows
+                .iter()
+                .any(|(_, on, wants)| on.0 == output && wants.is_some_and(|wants| wants.0)),
+            StageMode::Single(window) => windows.iter().any(|(entity, on, wants)| {
+                on.0 == output && entity == *window && wants.is_some_and(|wants| wants.0)
+            }),
+            _ => false,
+        };
         let bar_inset = if fullscreen
             || lock.state != crate::system::LockState::Unlocked
             || matches!(
