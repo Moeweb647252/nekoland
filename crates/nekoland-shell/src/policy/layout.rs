@@ -15,6 +15,9 @@ use crate::{
     stage::{Side, StageKind, StageMode},
 };
 
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LayoutRectDirty(pub bool);
+
 pub fn window_layout_changed(
     stages: Query<Entity, Changed<OutputStage>>,
     viewports: Query<Entity, Changed<CanvasViewport>>,
@@ -78,6 +81,7 @@ pub fn layout_windows(
     )>,
     mut windows: Query<LayoutWindow, (With<Window>, Without<Unmapped>)>,
     mut stats: ResMut<crate::ops::LayoutStats>,
+    mut dirty: ResMut<LayoutRectDirty>,
 ) {
     stats.last_updates = stats.last_updates.saturating_add(1);
     stats.max_updates = stats.max_updates.max(stats.last_updates);
@@ -156,7 +160,9 @@ pub fn layout_windows(
 
     for (entity, rect) in desired {
         if let Ok((_, _, _, canvas, _, _, _, _, mut target)) = windows.get_mut(entity) {
-            target.set_if_neq(TargetRect(rect));
+            if target.set_if_neq(TargetRect(rect)) {
+                dirty.0 = true;
+            }
             let Some(canvas_rect) = child_canvas.get(&entity).copied() else {
                 continue;
             };
@@ -256,6 +262,7 @@ fn canvas_from_target(target: Rect, viewport: CanvasViewport) -> Rect {
 
 pub fn sync_layout_rects(
     transactions: Res<crate::ops::PendingTransaction>,
+    mut dirty: ResMut<LayoutRectDirty>,
     mut windows: Query<
         (
             Entity,
@@ -283,6 +290,16 @@ pub fn sync_layout_rects(
             }
         }
     }
+    if transactions.output.is_none() {
+        dirty.0 = false;
+    }
+}
+
+pub fn layout_rect_inputs_changed(
+    dirty: Res<LayoutRectDirty>,
+    transactions: Res<crate::ops::PendingTransaction>,
+) -> bool {
+    dirty.0 || transactions.is_changed()
 }
 
 pub fn queue_layout_transactions(
@@ -517,11 +534,26 @@ pub fn layout_thumbnails(
         ),
         (With<Window>, Without<Unmapped>),
     >,
+    existing: Query<(Entity, &OnOutput), With<crate::components::ThumbnailRect>>,
     mut thumbnails: Query<&mut crate::components::ThumbnailRect>,
     mut commands: Commands,
 ) {
     let progress = window_list.motion.position().clamp(0.0, 1.0);
     for (output, stage, mode) in &outputs {
+        let overview = matches!(stage.0.mode, StageMode::Overview { .. });
+        if !window_list.open && progress <= 0.0 {
+            for (window, on) in &existing {
+                if on.0 == output {
+                    commands
+                        .entity(window)
+                        .remove::<crate::components::ThumbnailRect>();
+                    commands
+                        .entity(window)
+                        .remove::<crate::components::ThumbnailFrom>();
+                }
+            }
+            continue;
+        }
         let visible: Vec<(Entity, Option<Rect>)> = windows
             .iter()
             .filter(|(_, on, _, _)| on.0 == output)
@@ -533,18 +565,6 @@ pub fn layout_thumbnails(
                 )
             })
             .collect();
-        let overview = matches!(stage.0.mode, StageMode::Overview { .. });
-        if !window_list.open && progress <= 0.0 {
-            for window in &visible {
-                commands
-                    .entity(window.0)
-                    .remove::<crate::components::ThumbnailRect>();
-                commands
-                    .entity(window.0)
-                    .remove::<crate::components::ThumbnailFrom>();
-            }
-            continue;
-        }
         let recents = stage
             .0
             .recents
@@ -607,7 +627,7 @@ pub fn layout_thumbnails(
             }
         }
         for (window, _) in visible {
-            if !assigned.contains(&window) {
+            if !assigned.contains(&window) && thumbnails.contains(window) {
                 commands
                     .entity(window)
                     .remove::<crate::components::ThumbnailRect>();

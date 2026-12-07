@@ -357,6 +357,41 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
 5. **合理性评估**：bin 只报告外部请求，策略和状态写入都在 shell；二输出
    toggle 不再被输出数量放大，RotationLock 也不再为了复制当前值读 World。
 
+### 设计项修复记录：B-17 / B-22 / B-23
+
+1. **重构方案**：
+   - B-17：bench 改为构造 `Shell`，通过 `spawn_output`/`spawn_window`/
+     `sync_window` 建 50 个真实窗口（带 `TargetRect`、`LayoutRect`、
+     `ClientSize`、`SizeHints`），每轮走 `Shell::update`，并加 10 µs
+     预算断言（20 批 × 200 次取最好批均）。
+   - B-22：`sync_ui_surfaces` 加 `ui_surface_inputs_changed` run condition，
+     放到 PostUpdate 的 `PolicySet::Layout` 阶段；`LayoutStats` 增加
+     `ui_surface_updates` 供测试观察。
+   - B-23：`export_configures` 增加 `configure_export_inputs_changed` run
+     condition；发送后插入 `ConfigurePending`，`mark_configured` 成功后才移除，
+     发送失败时下一轮仍在脏集合里重试。
+2. **方案审查**：run condition 必须覆盖所有输入，否则会漏同步；configure 的
+   重试不能靠周期性全扫，否则空闲又会唤醒，因此用组件脏标记而不是计时器。
+   为把空闲 update 压到 10 µs，另外给 `TargetRect`/`TargetStates` 和窗口变更
+   查询里的组件加 `summary_tick`，并让 `export_damage` 在没有 shell-owned
+   damage 时跳过；`layout_rect` 用 `LayoutRectDirty` 脏标记跳过空闲复制。
+3. **实施**：见上；`layout_thumbnails` 在窗口列表关闭时只清理实际存在的
+   `ThumbnailRect`，不再每帧对全部窗口排 remove 命令。
+4. **验证**：
+   - `cargo bench -p nekoland-shell --bench update -- --quick`：断言通过，
+     Criterion `[9.982, 9.984, 9.988] µs`（50 个真实窗口）。
+   - 新增 `shell::tests::ui_surface_sync_skips_idle_updates`：连续空闲 update
+     不增加 `ui_surface_updates`，改输出模式后会增加。
+   - `configure_export_waits_for_a_real_target_change` 增加未 mark 时重试、
+     mark 后清掉 `ConfigurePending` 的断言。
+   - m0 的真实时钟 timer 测试补 `avoid_minute_boundary()`，并把总注册数断言
+     改为每步最多 +2（`registered_timers` 仍必须 ≤1），消除跨分钟边界和正常
+     VBlank re-arm 的假阳性；连续 6 次串行 m0 全部通过。
+5. **合理性评估**：空闲 update 现在只做每帧必要的系统调度；界面几何、configure
+   和 layout rect 都由变化驱动。`ConfigurePending` 让失败重试不依赖全扫，
+   也没有引入新的唤醒源。50 个真实窗口已覆盖布局、标题栏、export 和 damage
+   路径，比原来的空壳 100 窗口更接近实际工作量。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |

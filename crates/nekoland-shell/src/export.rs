@@ -5,18 +5,58 @@ use bevy_ecs::system::SystemParam;
 
 use crate::{
     components::{
-        Decoration, LastConfigured, LayoutRect, OnOutput, OutputMode, ParentWindow, TargetRect,
-        TargetStates, Unmapped, Visual, Window, WorkArea,
+        ConfigurePending, Decoration, LastConfigured, LayoutRect, OnOutput, OutputMode,
+        ParentWindow, TargetRect, TargetStates, Unmapped, Visual, Window, WorkArea,
     },
     geometry::Size,
     ops::{PendingConfigures, PendingOutputChanges, RedrawRequest},
     ui::UiSurface,
 };
 
+pub fn configure_export_inputs_changed(
+    windows: Query<
+        Entity,
+        (
+            With<Window>,
+            Or<(
+                Changed<TargetRect>,
+                Changed<TargetStates>,
+                Changed<Decoration>,
+                Changed<OnOutput>,
+                Changed<ParentWindow>,
+            )>,
+        ),
+    >,
+    pending: Query<Entity, With<ConfigurePending>>,
+    areas: Query<Entity, Changed<WorkArea>>,
+    unmapped: Query<Entity, Changed<Unmapped>>,
+    config: Res<crate::ShellConfig>,
+    devices: Res<crate::components::InputDevices>,
+    removed_targets: RemovedComponents<TargetRect>,
+    removed_states: RemovedComponents<TargetStates>,
+    removed_decorations: RemovedComponents<Decoration>,
+    removed_outputs: RemovedComponents<OnOutput>,
+    removed_parents: RemovedComponents<ParentWindow>,
+    removed_areas: RemovedComponents<WorkArea>,
+) -> bool {
+    !windows.is_empty()
+        || !pending.is_empty()
+        || !areas.is_empty()
+        || !unmapped.is_empty()
+        || config.is_changed()
+        || devices.is_changed()
+        || !removed_targets.is_empty()
+        || !removed_states.is_empty()
+        || !removed_decorations.is_empty()
+        || !removed_outputs.is_empty()
+        || !removed_parents.is_empty()
+        || !removed_areas.is_empty()
+}
+
 /// Emit one configure whenever the target rectangle or window states differ
-/// from the last acknowledged request. The runtime marks the window as
-/// configured only after `send_configure` succeeds, so a missing protocol
-/// handle retries on the next update instead of dropping the configure.
+/// from the last acknowledged request. A `ConfigurePending` marker keeps a
+/// failed send in the dirty set; the runtime removes it only after
+/// `send_configure` succeeds.
 pub fn export_configures(
     windows: Query<
         (
@@ -33,8 +73,13 @@ pub fn export_configures(
     areas: Query<&WorkArea>,
     config: Res<crate::ShellConfig>,
     devices: Res<crate::components::InputDevices>,
+    unmapped: Query<Entity, (With<Unmapped>, With<ConfigurePending>)>,
+    mut commands: Commands,
     mut pending: ResMut<PendingConfigures>,
 ) {
+    for entity in &unmapped {
+        commands.entity(entity).remove::<ConfigurePending>();
+    }
     for (entity, target, states, configured, output, parent, decoration) in &windows {
         let rect = target.0;
         let states = *states;
@@ -51,6 +96,7 @@ pub fn export_configures(
                 bounds,
             })
         {
+            commands.entity(entity).remove::<ConfigurePending>();
             continue;
         }
         let title = if states.fullscreen || parent.is_some() || decoration != Decoration::Server {
@@ -65,6 +111,7 @@ pub fn export_configures(
             decoration,
             bounds,
         });
+        commands.entity(entity).insert(ConfigurePending);
     }
 }
 
@@ -104,6 +151,7 @@ pub fn mark_configured(
             decoration,
             bounds,
         });
+        entity.remove::<ConfigurePending>();
     }
 }
 
@@ -137,6 +185,55 @@ pub struct DamageState<'w> {
     pub window_list: Res<'w, crate::components::WindowListState>,
     pub switcher: Res<'w, crate::switcher::Switcher>,
     pub osk: Res<'w, crate::osk::Osk>,
+}
+
+pub fn export_damage_inputs_changed(
+    windows: Query<
+        Entity,
+        (
+            With<Window>,
+            Or<(
+                Changed<TargetRect>,
+                Changed<TargetStates>,
+                Changed<LayoutRect>,
+                Changed<Visual>,
+                Changed<crate::components::ThumbnailRect>,
+            )>,
+        ),
+    >,
+    surfaces: Query<
+        Entity,
+        (
+            With<UiSurface>,
+            Or<(
+                Changed<UiSurface>,
+                Changed<crate::components::UiOffset>,
+                Changed<crate::components::UiOpacity>,
+                Changed<crate::components::UiScale>,
+            )>,
+        ),
+    >,
+    outputs: Query<Entity, Changed<OutputMode>>,
+    state: DamageState,
+) -> bool {
+    !windows.is_empty()
+        || !surfaces.is_empty()
+        || !outputs.is_empty()
+        || state.app_list.is_changed()
+        || state.osd.is_changed()
+        || state.power_menu.is_changed()
+        || state.top_bar_menu.is_changed()
+        || state.control_center.is_changed()
+        || state.notification_panel.is_changed()
+        || state.notifications.is_changed()
+        || state.banner.is_changed()
+        || state.system.is_changed()
+        || state.lock.is_changed()
+        || state.reveal.is_changed()
+        || state.launchpad.is_changed()
+        || state.window_list.is_changed()
+        || state.switcher.is_changed()
+        || state.osk.is_changed()
 }
 
 /// Queue a redraw for shell-owned visual changes. Backend-only reasons
@@ -259,8 +356,16 @@ mod tests {
         let first = world.resource_mut::<PendingConfigures>().take();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].entity, window);
+        assert!(
+            world.get::<ConfigurePending>(window).is_some(),
+            "failed configure must stay in the dirty set"
+        );
+        world.run_system_once(export_configures).unwrap();
+        let retry = world.resource_mut::<PendingConfigures>().take();
+        assert_eq!(retry.len(), 1, "configure did not retry while pending");
         let rect = world.get::<TargetRect>(window).unwrap().0;
         mark_configured(&mut world, window, rect, first[0].states);
+        assert!(world.get::<ConfigurePending>(window).is_none());
 
         world.run_system_once(export_configures).unwrap();
         assert!(world.resource_mut::<PendingConfigures>().take().is_empty());

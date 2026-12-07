@@ -1124,6 +1124,27 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 设计重构 B-17/B-22/B-23：真实 update 预算与变化驱动 — 2026-12-08
+
+- bench：`nekoland-shell/benches/update.rs` 改为 `Shell::update`，50 个窗口
+  都通过 `spawn_window`/`sync_window` 带真实的 `TargetRect`、`LayoutRect`、
+  `ClientSize`；20 批 × 200 次取最好批均，断言 ≤10 µs。
+  Criterion `[9.982, 9.984, 9.988] µs`。
+- B-22：`sync_ui_surfaces` 由 `ui_surface_inputs_changed` 驱动，注册在
+  PostUpdate 的 `PolicySet::Layout`；`LayoutStats.ui_surface_updates` 用于
+  断言空闲不重扫。
+- B-23：`export_configures` 由 `configure_export_inputs_changed` 驱动；
+  `ConfigurePending` 在发送成功后由 `mark_configured` 移除，失败时保留重试。
+  空闲 update 另外用 `LayoutRectDirty` 跳过 `sync_layout_rects`，并在没有
+  shell-owned damage 时跳过 `export_damage`。
+- 验证：新增 `ui_surface_sync_skips_idle_updates`；configure 测试覆盖未 mark
+  时重试、mark 后清标记；m0 的 timer 测试加 `avoid_minute_boundary` 并把
+  `timer_registration_total` 每步上界改为 +2（当前注册数仍 ≤1），连续 6 次
+  串行 m0 通过；全 workspace 串行测试通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，

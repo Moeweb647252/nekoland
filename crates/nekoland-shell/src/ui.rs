@@ -649,10 +649,58 @@ pub struct UiSurfaceState<'w> {
     banner: Res<'w, crate::system::NotificationBanner>,
 }
 
+pub fn ui_surface_inputs_changed(
+    state: UiSurfaceState,
+    outputs: Query<Entity, Changed<OutputMode>>,
+    stages: Query<Entity, Changed<OutputStage>>,
+    windows: Query<
+        Entity,
+        Or<(
+            Changed<OnOutput>,
+            Changed<LayoutRect>,
+            Changed<TargetStates>,
+            Changed<ParentWindow>,
+            Changed<crate::components::Decoration>,
+        )>,
+    >,
+    unmapped: Query<Entity, Or<(Added<Unmapped>, Changed<Unmapped>)>>,
+    removed_layouts: RemovedComponents<LayoutRect>,
+    removed_outputs: RemovedComponents<OutputMode>,
+    removed_windows: RemovedComponents<OnOutput>,
+    removed_unmapped: RemovedComponents<Unmapped>,
+) -> bool {
+    state.config.is_changed()
+        || state.devices.is_changed()
+        || state.panel.is_changed()
+        || state.notification_panel.is_changed()
+        || state.launchpad.is_changed()
+        || state.window_list.is_changed()
+        || state.switcher.is_changed()
+        || state.menu.is_changed()
+        || state.osd.is_changed()
+        || state.osk.is_changed()
+        || state.system.is_changed()
+        || state.password.is_changed()
+        || state.power_menu.is_changed()
+        || state.lock.is_changed()
+        || state.power.is_changed()
+        || state.reveal.is_changed()
+        || state.banner.is_changed()
+        || !outputs.is_empty()
+        || !stages.is_empty()
+        || !windows.is_empty()
+        || !unmapped.is_empty()
+        || !removed_layouts.is_empty()
+        || !removed_outputs.is_empty()
+        || !removed_windows.is_empty()
+        || !removed_unmapped.is_empty()
+}
+
 #[allow(clippy::type_complexity)]
 pub fn sync_ui_surfaces(
     mut commands: Commands,
     state: UiSurfaceState,
+    mut stats: ResMut<crate::ops::LayoutStats>,
     mut redraw: ResMut<crate::ops::RedrawRequest>,
     outputs: Query<(Entity, &OutputMode)>,
     stages: Query<&OutputStage>,
@@ -675,6 +723,7 @@ pub fn sync_ui_surfaces(
         Option<&crate::components::UiScale>,
     )>,
 ) {
+    stats.ui_surface_updates = stats.ui_surface_updates.saturating_add(1);
     let locked = state.lock.state != crate::system::LockState::Unlocked;
     let power_off = matches!(
         state.power.state,

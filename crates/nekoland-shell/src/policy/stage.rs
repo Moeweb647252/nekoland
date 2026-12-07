@@ -377,6 +377,7 @@ pub fn apply_layout_commands(
     mut windows: Query<(&mut CanvasRect, &mut TargetRect, Option<&TargetStates>)>,
     mut viewports: Query<&mut CanvasViewport>,
     areas: Query<&WorkArea>,
+    mut dirty: ResMut<super::layout::LayoutRectDirty>,
 ) {
     for command in messages.read() {
         match command {
@@ -397,7 +398,9 @@ pub fn apply_layout_commands(
                         target.height,
                     );
                     canvas.set_if_neq(CanvasRect(canvas_rect));
-                    current.set_if_neq(TargetRect(*target));
+                    if current.set_if_neq(TargetRect(*target)) {
+                        dirty.0 = true;
+                    }
                 }
                 match preview {
                     Some(preview) => {
@@ -453,7 +456,9 @@ pub fn apply_layout_commands(
                         target.height,
                     );
                     canvas.set_if_neq(CanvasRect(canvas_rect));
-                    current.set_if_neq(TargetRect(*target));
+                    if current.set_if_neq(TargetRect(*target)) {
+                        dirty.0 = true;
+                    }
                 }
                 commands.entity(*window).remove::<SnapPreview>();
             }

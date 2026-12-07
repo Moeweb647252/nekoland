@@ -231,6 +231,7 @@ pub struct LayoutStats {
     pub last_updates: u64,
     pub max_updates: u64,
     pub last_work_area_updates: u64,
+    pub ui_surface_updates: u64,
 }
 
 impl PendingTransaction {

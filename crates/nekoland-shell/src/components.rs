@@ -148,6 +148,7 @@ pub struct OutputPower(pub PowerLevel);
 pub struct Window;
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[component(summary_tick)]
 pub struct Unmapped;
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -160,18 +161,22 @@ pub struct AppInfo {
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Default)]
+#[component(summary_tick)]
 pub struct SizeHints {
     pub min: Size,
     pub max: Size,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[component(summary_tick)]
 pub struct OnOutput(pub Entity);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct ClientSize(pub Size);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct TargetRect(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -179,18 +184,22 @@ pub struct TargetRect(pub Rect);
 pub struct LayoutRect(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct ThumbnailRect(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct ThumbnailFrom(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct CanvasRect(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FloatingWindow;
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
+#[component(summary_tick)]
 pub struct Stacking(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -208,6 +217,7 @@ impl TiledEdges {
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[component(summary_tick)]
 pub struct TargetStates {
     pub activated: bool,
     pub fullscreen: bool,
@@ -223,6 +233,9 @@ pub struct LastConfigured {
     pub decoration: Decoration,
     pub bounds: Size,
 }
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ConfigurePending;
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 #[component(summary_tick)]
@@ -280,6 +293,7 @@ impl Default for Visual {
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[component(summary_tick)]
 pub struct WantsFullscreen(pub bool);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -292,6 +306,7 @@ pub enum WantsDecoration {
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[component(summary_tick)]
 pub enum Decoration {
     #[default]
     Client,
@@ -302,6 +317,7 @@ pub enum Decoration {
 pub struct ActivationToken(pub u64);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[component(summary_tick)]
 pub struct ParentWindow(pub Entity);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

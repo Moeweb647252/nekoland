@@ -100,6 +100,7 @@ fn initialize_resources(app: &mut App) {
         .init_resource::<RedrawRequest>()
         .init_resource::<PendingTransaction>()
         .init_resource::<ops::LayoutStats>()
+        .init_resource::<policy::LayoutRectDirty>()
         .init_resource::<KeyboardFocus>()
         .init_resource::<components::InputDevices>()
         .init_resource::<ControlCenter>()
@@ -166,7 +167,13 @@ fn configure_schedule_sets(app: &mut App) {
         )
         .configure_sets(
             bevy_app::PostUpdate,
-            (ExportSet::Configure, ExportSet::Output, ExportSet::Damage).chain(),
+            (
+                PolicySet::Layout,
+                ExportSet::Configure,
+                ExportSet::Output,
+                ExportSet::Damage,
+            )
+                .chain(),
         );
 }
 
@@ -205,7 +212,7 @@ fn add_update_systems(app: &mut App) {
                 policy::layout_work_areas.run_if(policy::work_area_inputs_changed),
                 policy::layout_windows.run_if(policy::window_layout_changed),
                 policy::queue_layout_transactions,
-                policy::sync_layout_rects,
+                policy::sync_layout_rects.run_if(policy::layout_rect_inputs_changed),
                 policy::layout_thumbnails,
                 policy::derive_window_states.run_if(policy::window_state_inputs_changed),
             )
@@ -299,15 +306,18 @@ fn add_post_update_systems(app: &mut App) {
     app.add_systems(
         bevy_app::PostUpdate,
         (
-            ui::sync_ui_surfaces,
+            ui::sync_ui_surfaces.run_if(ui::ui_surface_inputs_changed),
             ui::sync_ui_presentation.run_if(ui::ui_presentation_needs_sync),
         )
             .chain()
+            .in_set(PolicySet::Layout)
             .before(ExportSet::Configure),
     )
     .add_systems(
         bevy_app::PostUpdate,
-        export::export_configures.in_set(ExportSet::Configure),
+        export::export_configures
+            .run_if(export::configure_export_inputs_changed)
+            .in_set(ExportSet::Configure),
     )
     .add_systems(
         bevy_app::PostUpdate,
@@ -315,7 +325,9 @@ fn add_post_update_systems(app: &mut App) {
     )
     .add_systems(
         bevy_app::PostUpdate,
-        export::export_damage.in_set(ExportSet::Damage),
+        export::export_damage
+            .run_if(export::export_damage_inputs_changed)
+            .in_set(ExportSet::Damage),
     );
 }
 

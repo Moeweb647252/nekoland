@@ -559,24 +559,30 @@ impl Shell {
             ..TargetStates::default()
         };
         let rect = crate::geometry::Rect::from_size(size, at);
-        let mut entity_mut = self.app.world_mut().entity_mut(entity);
-        entity_mut.insert((
-            states,
-            TargetRect(rect),
-            decoration,
-            LastConfigured {
-                rect,
-                states,
-                decoration,
-                bounds,
-            },
-        ));
-        if !parented {
+        {
+            let mut entity_mut = self.app.world_mut().entity_mut(entity);
             entity_mut.insert((
-                CanvasRect(crate::geometry::Rect::from_size(size, canvas)),
-                LayoutRect(rect),
+                states,
+                TargetRect(rect),
+                decoration,
+                LastConfigured {
+                    rect,
+                    states,
+                    decoration,
+                    bounds,
+                },
             ));
+            if !parented {
+                entity_mut.insert((
+                    CanvasRect(crate::geometry::Rect::from_size(size, canvas)),
+                    LayoutRect(rect),
+                ));
+            }
         }
+        self.app
+            .world_mut()
+            .resource_mut::<crate::policy::LayoutRectDirty>()
+            .0 = true;
         let client_size = if parented {
             Size::new(0.0, 0.0)
         } else {
@@ -4596,6 +4602,39 @@ mod tests {
             "timer without a UI change queued a redraw: {:?}",
             out.redraw
         );
+    }
+
+    #[test]
+    fn ui_surface_sync_skips_idle_updates() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.update(&FrameInput::default(), &mut out);
+        let before = shell
+            .world()
+            .resource::<crate::ops::LayoutStats>()
+            .ui_surface_updates;
+        for _ in 0..3 {
+            shell.update(&FrameInput::default(), &mut out);
+        }
+        let idle = shell
+            .world()
+            .resource::<crate::ops::LayoutStats>()
+            .ui_surface_updates;
+        assert_eq!(idle, before, "idle updates resynced the UI surfaces");
+
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputMode>(output)
+            .unwrap()
+            .size_px = Size::new(1024.0, 768.0);
+        shell.update(&FrameInput::default(), &mut out);
+        let changed = shell
+            .world()
+            .resource::<crate::ops::LayoutStats>()
+            .ui_surface_updates;
+        assert!(changed > idle, "output change did not resync UI surfaces");
     }
 
     #[test]
