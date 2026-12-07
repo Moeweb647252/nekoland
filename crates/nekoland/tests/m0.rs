@@ -114,6 +114,24 @@ fn ipc_roundtrip_and_quit() {
 }
 
 #[test]
+fn ipc_rejects_entity_bits_that_do_not_decode() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    for bits in [0, 1 << 32, 0xdead_beef_0000_0000] {
+        let error = compositor
+            .msg(Command::Close { id: bits })
+            .expect_err("close with invalid entity bits must return an error");
+        assert!(
+            error.to_string().contains("no such window"),
+            "unexpected error for {bits:#x}: {error}"
+        );
+        let version = compositor
+            .msg(Command::Version)
+            .expect("compositor must stay alive after invalid entity bits");
+        assert_eq!(version["protocol"], 1);
+    }
+}
+
+#[test]
 fn idle_does_not_spin_the_loop() {
     let compositor = common::Compositor::start(&["--clock", "real"]).unwrap();
     avoid_minute_boundary();

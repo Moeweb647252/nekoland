@@ -13,6 +13,16 @@ trait Pipe: Sized {
 
 impl<T> Pipe for T {}
 
+#[derive(Clone, Copy)]
+enum EntityArg {
+    Valid(Entity),
+    Invalid,
+}
+
+fn entity_arg(bits: u64) -> EntityArg {
+    crate::bridge::entity_from_bits(bits).map_or(EntityArg::Invalid, EntityArg::Valid)
+}
+
 type WorldDump = (
     Vec<serde_json::Value>,
     Vec<serde_json::Value>,
@@ -157,12 +167,12 @@ impl Nekoland {
                 nekoland_ipc::Response::empty(id)
             }
             Command::ClockAdvance { ms } => self.clock_advance(id, ms),
-            Command::Close { id: window_id } => match crate::bridge::entity_from_bits(window_id) {
-                Some(entity) => {
+            Command::Close { id: window_id } => match entity_arg(window_id) {
+                EntityArg::Valid(entity) => {
                     crate::bridge::close_window(self, entity);
                     nekoland_ipc::Response::empty(id)
                 }
-                None => nekoland_ipc::Response::err(id, "no such window"),
+                EntityArg::Invalid => nekoland_ipc::Response::err(id, "no such window"),
             },
             Command::Spawn { argv } => self.spawn(id, argv),
             Command::Stage(command) => self.handle_stage_command(id, command),
@@ -179,8 +189,8 @@ impl Nekoland {
                 Ok(()) => nekoland_ipc::Response::empty(id),
                 Err(error) => nekoland_ipc::Response::err(id, error),
             },
-            Command::Focus { id: window_id } => match crate::bridge::entity_from_bits(window_id) {
-                Some(entity) if self.shell.world().get_entity(entity).is_ok() => {
+            Command::Focus { id: window_id } => match entity_arg(window_id) {
+                EntityArg::Valid(entity) if self.shell.world().get_entity(entity).is_ok() => {
                     crate::bridge::focus_window(self, entity);
                     nekoland_ipc::Response::empty(id)
                 }
@@ -189,9 +199,9 @@ impl Nekoland {
             Command::MoveWindow {
                 id: window_id,
                 output,
-            } => match crate::bridge::entity_from_bits(window_id) {
-                Some(entity) => crate::bridge::move_window(self, entity, &output),
-                None => Err("no such window".to_owned()),
+            } => match entity_arg(window_id) {
+                EntityArg::Valid(entity) => crate::bridge::move_window(self, entity, &output),
+                EntityArg::Invalid => Err("no such window".to_owned()),
             }
             .map(|()| nekoland_ipc::Response::empty(id))
             .unwrap_or_else(|error| nekoland_ipc::Response::err(id, error)),
@@ -402,7 +412,7 @@ impl Nekoland {
     }
 
     fn stage_single(&mut self, id: u64, window_id: u64) -> nekoland_ipc::Response {
-        let Some(entity) = crate::bridge::entity_from_bits(window_id) else {
+        let EntityArg::Valid(entity) = entity_arg(window_id) else {
             return nekoland_ipc::Response::err(id, "no such window");
         };
         let Some(output) = self.shell.world().get::<OnOutput>(entity).map(|on| on.0) else {
@@ -423,10 +433,9 @@ impl Nekoland {
         second: u64,
         ratio: Option<nekoland_ipc::SplitRatio>,
     ) -> nekoland_ipc::Response {
-        let (Some(first), Some(second)) = (
-            crate::bridge::entity_from_bits(first),
-            crate::bridge::entity_from_bits(second),
-        ) else {
+        let (EntityArg::Valid(first), EntityArg::Valid(second)) =
+            (entity_arg(first), entity_arg(second))
+        else {
             return nekoland_ipc::Response::err(id, "no such window");
         };
         let Some(output) = self.shell.world().get::<OnOutput>(first).map(|on| on.0) else {

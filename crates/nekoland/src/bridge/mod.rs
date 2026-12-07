@@ -358,7 +358,7 @@ impl RedrawState {
 }
 
 pub fn entity_from_bits(bits: u64) -> Option<Entity> {
-    Some(bevy_ecs::entity::Entity::from_bits(bits))
+    bevy_ecs::entity::Entity::try_from_bits(bits)
 }
 
 fn top_strip_luma(rgba: &[u8], width: u32, height: u32) -> u8 {
@@ -400,6 +400,21 @@ mod tests {
         };
         redraw.on_vblank_error();
         assert_eq!(redraw, RedrawState::Queued);
+    }
+
+    #[test]
+    fn invalid_entity_bits_are_rejected_instead_of_panicking() {
+        for bits in [0, 1 << 32, 0xdead_beef_0000_0000] {
+            assert_eq!(
+                entity_from_bits(bits),
+                None,
+                "invalid entity bits {bits:#x} must not panic or decode",
+            );
+        }
+        assert!(
+            entity_from_bits(Entity::PLACEHOLDER.to_bits()).is_some(),
+            "a real placeholder entity must still decode",
+        );
     }
 
     fn estimated_key() -> TimerKey {
