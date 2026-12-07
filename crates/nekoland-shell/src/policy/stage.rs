@@ -18,7 +18,13 @@ pub fn apply_stage_commands(
     mut stages: Query<&mut OutputStage>,
     mut viewports: Query<&mut CanvasViewport>,
     mut stacking: Query<(Entity, &mut Stacking)>,
-    windows: Query<(Entity, Option<&OnOutput>, Option<&ParentWindow>)>,
+    windows: Query<
+        (Entity, Option<&OnOutput>, Option<&ParentWindow>),
+        (
+            With<crate::components::Window>,
+            Without<bevy_ecs::resource::IsResource>,
+        ),
+    >,
     areas: Query<&WorkArea>,
     hints: Query<&SizeHints>,
     targets: Query<&TargetRect>,
@@ -45,13 +51,41 @@ pub fn apply_stage_commands(
     }
 }
 
+pub fn clear_stale_fullscreen(
+    windows: Query<(Entity, &OnOutput, &crate::components::WantsFullscreen)>,
+    stages: Query<&OutputStage>,
+    mut commands: Commands,
+) {
+    for (entity, output, wants) in &windows {
+        if !wants.0 {
+            continue;
+        }
+        let stays_fullscreen = stages.get(output.0).is_ok_and(|stage| match &stage.0.mode {
+            StageMode::Canvas => true,
+            StageMode::Single(window) => *window == entity,
+            StageMode::Split { .. } | StageMode::Overview { .. } => false,
+        });
+        if !stays_fullscreen {
+            commands
+                .entity(entity)
+                .remove::<crate::components::WantsFullscreen>();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_stage_command(
     command: &StageCmd,
     stages: &mut Query<&mut OutputStage>,
     viewports: &mut Query<&mut CanvasViewport>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
-    windows: &Query<(Entity, Option<&OnOutput>, Option<&ParentWindow>)>,
+    windows: &Query<
+        (Entity, Option<&OnOutput>, Option<&ParentWindow>),
+        (
+            With<crate::components::Window>,
+            Without<bevy_ecs::resource::IsResource>,
+        ),
+    >,
     areas: &Query<&WorkArea>,
     hints: &Query<&SizeHints>,
     targets: &Query<&TargetRect>,
@@ -439,7 +473,13 @@ fn move_to_output(
     output: Entity,
     stages: &mut Query<&mut OutputStage>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
-    windows: &Query<(Entity, Option<&OnOutput>, Option<&ParentWindow>)>,
+    windows: &Query<
+        (Entity, Option<&OnOutput>, Option<&ParentWindow>),
+        (
+            With<crate::components::Window>,
+            Without<bevy_ecs::resource::IsResource>,
+        ),
+    >,
     commands: &mut Commands,
 ) {
     let mut tree = vec![window];
@@ -487,6 +527,8 @@ fn _side_to_focus(side: Side) -> Option<Side> {
 
 /// Keeps the projection used by rendering/configure in sync with the stage.
 pub fn derive_window_states(
+    lock: Res<crate::system::SessionLock>,
+    power: Res<crate::system::Power>,
     stages: Query<&OutputStage>,
     areas: Query<&WorkArea>,
     parents: Query<&crate::components::ParentWindow>,
@@ -497,6 +539,11 @@ pub fn derive_window_states(
         &mut TargetStates,
     )>,
 ) {
+    let locked = lock.state != crate::system::LockState::Unlocked;
+    let screen_off = matches!(
+        power.state,
+        crate::system::PowerState::Off | crate::system::PowerState::Suspending
+    );
     let parent_limit = parents.iter().count();
     for (entity, output, wants, mut states) in &mut windows {
         let Ok(stage) = stages.get(output.0) else {
@@ -512,17 +559,27 @@ pub fn derive_window_states(
             }
             root = parent.0;
         }
-        let (activated, suspended) = match &stage.0.mode {
-            StageMode::Canvas => (true, false),
-            StageMode::Single(focused) => (root == *focused, root != *focused),
-            StageMode::Split { first, second, .. } => {
-                let visible = root == *first || root == *second;
-                (visible, !visible)
-            }
-            StageMode::Overview { .. } => (false, true),
+        let activated = match &stage.0.mode {
+            StageMode::Canvas => true,
+            StageMode::Single(focused) => root == *focused,
+            StageMode::Split { first, second, .. } => root == *first || root == *second,
+            StageMode::Overview { .. } => false,
         };
+        let background = match &stage.0.mode {
+            StageMode::Canvas => false,
+            StageMode::Single(focused) => root != *focused,
+            StageMode::Split { first, second, .. } => root != *first && root != *second,
+            StageMode::Overview { .. } => true,
+        };
+        let suspended = background || locked || screen_off;
         let is_root = root == entity;
-        let fullscreen = is_root && wants.is_some_and(|wants| wants.0);
+        let fullscreen = is_root
+            && match &stage.0.mode {
+                StageMode::Canvas => true,
+                StageMode::Single(focused) => *focused == root,
+                StageMode::Split { .. } | StageMode::Overview { .. } => false,
+            }
+            && wants.is_some_and(|wants| wants.0);
         let tiled = match &stage.0.mode {
             StageMode::Split { first, second, .. } if root == *first || root == *second => {
                 if is_root {
