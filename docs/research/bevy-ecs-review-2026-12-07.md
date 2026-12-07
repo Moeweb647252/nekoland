@@ -334,6 +334,29 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
    bin 的 egui 转换；Dismiss 与 egui 动作共用同一分发顺序，不再依赖 system
    注册顺序。键盘快捷键仍走同一套 Launchpad 打开逻辑，没有复制状态写入。
 
+### 设计项修复记录：B-16 / B-27
+
+1. **重构方案**：IPC 的 `rotation-lock` 和 `launchpad show/hide/toggle` 只报告
+   外部请求：bin 发 `InputCmd::SetRotationLock(bool)` /
+   `InputCmd::Launchpad(LaunchpadRequest)`，由 shell 的
+   `apply_input_commands` 决定如何写入 `Rotation` 和 `Launchpad`。不再读 World
+   复制当前状态，也不再按输出广播 `UiAction`。
+2. **方案审查**：`InputCmd` 是 02 §4.1 已登记的 bin → shell 输入通道，内容
+   原本没有枚举；新增的是请求语义，不是新的 Message 类型，因此不需要改
+   spec。Launchpad 是全局资源，请求只处理一次；渲染是否覆盖多个输出仍由
+   `sync_ui_surfaces` 决定。
+3. **实施**：bin 的 IPC handler 只调用 `Shell::send`；shell 在
+   `apply_input_commands` 里更新 `Rotation.locked`，并把 Launchpad 请求映射为
+   `set_launchpad(open, Pointer, ...)`。`set_launchpad` 从原来的 toggle 逻辑
+   抽出，供手势、键盘和 IPC 共用。
+4. **验证**：新增 m6
+   `ipc_launchpad_requests_are_applied_once_across_outputs`：真实双输出下
+   `show → toggle → show → hide` 每次只改变一次状态；现有 m5
+   `rotation_lock_stops_orientation_and_releases_sensor` 通过；`tests/u0.rs`
+   增加 `bridge/ipc.rs` 不得调用 `push_action` 的源码检查。
+5. **合理性评估**：bin 只报告外部请求，策略和状态写入都在 shell；二输出
+   toggle 不再被输出数量放大，RotationLock 也不再为了复制当前值读 World。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |

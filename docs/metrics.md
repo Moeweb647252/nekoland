@@ -1109,6 +1109,21 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 设计重构 B-16/B-27：IPC 请求交给 shell — 2026-12-08
+
+- 方案：`rotation-lock` 和 `launchpad show/hide/toggle` 由 bin 发
+  `InputCmd` 请求，shell 在 `apply_input_commands` 里写 `Rotation` /
+  `Launchpad`；不再读 World 复制状态，也不再按输出广播 `UiAction`。
+- 验证：新增 m6 双输出
+  `ipc_launchpad_requests_are_applied_once_across_outputs`；m5
+  `rotation_lock_stops_orientation_and_releases_sensor` 通过；u0 增加
+  `bridge/ipc.rs` 禁止 `push_action` 的源码检查。
+- 合理性：请求只处理一次，状态写入回到 shell；bin 的 IPC 路径只调用
+  `Shell::send`。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，

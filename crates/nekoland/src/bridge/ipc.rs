@@ -177,7 +177,19 @@ impl Nekoland {
             Command::Spawn { argv } => self.spawn(id, argv),
             Command::Stage(command) => self.handle_stage_command(id, command),
             Command::Launchpad { action } => {
-                self.handle_launchpad_command(action);
+                let request = match action {
+                    nekoland_ipc::LaunchpadCommand::Show => {
+                        nekoland_shell::policy::LaunchpadRequest::Show
+                    }
+                    nekoland_ipc::LaunchpadCommand::Hide => {
+                        nekoland_shell::policy::LaunchpadRequest::Hide
+                    }
+                    nekoland_ipc::LaunchpadCommand::Toggle => {
+                        nekoland_shell::policy::LaunchpadRequest::Toggle
+                    }
+                };
+                self.shell
+                    .send(nekoland_shell::policy::InputCmd::Launchpad(request));
                 nekoland_ipc::Response::empty(id)
             }
             Command::Inject(inject) => match crate::bridge::inject(self, inject) {
@@ -211,21 +223,8 @@ impl Nekoland {
                     .unwrap_or_else(|error| nekoland_ipc::Response::err(id, error))
             }
             Command::RotationLock { on } => {
-                let mut rotation = *self
-                    .shell
-                    .world()
-                    .get_resource::<nekoland_shell::Rotation>()
-                    .unwrap_or(&nekoland_shell::Rotation::default());
-                rotation.locked = on;
-                let output = self
-                    .outputs
-                    .first()
-                    .map(|(entity, _)| *entity)
-                    .unwrap_or(Entity::PLACEHOLDER);
-                self.ui.push_action(
-                    output,
-                    nekoland_shell::ui::UiAction::SetRotationLock(rotation.locked),
-                );
+                self.shell
+                    .send(nekoland_shell::policy::InputCmd::SetRotationLock(on));
                 nekoland_ipc::Response::empty(id)
             }
             Command::Dump => nekoland_ipc::Response::ok(id, self.dump_world()),
@@ -383,31 +382,6 @@ impl Nekoland {
         for entity in outputs {
             self.shell
                 .send(nekoland_shell::policy::StageCmd::ShowOverview { output: entity });
-        }
-    }
-
-    fn handle_launchpad_command(&mut self, command: nekoland_ipc::LaunchpadCommand) {
-        let open = self
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::apps::Launchpad>()
-            .is_some_and(|launchpad| launchpad.open);
-        let send = match command {
-            nekoland_ipc::LaunchpadCommand::Show => !open,
-            nekoland_ipc::LaunchpadCommand::Hide => open,
-            nekoland_ipc::LaunchpadCommand::Toggle => true,
-        };
-        if !send {
-            return;
-        }
-        let action = if open && matches!(command, nekoland_ipc::LaunchpadCommand::Hide) {
-            nekoland_shell::ui::UiAction::CloseLaunchpad
-        } else {
-            nekoland_shell::ui::UiAction::OpenLaunchpad
-        };
-        let outputs: Vec<Entity> = self.outputs.iter().map(|(entity, _)| *entity).collect();
-        for output in outputs {
-            self.ui.push_action(output, action.clone());
         }
     }
 

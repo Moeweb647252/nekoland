@@ -1024,8 +1024,31 @@ pub(crate) fn toggle_launchpad(
     launchpad: &mut Launchpad,
     window_list: &mut WindowListState,
 ) {
-    launchpad.open = !launchpad.open;
-    if launchpad.open {
+    set_launchpad(
+        !launchpad.open,
+        opened_by,
+        control,
+        notification_panel,
+        menu,
+        launchpad,
+        window_list,
+    );
+}
+
+pub(crate) fn set_launchpad(
+    open: bool,
+    opened_by: InputKind,
+    control: &mut ControlCenter,
+    notification_panel: &mut NotificationPanel,
+    menu: &mut TopBarMenu,
+    launchpad: &mut Launchpad,
+    window_list: &mut WindowListState,
+) {
+    if launchpad.open == open {
+        return;
+    }
+    launchpad.open = open;
+    if open {
         launchpad
             .motion
             .release(1.0, crate::animation::SpringConfig::default());

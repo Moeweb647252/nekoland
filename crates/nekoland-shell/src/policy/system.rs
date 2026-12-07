@@ -8,10 +8,10 @@ use crate::{
     components::{OutputPower, PowerLevel},
     ops::{DbusRequest, Op, PendingOps, TimerKey},
     system::{Power, PowerState, SystemStatus},
-    ui::{Osd, OsdKind, PowerAction},
+    ui::{InputKind, Osd, OsdKind, PowerAction},
 };
 
-use super::{InputCmd, OskCmd, SystemCmd, SystemMsg};
+use super::{InputCmd, LaunchpadRequest, OskCmd, SystemCmd, SystemMsg};
 
 pub fn begin_foreground_animations(
     mut messages: MessageReader<super::AnimateForeground>,
@@ -60,6 +60,12 @@ pub fn apply_input_commands(
     mut commands: MessageReader<InputCmd>,
     mut ops: ResMut<PendingOps>,
     mut system: MessageWriter<SystemMsg>,
+    mut rotation: ResMut<crate::components::Rotation>,
+    mut launchpad: ResMut<crate::apps::Launchpad>,
+    mut control: ResMut<ControlCenter>,
+    mut notification: ResMut<crate::system::NotificationPanel>,
+    mut top_bar: ResMut<crate::ui::TopBarMenu>,
+    mut window_list: ResMut<crate::components::WindowListState>,
 ) {
     for command in commands.read() {
         match command.clone() {
@@ -68,6 +74,28 @@ pub fn apply_input_commands(
             InputCmd::DisarmTimer(key) => ops.push(Op::DisarmTimer(key)),
             InputCmd::ShowSystemMsg(message) => {
                 system.write(message);
+            }
+            InputCmd::SetRotationLock(locked) => {
+                rotation.set_if_neq(crate::components::Rotation {
+                    locked,
+                    ..*rotation
+                });
+            }
+            InputCmd::Launchpad(request) => {
+                let open = match request {
+                    LaunchpadRequest::Show => true,
+                    LaunchpadRequest::Hide => false,
+                    LaunchpadRequest::Toggle => !launchpad.open,
+                };
+                super::ui_input::set_launchpad(
+                    open,
+                    InputKind::Pointer,
+                    &mut control,
+                    &mut notification,
+                    &mut top_bar,
+                    &mut launchpad,
+                    &mut window_list,
+                );
             }
         }
     }

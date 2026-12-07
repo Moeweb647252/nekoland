@@ -55,6 +55,15 @@ pub enum InputCmd {
     ArmTimer(TimerKey, std::time::Duration),
     DisarmTimer(TimerKey),
     ShowSystemMsg(super::SystemMsg),
+    SetRotationLock(bool),
+    Launchpad(LaunchpadRequest),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchpadRequest {
+    Show,
+    Hide,
+    Toggle,
 }
 
 #[derive(Message, Debug, Clone, PartialEq, Eq)]

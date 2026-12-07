@@ -907,6 +907,50 @@ fn windows_move_between_outputs_and_each_output_can_be_captured() {
 }
 
 #[test]
+fn ipc_launchpad_requests_are_applied_once_across_outputs() {
+    let compositor =
+        Compositor::start_with_output(&["--output", "800x600@60"], "640x480@60").unwrap();
+    compositor
+        .wait_for_outputs(|outputs| outputs.len() == 2)
+        .unwrap();
+
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["launchpad"]["open"].as_bool() == Some(true)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Toggle,
+        })
+        .unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["launchpad"]["open"].as_bool() == Some(false)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["launchpad"]["open"].as_bool() == Some(true)
+    });
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Hide,
+        })
+        .unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["launchpad"]["open"].as_bool() == Some(false)
+    });
+}
+
+#[test]
 fn moving_a_parent_window_moves_its_dialog_between_outputs() {
     let compositor =
         Compositor::start_with_output(&["--output", "800x600@60"], "640x480@60").unwrap();

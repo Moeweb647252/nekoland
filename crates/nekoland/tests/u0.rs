@@ -119,6 +119,16 @@ fn ui_action_messages_only_come_from_egui_output_conversion() {
         wrapper_calls, 1,
         "perform_ui_action may only be called by the egui output conversion"
     );
+
+    let ipc = sources
+        .iter()
+        .find(|(path, _)| path.ends_with("bridge/ipc.rs"))
+        .map(|(_, source)| source.as_str())
+        .expect("bridge/ipc.rs");
+    assert!(
+        !ipc.contains("push_action("),
+        "the IPC bridge must report a request instead of fabricating UiAction"
+    );
 }
 
 #[test]
