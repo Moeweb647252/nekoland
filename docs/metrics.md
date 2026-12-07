@@ -1535,3 +1535,19 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 2026-12-07 review：硬逻辑错误与意料外失误修复 — 2026-12-08
+
+- 范围：B-01、B-04b、B-10、B-14、B-15、B-19、B-24、B-29、B-30、B-31、B-32、B-35。
+- 回归：`cargo test --workspace -- --test-threads=1` 全部通过；新增
+  `lock_redraw.rs`（锁屏/熄屏静止帧零重画）、
+  `initial_configure_uses_output_local_targets_with_a_nonzero_viewport`、
+  `spawn_output_starts_with_the_top_bar_inset`、
+  `canvas_fullscreen_request_survives_the_startup_layout`、
+  `suspended_modal_children_do_not_take_focus`、
+  `turning_the_screen_off_reports_it_was_on`。
+- 测试：Control Center 截图 `target/test-artifacts/shared-painter-control-center.png`
+  底部“声音”区域完整；`control_center_touch_uses_surface_local_coordinates` 通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
