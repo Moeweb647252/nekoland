@@ -2141,6 +2141,7 @@ mod tests {
     fn spawn_window_on(app: &mut bevy_app::App, output: Entity, rect: Rect) -> Entity {
         app.world_mut()
             .spawn((
+                crate::components::Window,
                 LayoutRect(rect),
                 OnOutput(output),
                 Stacking(1),
@@ -2296,12 +2297,23 @@ mod tests {
         let mut app = app();
         let output = spawn_output(&mut app, 800.0, 600.0);
         let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 240.0, 180.0));
-        app.world_mut()
-            .entity_mut(window)
-            .insert(crate::components::ThumbnailRect(Rect::new(
-                100.0, 100.0, 240.0, 180.0,
-            )));
-        let pos = Point::new(150.0, 150.0);
+        {
+            let mut stage = app.world_mut().get_mut::<OutputStage>(output).unwrap();
+            stage.0.recents = vec![crate::stage::RecentItem::Single(window)];
+            stage.0.mode = crate::stage::StageMode::Overview {
+                from: Box::new(crate::stage::StageMode::Single(window)),
+            };
+        }
+        app.update();
+        let thumbnail = app
+            .world()
+            .get::<crate::components::ThumbnailRect>(window)
+            .expect("overview thumbnail")
+            .0;
+        let pos = Point::new(
+            thumbnail.x + thumbnail.width * 0.5,
+            thumbnail.y + thumbnail.height * 0.5,
+        );
 
         app.world_mut()
             .write_message(touch(output, 0, TouchPhase::Down, pos));
