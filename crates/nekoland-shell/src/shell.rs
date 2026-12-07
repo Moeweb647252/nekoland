@@ -891,12 +891,22 @@ fn touch_on_osk(world: &World, display: Size, point: Point) -> bool {
 }
 
 fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<Entity> {
+    let present = |entity: Entity| {
+        let Some(surface) = world.get::<crate::ui::UiSurface>(entity) else {
+            return false;
+        };
+        crate::ui::UiSurface::composited_rect(
+            surface.rect,
+            crate::ui::UiComposite::of(world, entity),
+        )
+        .contains(point)
+    };
     let mut surfaces: Vec<(u32, Entity)> = world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
         .map(|mut query| {
             let surfaces = query
                 .iter(world)
-                .filter(|(_, surface)| surface.output == output && surface.rect.contains(point))
+                .filter(|(entity, surface)| surface.output == output && present(*entity))
                 .filter(|(_, surface)| {
                     !matches!(
                         surface.kind,
@@ -972,11 +982,17 @@ fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOw
     }
     candidates.sort_by_key(|(layer, entity)| (*layer, *entity));
     let (_, entity) = candidates.pop()?;
-    let surface = world.get::<crate::ui::UiSurface>(entity)?;
-    if surface.output != output {
-        return None;
-    }
-    if surface.rect.contains(point) {
+    let present = world
+        .get::<crate::ui::UiSurface>(entity)
+        .is_some_and(|surface| {
+            surface.output == output
+                && crate::ui::UiSurface::composited_rect(
+                    surface.rect,
+                    crate::ui::UiComposite::of(world, entity),
+                )
+                .contains(point)
+        });
+    if present {
         Some(TouchOwner::Ui(entity))
     } else {
         Some(TouchOwner::Dismiss(entity))
@@ -992,7 +1008,13 @@ fn touch_on_launchpad(world: &World, output: Entity, point: Point) -> Option<Tou
     }
     let entity = ui_surface_on_output(world, output, crate::ui::SurfaceKind::Launchpad)?;
     let surface = world.get::<crate::ui::UiSurface>(entity)?;
-    (surface.output == output && surface.rect.contains(point)).then_some(TouchOwner::Ui(entity))
+    (surface.output == output
+        && crate::ui::UiSurface::composited_rect(
+            surface.rect,
+            crate::ui::UiComposite::of(world, entity),
+        )
+        .contains(point))
+    .then_some(TouchOwner::Ui(entity))
 }
 
 fn stage_is_overview(world: &World, output: Entity) -> bool {
@@ -1019,11 +1041,17 @@ fn touch_on_top_band(world: &World, output: Entity, point: Point) -> Option<Enti
                 .iter(world)
                 .filter(|(_, surface)| {
                     surface.output == output
-                        && surface.rect.contains(point)
                         && matches!(
                             surface.kind,
                             crate::ui::SurfaceKind::TopBar | crate::ui::SurfaceKind::Banner
                         )
+                })
+                .filter(|(entity, surface)| {
+                    crate::ui::UiSurface::composited_rect(
+                        surface.rect,
+                        crate::ui::UiComposite::of(world, *entity),
+                    )
+                    .contains(point)
                 })
                 .map(|(entity, _)| entity)
                 .max()
@@ -1949,6 +1977,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ui_scale_expands_the_shell_hit_box() {
+        let (mut shell, output) = output_shell();
+        let entity = shell
+            .app
+            .world_mut()
+            .spawn((
+                crate::ui::UiSurface {
+                    output,
+                    kind: crate::ui::SurfaceKind::ControlCenter,
+                    rect: Rect::new(500.0, 40.0, 200.0, 100.0),
+                    density: crate::ui::Density::Compact,
+                    opened_by: InputKind::Touch,
+                },
+                crate::components::UiScale(1.1),
+            ))
+            .id();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ControlCenter>()
+            .open = true;
+        assert_eq!(
+            shell.touch_owner(output, Point::new(490.0, 35.0), 0),
+            TouchOwner::Ui(entity)
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(480.0, 35.0), 0),
+            TouchOwner::Dismiss(entity)
+        );
+    }
+
     fn layer(shell: &mut Shell, output: Entity, level: LayerLevel, rect: Rect) -> Entity {
         shell
             .app
@@ -2360,6 +2420,9 @@ mod tests {
             stage.0.mode = crate::stage::StageMode::Overview {
                 from: Box::new(crate::stage::StageMode::Single(first)),
             };
+            world
+                .resource_mut::<crate::components::WindowListState>()
+                .snap_progress(1.0);
         }
         let mut out = UpdateOutput::default();
         shell.update(&FrameInput::default(), &mut out);
@@ -2419,6 +2482,96 @@ mod tests {
                 .mode
                 .kind(),
             crate::stage::StageKind::Overview
+        );
+    }
+
+    #[test]
+    fn window_list_close_animates_thumbnails_back_and_keeps_its_surface() {
+        let (mut shell, output, first, _second) = overview_with_two_windows();
+        let tiled = shell
+            .world()
+            .get::<ThumbnailRect>(first)
+            .map(|thumb| thumb.0)
+            .expect("thumbnail");
+        let from = shell
+            .world()
+            .get::<crate::components::ThumbnailFrom>(first)
+            .map(|from| from.0)
+            .expect("thumbnail origin");
+        assert_ne!(
+            tiled, from,
+            "overview helper needs distinct canvas and tiled rects"
+        );
+
+        shell.send(crate::policy::StageCmd::ExitOverview { output });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let state = *shell
+            .world()
+            .resource::<crate::components::WindowListState>();
+        assert!(!state.open);
+        assert!(state.motion.position() > 0.0);
+        assert!(
+            shell
+                .world()
+                .try_query::<&crate::ui::UiSurface>()
+                .is_some_and(|mut query| {
+                    query
+                        .iter(shell.world())
+                        .any(|surface| matches!(surface.kind, crate::ui::SurfaceKind::WindowList))
+                }),
+            "window list surface disappeared before its close animation"
+        );
+        let early = shell
+            .world()
+            .get::<ThumbnailRect>(first)
+            .map(|thumb| thumb.0)
+            .expect("thumbnail during close");
+        assert!(
+            (early.x - tiled.x).abs() < 1.0 && (early.y - tiled.y).abs() < 1.0,
+            "thumbnail should start at its tiled rect, got {early:?} vs {tiled:?}"
+        );
+
+        for index in 1..=160u64 {
+            shell.update(
+                &FrameInput {
+                    now: Duration::from_millis(index * 16),
+                    ..FrameInput::default()
+                },
+                &mut out,
+            );
+            if shell
+                .world()
+                .resource::<crate::components::WindowListState>()
+                .motion
+                .position()
+                <= 0.0
+            {
+                break;
+            }
+        }
+        let state = *shell
+            .world()
+            .resource::<crate::components::WindowListState>();
+        assert_eq!(state.motion.position(), 0.0);
+        shell.update(
+            &FrameInput {
+                now: Duration::from_secs(10),
+                ..FrameInput::default()
+            },
+            &mut out,
+        );
+        assert!(shell.world().get::<ThumbnailRect>(first).is_none());
+        assert!(
+            shell
+                .world()
+                .try_query::<&crate::ui::UiSurface>()
+                .is_some_and(|mut query| {
+                    query
+                        .iter(shell.world())
+                        .all(|surface| !matches!(surface.kind, crate::ui::SurfaceKind::WindowList))
+                }),
+            "window list surface stayed after the close finished"
         );
     }
 
@@ -2944,6 +3097,11 @@ mod tests {
             .unwrap()
             .0
             .show_overview();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::components::WindowListState>()
+            .snap_progress(1.0);
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
@@ -3658,6 +3816,132 @@ mod tests {
         assert_eq!(menu.open, None);
         assert_eq!(menu.target, None);
         assert_eq!(menu.anchor, None);
+        assert_eq!(menu.closing, Some(crate::ui::TopBarMenuKind::Window));
+    }
+
+    #[test]
+    fn closing_menu_fades_out_then_removes_its_surface() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui::TopBarMenu>()
+            .set(Some(crate::ui::TopBarMenuKind::System), InputKind::Pointer);
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::ui::TopBarMenu>()
+                .fade
+                .position(),
+            1.0
+        );
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Pointer,
+            action: UiAction::CloseTopBarMenu,
+        });
+        shell.update(&FrameInput::default(), &mut out);
+        let menu = shell.world().resource::<crate::ui::TopBarMenu>();
+        assert_eq!(menu.open, None);
+        assert_eq!(menu.closing, Some(crate::ui::TopBarMenuKind::System));
+        for index in 1..=8u64 {
+            shell.update(
+                &FrameInput {
+                    now: Duration::from_millis(index * 16),
+                    ..FrameInput::default()
+                },
+                &mut out,
+            );
+            if index == 3 {
+                let opacity = shell
+                    .world()
+                    .resource::<crate::ui::TopBarMenu>()
+                    .fade
+                    .position();
+                assert!(
+                    (opacity - 0.52).abs() < 0.02,
+                    "menu fade should be linear and half done at 48 ms, got {opacity}"
+                );
+                let surface_opacity = shell
+                    .world()
+                    .try_query::<(Entity, &crate::ui::UiSurface)>()
+                    .and_then(|mut query| {
+                        query
+                            .iter(shell.world())
+                            .find(|(_, surface)| {
+                                matches!(surface.kind, crate::ui::SurfaceKind::Menu(_))
+                            })
+                            .map(|(entity, _)| entity)
+                    })
+                    .and_then(|entity| {
+                        shell
+                            .world()
+                            .get::<crate::components::UiOpacity>(entity)
+                            .copied()
+                    })
+                    .expect("menu surface while fading");
+                assert!(
+                    (surface_opacity.0 - opacity).abs() < 0.001,
+                    "menu UiOpacity must follow the fade: {surface_opacity:?} vs {opacity}"
+                );
+            }
+        }
+        assert_eq!(
+            shell.world().resource::<crate::ui::TopBarMenu>().closing,
+            None
+        );
+        assert!(
+            shell
+                .world()
+                .try_query::<&crate::ui::UiSurface>()
+                .is_some_and(|mut q| {
+                    q.iter(shell.world())
+                        .all(|surface| !matches!(surface.kind, crate::ui::SurfaceKind::Menu(_)))
+                })
+        );
+    }
+
+    #[test]
+    fn control_center_close_settles_on_the_frame_clock() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action: UiAction::ToggleControlCenter,
+        });
+        shell.update(&FrameInput::default(), &mut out);
+        {
+            let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
+            panel.progress = 1.0;
+            panel.motion.snap(1.0);
+        }
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action: UiAction::CloseControlCenter,
+        });
+        shell.update(&FrameInput::default(), &mut out);
+        let mut progress = 1.0;
+        for index in 1..=40u64 {
+            let frame = FrameInput {
+                now: Duration::from_millis(index * 16),
+                ..FrameInput::default()
+            };
+            shell.update(&frame, &mut out);
+            progress = shell.world().resource::<crate::ControlCenter>().progress;
+        }
+        assert!(progress < 0.01, "control center did not settle: {progress}");
     }
 
     #[test]
@@ -4382,6 +4666,12 @@ mod tests {
             .world_mut()
             .resource_mut::<crate::ControlCenter>()
             .open = true;
+        shell.update(&FrameInput::default(), &mut out);
+        {
+            let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
+            panel.progress = 1.0;
+            panel.motion.snap(1.0);
+        }
         shell.update(&FrameInput::default(), &mut out);
         out.clear();
         let surface = shell

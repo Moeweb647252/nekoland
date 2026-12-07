@@ -828,6 +828,7 @@ fn top_edge_swipe_opens_control_center() {
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
+        compositor.clock_advance(16).unwrap();
         let dump = compositor.msg(Command::Dump).unwrap();
         if dump["control_center"]["open"].as_bool() == Some(true) {
             break;
@@ -883,19 +884,33 @@ fn top_edge_swipe_opens_control_center() {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 1 })
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
+    let mut last_dump = serde_json::Value::Null;
+    for _ in 0..120 {
+        compositor.clock_advance(16).unwrap();
         let dump = compositor.msg(Command::Dump).unwrap();
-        if dump["control_center"]["open"].as_bool() == Some(false) {
-            assert_eq!(dump["control_center"]["progress"].as_f64(), Some(0.0));
+        let open = dump["control_center"]["open"].as_bool();
+        let progress = dump["control_center"]["progress"].as_f64();
+        if open == Some(false) && progress == Some(0.0) {
+            last_dump = dump;
             break;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "control center did not close: {dump}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        last_dump = dump;
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    assert!(
+        last_dump["control_center"]["progress"].as_f64() == Some(0.0),
+        "control center did not close: {last_dump}"
+    );
+    assert!(
+        last_dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| {
+                !surfaces
+                    .iter()
+                    .any(|surface| surface["kind"] == "ControlCenter")
+            }),
+        "control center surface stayed after the close finished: {last_dump}"
+    );
     compositor.clock_advance(20).unwrap();
     let closed = compositor.runtime_dir().join("quick-closed.png");
     compositor.screenshot(Some("headless-1"), &closed).unwrap();

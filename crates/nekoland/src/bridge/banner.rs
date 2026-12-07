@@ -201,7 +201,8 @@ fn banner_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<B
     let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
-    let rect = surface.rect;
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
     let logical_size = Size::<i32, Logical>::from((
         rect.width.round().max(1.0) as i32,
         rect.height.round().max(1.0) as i32,
@@ -213,7 +214,7 @@ fn banner_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<B
         texture,
         1,
         Transform::Flipped180,
-        None,
+        Some(composite.opacity.0.clamp(0.0, 1.0)),
         None,
         Some(logical_size),
         None,

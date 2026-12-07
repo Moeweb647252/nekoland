@@ -197,13 +197,13 @@ fn apply_stage_layout_command(
         StageCmd::ShowOverview { output } => {
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.show_overview();
-                window_list.progress = 1.0;
+                window_list.release_progress(1.0);
             }
         }
         StageCmd::ExitOverview { output } => {
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.return_from_overview();
-                window_list.progress = 0.0;
+                window_list.release_progress(0.0);
             }
         }
         StageCmd::Maximize { output, window } => {

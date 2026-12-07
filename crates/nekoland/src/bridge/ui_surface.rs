@@ -9,16 +9,25 @@ pub(super) fn queue_events(
     let Some(rect) = state.ui.surface(entity).map(|surface| surface.rect) else {
         return false;
     };
-    let offset = egui::vec2(rect.x as f32, rect.y as f32);
+    let composite = state
+        .ui
+        .surface(entity)
+        .map(|_| nekoland_shell::ui::UiComposite::of(state.shell.world(), entity))
+        .unwrap_or_default();
+    let transformed = nekoland_shell::ui::UiSurface::composited_rect(rect, composite);
+    let offset = egui::vec2(transformed.x as f32, transformed.y as f32);
+    let composite_scale = composite.scale.0.max(1e-4);
     let localize = |event: egui::Event| match event {
-        egui::Event::PointerMoved(pos) => egui::Event::PointerMoved(pos - offset),
+        egui::Event::PointerMoved(pos) => {
+            egui::Event::PointerMoved((pos - offset) / composite_scale)
+        }
         egui::Event::PointerButton {
             pos,
             button,
             pressed,
             modifiers,
         } => egui::Event::PointerButton {
-            pos: pos - offset,
+            pos: (pos - offset) / composite_scale,
             button,
             pressed,
             modifiers,
@@ -33,7 +42,7 @@ pub(super) fn queue_events(
             device_id,
             id,
             phase,
-            pos: pos - offset,
+            pos: (pos - offset) / composite_scale,
             force,
         },
         other => other,

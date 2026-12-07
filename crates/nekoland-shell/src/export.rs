@@ -147,6 +147,14 @@ pub fn export_damage(
     window_states: Query<&OnOutput, (Changed<TargetStates>, With<Window>)>,
     layouts: Query<&OnOutput, Changed<LayoutRect>>,
     visuals: Query<&OnOutput, Changed<Visual>>,
+    presentation: Query<
+        &UiSurface,
+        Or<(
+            Changed<crate::components::UiOffset>,
+            Changed<crate::components::UiOpacity>,
+            Changed<crate::components::UiScale>,
+        )>,
+    >,
     thumbnails: Query<&OnOutput, Changed<crate::components::ThumbnailRect>>,
     surfaces: Query<&UiSurface, Changed<UiSurface>>,
     outputs: Query<Entity, (Changed<OutputMode>, Without<Unmapped>)>,
@@ -170,6 +178,9 @@ pub fn export_damage(
         redraw.queue(output.0);
     }
     for surface in &surfaces {
+        redraw.queue(surface.output);
+    }
+    for surface in &presentation {
         redraw.queue(surface.output);
     }
     for output in &outputs {

@@ -1577,3 +1577,41 @@ accept/read/flush 轮次不算空闲唤醒。
   断言顺序、长度和根节点稳定；原有焦点/嵌套状态/窗口顺序测试全部通过。
 - 合理性：树只读、由组件现算，没有新的状态写者；环切断、跨输出和 `Unmapped`
   过滤保持一致；B-34 的可见顺序复杂度问题可直接复用这棵树。
+
+## 设计重构 B-13：界面合成参数与动画 — 2026-12-08
+
+- 方案：新增 `UiOffset`/`UiOpacity`/`UiScale` 和 `UiComposite`；开合动画
+  只改这三个合成参数，不重画 egui 纹理；命中、渲染、输入坐标共用
+  `UiSurface::composited_rect`/`composited_local`。
+- 行为：Launchpad、窗口列表、控制中心、通知中心由 shell 的 `ProgressSpring`
+  驱动；菜单打开不动画、关闭按 07 §2.5 做 100 ms 线性淡出，bin 在淡出期间
+  继续渲染，结束后才删除 surface。窗口列表的 surface 在关闭动画结束前保留，
+  `ThumbnailFrom` 保存打开前的位置，缩略图按 progress 从平铺矩形回退；
+  launchpad 图标按 `composited_origin + local * scale` 绘制，和命中换算一致。
+  手势松手速度通过 `release_with_velocity` 交给弹簧。
+  `drive_ui_motion` 只在进度实际变化时标脏，静止时不排帧。
+- 验证：
+  - 新增单测 `default_composite_keeps_the_layout_rect`、
+    `ui_scale_expands_the_hit_box_around_its_center`、
+    `ui_opacity_does_not_change_geometry`、
+    `offset_moves_the_hit_box_without_touching_the_layout_rect`、
+    `ui_scale_expands_the_shell_hit_box`、
+    `closing_menu_fades_out_then_removes_its_surface`（断言 48 ms 时透明度
+    约 0.52、菜单 `UiOpacity` 同步，128 ms 后 surface 删除）、
+    `window_list_close_animates_thumbnails_back_and_keeps_its_surface`、
+    `progress_spring_keeps_release_velocity`、
+    `gesture_release_velocity_is_progress_per_second`、
+    `control_center_close_settles_on_the_frame_clock`。
+  - m2/m3 的动画截图测试改为推进时钟到目标 progress 再断言；m5 的 7 个
+    面板测试改为 `advance_until_json` 等动画到位后再点局部坐标；m2 的关闭
+    断言收紧为 progress 精确为 0 且 surface 已移除。新增
+    `closing_menu_stays_rendered_during_its_fade` 截图测试。
+  - `cargo test --workspace -- --test-threads=1` 全部通过；
+    `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --check`
+    通过。m0 的 `repeated_input_does_not_leak_loop_timers` 在非串行真实时钟下
+    仍会偶发失败，单独运行或串行通过，与本项无关。
+- 合理性：布局、命中、渲染共用同一合成公式；动画期间可见区域与点击区域不再
+  分叉；动画不再触发 egui 重画，静止帧不排帧。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

@@ -93,14 +93,28 @@ pub fn ingest_power_messages(
                     super::LockMsg::LockerDied => crate::system::LockState::LockerDied,
                 };
                 if matches!(message, super::LockMsg::Locking | super::LockMsg::Locked) {
-                    control.open = false;
-                    control.progress = 0.0;
+                    control
+                        .motion
+                        .release(0.0, crate::animation::SpringConfig::default());
+                    control.set_if_neq(crate::ControlCenter {
+                        open: false,
+                        ..*control
+                    });
+                    launchpad
+                        .motion
+                        .release(0.0, crate::animation::SpringConfig::default());
                     launchpad.open = false;
-                    launchpad.set_progress(0.0);
-                    notification.open = false;
-                    notification.progress = 0.0;
+                    notification
+                        .motion
+                        .release(0.0, crate::animation::SpringConfig::default());
+                    notification.set_if_neq(crate::system::NotificationPanel {
+                        open: false,
+                        ..notification.clone()
+                    });
                     top_bar.close();
-                    window_list.progress = 0.0;
+                    window_list
+                        .motion
+                        .release(0.0, crate::animation::SpringConfig::default());
                 }
             }
             _ => {}
@@ -161,18 +175,32 @@ pub fn ingest_input_messages(
             SystemMsg::SuperReleased => {
                 if input.super_pressed && !input.super_used {
                     input.super_taps = input.super_taps.saturating_add(1);
+                    launchpad
+                        .motion
+                        .release(1.0, crate::animation::SpringConfig::default());
                     launchpad.open = true;
-                    launchpad.set_progress(1.0);
                     launchpad.opened_by = InputKind::Keyboard;
                     launchpad.search_focus = true;
                     launchpad.page = 0;
                     launchpad.context_app = None;
-                    control.open = false;
-                    control.progress = 0.0;
-                    notification.open = false;
-                    notification.progress = 0.0;
+                    control
+                        .motion
+                        .release(0.0, crate::animation::SpringConfig::default());
+                    control.set_if_neq(crate::ControlCenter {
+                        open: false,
+                        ..*control
+                    });
+                    notification
+                        .motion
+                        .release(0.0, crate::animation::SpringConfig::default());
+                    notification.set_if_neq(crate::system::NotificationPanel {
+                        open: false,
+                        ..notification.clone()
+                    });
                     top_bar.close();
-                    window_list.progress = 0.0;
+                    window_list
+                        .motion
+                        .release(0.0, crate::animation::SpringConfig::default());
                 }
                 input.super_pressed = false;
                 input.super_used = false;

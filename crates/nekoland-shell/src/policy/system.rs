@@ -4,6 +4,7 @@ use bevy_ecs::prelude::*;
 use std::time::Duration;
 
 use crate::{
+    ControlCenter,
     components::{OutputPower, PowerLevel},
     ops::{DbusRequest, Op, PendingOps, TimerKey},
     system::{Power, PowerState, SystemStatus},
@@ -155,6 +156,187 @@ pub fn apply_system_commands(
             SystemCmd::Lock => ops.push(Op::StartLocker),
         }
     }
+}
+
+/// Sample the normalized open/close springs of compositor-drawn blocks on
+/// the frame clock. Gesture input tracks the finger directly; discrete
+/// open/close releases the spring, which settles here and then no longer
+/// queues redraws.
+pub fn drive_ui_motion(
+    clock: Res<crate::time::FrameClock>,
+    config: Res<crate::ShellConfig>,
+    mut launchpad: ResMut<crate::apps::Launchpad>,
+    mut window_list: ResMut<crate::components::WindowListState>,
+    mut control: ResMut<ControlCenter>,
+    mut notification: ResMut<crate::system::NotificationPanel>,
+    mut menu: ResMut<crate::ui::TopBarMenu>,
+    outputs: Query<Entity, With<crate::components::OutputMode>>,
+    surfaces: Query<&crate::ui::UiSurface>,
+    mut redraw: ResMut<crate::ops::RedrawRequest>,
+) {
+    use bevy_ecs::change_detection::DetectChangesMut;
+
+    let spring = crate::animation::SpringConfig {
+        stiffness: config.0.animation.stiffness,
+        damping_ratio: config.0.animation.damping_ratio,
+        slowdown: config.0.animation.slowdown,
+    };
+    let frame_now = outputs
+        .iter()
+        .map(|output| clock.next_present(output).max(clock.now))
+        .min()
+        .unwrap_or(clock.now);
+    let launchpad_progress = {
+        let data = launchpad.bypass_change_detection();
+        let open = data.open;
+        advance_block(&mut data.motion, open, frame_now, spring)
+    };
+    let window_list_progress = {
+        let data = window_list.bypass_change_detection();
+        let open = data.open;
+        advance_block(&mut data.motion, open, frame_now, spring)
+    };
+    let control_progress = {
+        let data = control.bypass_change_detection();
+        let open = data.open;
+        advance_block(&mut data.motion, open, frame_now, spring)
+    };
+    let notification_progress = {
+        let data = notification.bypass_change_detection();
+        let open = data.open;
+        advance_block(&mut data.motion, open, frame_now, spring)
+    };
+    let launched = launchpad_progress.is_some_and(|step| step.active);
+    let window_listed = window_list_progress.is_some_and(|step| step.active);
+    let panel = control_progress.is_some_and(|step| step.active);
+    let notifications = notification_progress.is_some_and(|step| step.active);
+    if let Some(step) = launchpad_progress
+        && step.changed
+    {
+        launchpad.bypass_change_detection().progress = step.position;
+        launchpad.set_changed();
+    }
+    if let Some(step) = window_list_progress
+        && step.changed
+    {
+        window_list.bypass_change_detection().progress = step.position;
+        window_list.set_changed();
+    }
+    if let Some(step) = control_progress
+        && step.changed
+    {
+        control.bypass_change_detection().progress = step.position;
+        control.set_changed();
+    }
+    if let Some(step) = notification_progress
+        && step.changed
+    {
+        notification.bypass_change_detection().progress = step.position;
+        notification.set_changed();
+    }
+
+    let (menu_work, menu_changed, menu_done) = {
+        let data = menu.bypass_change_detection();
+        if data.open.is_some() {
+            if data.fade.position() != 1.0 {
+                data.fade.snap(1.0);
+            }
+            (false, false, false)
+        } else if data.closing.is_some() {
+            let before = data.fade.position();
+            let work = data.fade.advance(clock.now);
+            let changed = data.fade.position() != before;
+            (work, changed, !work && !data.fade.has_work())
+        } else {
+            (false, false, false)
+        }
+    };
+    let menu_fading = menu_work;
+
+    if menu_changed || menu_done {
+        let data = menu.bypass_change_detection();
+        if menu_done {
+            data.closing = None;
+            data.closing_for = None;
+        }
+        menu.set_changed();
+    }
+
+    queue_motion_redraws(
+        &surfaces,
+        &mut redraw,
+        [
+            (launched, crate::ui::SurfaceKind::Launchpad),
+            (window_listed, crate::ui::SurfaceKind::WindowList),
+            (panel, crate::ui::SurfaceKind::ControlCenter),
+            (notifications, crate::ui::SurfaceKind::NotificationCenter),
+        ],
+        menu_fading,
+    );
+}
+
+fn queue_motion_redraws(
+    surfaces: &Query<&crate::ui::UiSurface>,
+    redraw: &mut crate::ops::RedrawRequest,
+    kinds: [(bool, crate::ui::SurfaceKind); 4],
+    menu_fading: bool,
+) {
+    for (animating, kind) in kinds {
+        if animating {
+            queue_kind(surfaces, redraw, |surface_kind| surface_kind == kind);
+        }
+    }
+    if menu_fading {
+        queue_kind(surfaces, redraw, |surface_kind| {
+            matches!(surface_kind, crate::ui::SurfaceKind::Menu(_))
+        });
+    }
+}
+
+fn queue_kind(
+    surfaces: &Query<&crate::ui::UiSurface>,
+    redraw: &mut crate::ops::RedrawRequest,
+    matches: impl Fn(crate::ui::SurfaceKind) -> bool,
+) {
+    for surface in surfaces {
+        if matches(surface.kind) {
+            redraw.queue(surface.output);
+        }
+    }
+}
+
+fn advance_block(
+    motion: &mut crate::animation::ProgressSpring,
+    open: bool,
+    now: Duration,
+    config: crate::animation::SpringConfig,
+) -> Option<MotionStep> {
+    let target = if open { 1.0 } else { 0.0 };
+    if motion.target() != target {
+        motion.ensure_target(target, config);
+    }
+    if !motion.has_work() {
+        return None;
+    }
+    let before = motion.position();
+    let active = motion.advance(now);
+    let position = motion.position();
+    let changed = position != before;
+    if !active && !changed {
+        return None;
+    }
+    Some(MotionStep {
+        position,
+        changed,
+        active,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MotionStep {
+    position: f64,
+    changed: bool,
+    active: bool,
 }
 
 pub fn drive_output_power(

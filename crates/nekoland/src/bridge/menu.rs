@@ -33,7 +33,7 @@ pub(super) fn build_menu(
         .get_resource::<nekoland_shell::ui::TopBarMenu>()
         .copied()
         .unwrap_or_default();
-    let kind = menu.open?;
+    let kind = menu.open.or(menu.closing)?;
     let config = state
         .shell
         .world()
@@ -56,11 +56,7 @@ pub(super) fn build_menu(
         x: 8.0,
         y: UiMetrics::of(density).bar_height + 4.0,
     });
-    let target = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ui::TopBarMenu>()
-        .and_then(|menu| menu.target);
+    let target = menu.target.or(menu.closing_for);
     let context = menu_context(state, output, target);
     let model = menu_model(kind, &context, anchor, density, menu.opened_by);
     if model.height() <= 1.0 || (model.rows.is_empty() && model.detail.is_none()) {
@@ -100,6 +96,11 @@ pub(super) fn build_menu(
         }
     };
     refresh_menu(state, output, entity, &input);
+    if menu.open.is_none()
+        && let Some(surface) = state.ui.surface_mut(entity)
+    {
+        surface.rendered.widgets.clear();
+    }
     crate::bridge::set_ui_rect(state, entity, rect);
     menu_elements(state, entity, rect, scale)
 }
@@ -372,6 +373,8 @@ fn menu_elements(
     let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let rect = nekoland_shell::ui::UiSurface::composited_rect(rect, composite);
     let logical_size = Size::<i32, Logical>::from((
         rect.width.round().max(1.0) as i32,
         rect.height.round().max(1.0) as i32,
@@ -383,7 +386,7 @@ fn menu_elements(
         texture,
         1,
         Transform::Flipped180,
-        None,
+        Some(composite.opacity.0.clamp(0.0, 1.0)),
         None,
         Some(logical_size),
         None,

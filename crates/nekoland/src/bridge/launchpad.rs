@@ -85,7 +85,6 @@ pub(super) fn build_launchpad(
     };
     let entity = ensure_launchpad_surface(state, output, display_size)?;
     refresh_launchpad(state, output, entity, &input);
-    advance_launchpad(state, entity, launchpad.open);
     let mut elements = launchpad_icons(state, entity, &input.view, scale);
     elements.extend(
         launchpad_elements(state, entity, scale)
@@ -124,18 +123,6 @@ fn ensure_launchpad_surface(
     let rect = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
     crate::bridge::set_ui_rect(state, entity, rect);
     Some(entity)
-}
-
-fn advance_launchpad(state: &mut Nekoland, entity: Entity, open: bool) {
-    let now = state.clock_now();
-    let target = if open { 1.0 } else { 0.0 };
-    let animating = state
-        .ui
-        .surface_mut(entity)
-        .is_some_and(|surface| surface.advance_progress(now, target));
-    if animating {
-        state.ui.request_redraw(entity);
-    }
 }
 
 fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input: &LaunchpadInput) {
@@ -217,8 +204,8 @@ fn launchpad_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Optio
     let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
-    let progress = (surface.progress as f32).clamp(0.0, 1.0);
-    let rect = surface.rect;
+    let composite = super::render::ui_surface_presentation(state, entity).unwrap_or_default();
+    let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
     let logical_size = Size::<i32, Logical>::from((
         rect.width.round().max(1.0) as i32,
         rect.height.round().max(1.0) as i32,
@@ -232,7 +219,7 @@ fn launchpad_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Optio
                 texture,
                 1,
                 Transform::Flipped180,
-                Some(progress.max(0.001)),
+                Some(composite.opacity.0.clamp(0.0, 1.0).max(0.001)),
                 None,
                 Some(logical_size),
                 None,
@@ -251,7 +238,8 @@ fn launchpad_icons(
     let Some(surface) = state.ui.surface(entity) else {
         return Vec::new();
     };
-    let origin = surface.rect;
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let origin = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
     let apps: Vec<_> = view
         .apps
         .iter()
@@ -273,7 +261,8 @@ fn launchpad_icons(
         .collect();
     let mut elements = Vec::new();
     for (path, rect) in visible {
-        if let Some(element) = launchpad_icon_element(state, &path, rect, origin, scale) {
+        if let Some(element) = launchpad_icon_element(state, &path, rect, origin, scale, composite)
+        {
             elements.push(element);
         }
     }
@@ -286,6 +275,7 @@ fn launchpad_icon_element(
     rect: egui::Rect,
     origin: ShellRect,
     scale: f64,
+    composite: nekoland_shell::ui::UiComposite,
 ) -> Option<NekoElement> {
     let width = (rect.width() as f64 * scale).ceil().max(1.0) as u32;
     let height = (rect.height() as f64 * scale).ceil().max(1.0) as u32;
@@ -328,12 +318,16 @@ fn launchpad_icon_element(
         .images
         .get(&(path.to_owned(), width, height))?;
     let texture = image.texture.as_ref().cloned()?;
+    let composite_scale = f64::from(composite.scale.0).max(1e-4);
     let icon = egui::Rect::from_min_size(
         egui::pos2(
-            (origin.x + rect.min.x as f64) as f32,
-            (origin.y + rect.min.y as f64) as f32,
+            (origin.x + rect.min.x as f64 * composite_scale) as f32,
+            (origin.y + rect.min.y as f64 * composite_scale) as f32,
         ),
-        egui::vec2(rect.width(), rect.height()),
+        egui::vec2(
+            (rect.width() as f64 * composite_scale) as f32,
+            (rect.height() as f64 * composite_scale) as f32,
+        ),
     );
     let source_aspect = image.width as f32 / image.height.max(1) as f32;
     let box_aspect = icon.width() / icon.height().max(1.0);
@@ -362,7 +356,7 @@ fn launchpad_icon_element(
             texture,
             1,
             Transform::Normal,
-            Some(1.0),
+            Some(composite.opacity.0.clamp(0.0, 1.0)),
             None,
             Some(logical_size),
             None,

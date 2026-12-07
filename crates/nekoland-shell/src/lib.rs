@@ -49,6 +49,7 @@ pub struct ShellConfig(pub config::Config);
 pub struct ControlCenter {
     pub open: bool,
     pub progress: f64,
+    pub motion: animation::ProgressSpring,
     pub page: system::QuickPage,
     pub focus: usize,
     pub opened_by: ui::InputKind,
@@ -217,6 +218,7 @@ fn add_update_systems(app: &mut App) {
             (
                 animation::advance_visual_animations,
                 policy::begin_foreground_animations,
+                policy::drive_ui_motion,
             )
                 .chain()
                 .in_set(PolicySet::Animate),
@@ -297,7 +299,12 @@ fn add_update_systems(app: &mut App) {
 fn add_post_update_systems(app: &mut App) {
     app.add_systems(
         bevy_app::PostUpdate,
-        ui::sync_ui_surfaces.before(ExportSet::Configure),
+        (
+            ui::sync_ui_surfaces,
+            ui::sync_ui_presentation.run_if(ui::ui_presentation_needs_sync),
+        )
+            .chain()
+            .before(ExportSet::Configure),
     )
     .add_systems(
         bevy_app::PostUpdate,

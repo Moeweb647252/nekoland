@@ -247,6 +247,72 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
 5. **合理性评估**：`derive_window_states` 从每窗口父链回溯的 O(N²) 变为一次
    建树；焦点选择从两次全表扫描变为树索引；没有引入新的状态写者或跨帧缓存。
 
+### 设计项修复记录：B-13
+
+1. **重构方案**：新增 `UiOffset(Point)`、`UiOpacity(f32)`、`UiScale(f32)` 三个
+   组件，给 `LayoutRect`、`Visual`、`UiSurface` 及这三个组件加
+   `#[component(summary_tick)]`。动画只改这三个合成参数，不重画 egui 纹理；
+   `UiSurface.rect` 仍是唯一的布局事实，命中盒由 `UiSurface::composited_rect`
+   从 `rect + offset + scale` 算出。开合进度统一由 shell 的 `ProgressSpring`
+   驱动，菜单关闭按 07 §2.5 使用 `LinearFade`（100 ms 线性）。
+2. **方案审查**：`UiOffset`/`UiScale` 不能反向写 `rect`，否则又变成两份事实源；
+   命中只在合成后的实际可见矩形上做，不影响布局和 configure。所有块默认
+   `offset=0`、`opacity=1`、`scale=1`，没有动画时行为与之前一致。窗口列表和
+   Launchpad 的子元素不重画纹理：窗口列表缩略图继续走
+   `WaylandSurfaceRenderElement` + constrain/clip，Launchpad 图标继续用
+   `TextureRenderElement`，动画只改变它们的位置和大小。
+3. **实施**：
+   - `sync_ui_presentation` 按界面块类型写合成参数：Launchpad（透明度 +
+     1.1→1.0 缩放）、控制中心（纵向滑入）、通知中心（横向滑入）、菜单
+     （关闭淡出）；窗口列表的整块纹理保持 `scale=1/opacity=1`，开合动画由
+     缩略图自己的位置和大小插值完成；顶栏、标题栏等其余块保持默认值。
+     动画进度只在 `drive_ui_motion` 里实际变化时用
+     `bypass_change_detection` + `set_changed` 标脏，首帧和收敛帧不再多标一次。
+   - 菜单打开时 `fade.snap(1.0)`，关闭时 `LinearFade::begin(0.0, 100 ms)`，
+     淡出结束才删除 `closing` 和 surface；bin 的 `build_menu` 在关闭期间用
+     `open.or(closing)` 继续生成元素，并在纹理画完后清掉 widget，关闭中的
+     菜单不接输入。窗口列表在 `open=false` 但动画未结束时保留 surface；
+     `layout_thumbnails` 用 `ThumbnailFrom` 保存打开前的位置，按 progress
+     在它和平铺矩形之间插值，结束后才移除 `ThumbnailRect`。
+   - `ProgressSpring` 增加 `release_with_velocity`；四指、底边、顶边、右边缘
+     手势在松手时把手势速度换算成 progress/秒交给弹簧。
+   - bin 的合成、输入坐标换算、shell 的命中测试（界面块、标题栏、popup、
+     Launchpad、顶栏/菜单）统一读 `UiComposite`，不再各算一份几何；
+     Launchpad 图标的渲染位置改为 `composited_origin + local * scale`，和
+     `composited_local` 的命中换算一致。
+4. **验证**：
+   - 新增 shell 单测：默认合成等于布局矩形；`UiScale=1.1` 命中盒绕中心扩大；
+     `UiOpacity` 不改变几何；`UiOffset` 只移动命中盒、不改布局矩形；
+     `shell::tests::ui_scale_expands_the_shell_hit_box`；
+     `closing_menu_fades_out_then_removes_its_surface` 断言 48 ms 时透明度
+     约 0.52、菜单 `UiOpacity` 同步、128 ms 后 surface 被删除；
+     `window_list_close_animates_thumbnails_back_and_keeps_its_surface` 断言
+     关闭期间 surface 和缩略图仍在、缩略图从平铺矩形开始回退、动画结束后
+     `ThumbnailRect` 和 surface 才消失；`progress_spring_keeps_release_velocity`
+     验证松手速度参与弹簧；`gesture_release_velocity_is_progress_per_second`
+     验证三类手势的换算。
+   - `control_center_close_settles_on_the_frame_clock` 验证关闭动画在手动
+     帧时钟上收敛，结束后不再排帧。
+   - m2 的 `top_edge_swipe_opens_control_center`、m3 的
+     `overview_matches_golden_and_shows_window_preview` 改成推进时钟到动画
+     结束再断言/截图；m5 的 7 个面板测试用 `advance_until_json` 等 progress
+     到位后再点面板局部坐标；m2 的关闭断言从 `<=0.01` 收紧为 progress 精确
+     等于 0 且 surface 已移除。新增
+     `closing_menu_stays_rendered_during_its_fade`，用截图证明关闭中的菜单
+     确实参与了合成，而不是只有 shell 状态。
+   - `cargo test --workspace -- --test-threads=1` 全部通过（m0 18、m2 29、
+     m3 30、m4 8、m5 28、m6 13、u0 4、shell 211，其余 crate 单测和 doc-test
+     通过）；`cargo clippy --workspace --all-targets -- -D warnings` 和
+     `cargo fmt --check` 通过。m0 的
+     `repeated_input_does_not_leak_loop_timers` 在非串行真实时钟下仍会因
+     VBlank timer 注册时序偶发失败（单独运行或串行通过），与本项无关。
+5. **合理性评估**：布局、命中、渲染共用同一个合成公式，动画期间可见区域和
+   点击区域不再分叉；开合动画不触发 egui 纹理重画，静止帧不排帧。残留风险：
+   `ProgressSpring` 的收敛时间是弹簧参数决定的，不是固定时长；07 §2.5 只对
+   菜单规定了 100 ms，其他块按 06 §9 不设固定时长，因此符合规格。窗口列表
+   的整块背景不做淡入淡出，缩略图和标题按同一 progress 插值，避免
+   `ClippedSurfaceRenderElement` 没有 alpha 参数导致缩略图和背景透明度不一致。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |

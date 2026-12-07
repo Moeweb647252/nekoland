@@ -305,7 +305,7 @@ fn handle_panel_actions(
     windows: &RootWindowQuery<'_, '_>,
 ) -> bool {
     if let Some(kind) = open_menu_kind(&message.action) {
-        open_top_bar_menu(
+        open_menu_from_action(
             kind,
             opened_by,
             output,
@@ -320,20 +320,72 @@ fn handle_panel_actions(
         }
         return true;
     }
+    if handle_center_actions(&message, opened_by, control, notification_panel, menu) {
+        return true;
+    }
+    if handle_calendar_actions(&message, notification_panel) {
+        return true;
+    }
+    handle_menu_switch_actions(
+        &message,
+        output,
+        menu,
+        osk,
+        status,
+        stages,
+        window_states,
+        windows,
+    )
+}
+
+fn open_menu_from_action(
+    kind: TopBarMenuKind,
+    opened_by: InputKind,
+    output: Entity,
+    menu: &mut ResMut<TopBarMenu>,
+    control: &mut ResMut<ControlCenter>,
+    stages: &Query<'_, '_, &'static OutputStage>,
+    window_states: &Query<'_, '_, &'static TargetStates>,
+    windows: &RootWindowQuery<'_, '_>,
+) {
+    open_top_bar_menu(
+        kind,
+        opened_by,
+        output,
+        menu,
+        control,
+        stages,
+        window_states,
+        windows,
+    );
+}
+
+fn handle_center_actions(
+    message: &UiActionMsg,
+    opened_by: InputKind,
+    control: &mut ResMut<ControlCenter>,
+    notification_panel: &mut ResMut<NotificationPanel>,
+    menu: &mut ResMut<TopBarMenu>,
+) -> bool {
     match message.action.clone() {
         UiAction::CloseControlCenter => {
+            control
+                .motion
+                .release(0.0, crate::animation::SpringConfig::default());
             control.set_if_neq(ControlCenter {
                 open: false,
-                progress: 0.0,
                 ..**control
             });
             true
         }
         UiAction::ToggleControlCenter => {
             let open = !control.open;
+            control.motion.release(
+                if open { 1.0 } else { 0.0 },
+                crate::animation::SpringConfig::default(),
+            );
             control.set_if_neq(ControlCenter {
                 open,
-                progress: if open { 1.0 } else { 0.0 },
                 opened_by: if open { opened_by } else { control.opened_by },
                 focus: if open { 0 } else { control.focus },
                 ..**control
@@ -341,30 +393,55 @@ fn handle_panel_actions(
             if open {
                 menu.close();
                 notification_panel.open = false;
-                notification_panel.progress = 0.0;
+                notification_panel
+                    .motion
+                    .release(0.0, crate::animation::SpringConfig::default());
+                notification_panel.set_if_neq(NotificationPanel {
+                    open: false,
+                    ..notification_panel.clone()
+                });
             }
             true
         }
         UiAction::OpenNotificationCenter => {
+            notification_panel
+                .motion
+                .release(1.0, crate::animation::SpringConfig::default());
             notification_panel.set_if_neq(NotificationPanel {
                 open: true,
-                progress: 1.0,
                 opened_by,
                 ..notification_panel.clone()
             });
             control.open = false;
-            control.progress = 0.0;
+            control
+                .motion
+                .release(0.0, crate::animation::SpringConfig::default());
+            control.set_if_neq(ControlCenter {
+                open: false,
+                ..**control
+            });
             menu.close();
             true
         }
         UiAction::CloseNotificationCenter => {
+            notification_panel
+                .motion
+                .release(0.0, crate::animation::SpringConfig::default());
             notification_panel.set_if_neq(NotificationPanel {
                 open: false,
-                progress: 0.0,
                 ..notification_panel.clone()
             });
             true
         }
+        _ => false,
+    }
+}
+
+fn handle_calendar_actions(
+    message: &UiActionMsg,
+    notification_panel: &mut ResMut<NotificationPanel>,
+) -> bool {
+    match message.action {
         UiAction::CalendarPrevious | UiAction::CalendarNext => {
             let delta = if matches!(message.action, UiAction::CalendarPrevious) {
                 -1
@@ -375,20 +452,34 @@ fn handle_panel_actions(
                 (notification_panel.calendar_month_offset + delta).clamp(-120, 120);
             true
         }
-        UiAction::ToggleNotificationGroup(app) => {
+        UiAction::ToggleNotificationGroup(ref app) => {
             notification_panel.expanded_app =
                 if notification_panel.expanded_app.as_deref() == Some(app.as_str()) {
                     None
                 } else {
-                    Some(app)
+                    Some(app.clone())
                 };
             true
         }
+        _ => false,
+    }
+}
+
+fn handle_menu_switch_actions(
+    message: &UiActionMsg,
+    output: Entity,
+    menu: &mut ResMut<TopBarMenu>,
+    osk: &ResMut<crate::osk::Osk>,
+    status: &ResMut<SystemStatus>,
+    stages: &Query<'_, '_, &'static OutputStage>,
+    window_states: &Query<'_, '_, &'static TargetStates>,
+    windows: &RootWindowQuery<'_, '_>,
+) -> bool {
+    match message.action {
         UiAction::CloseTopBarMenu => {
             menu.close();
             true
         }
-
         UiAction::SwitchTopBarMenu(delta) => {
             switch_top_bar_menu(
                 delta,
@@ -433,7 +524,9 @@ fn open_top_bar_menu(
     if menu.open.is_some() {
         menu.target = target;
         control.open = false;
-        control.progress = 0.0;
+        control
+            .motion
+            .release(0.0, crate::animation::SpringConfig::default());
     }
 }
 
@@ -533,23 +626,29 @@ fn handle_network_actions(
 ) -> bool {
     match message.action.clone() {
         UiAction::NetworkPage => {
+            control
+                .motion
+                .release(1.0, crate::animation::SpringConfig::default());
             control.set_if_neq(ControlCenter {
                 open: true,
-                progress: 1.0,
                 page: crate::system::QuickPage::Network,
                 focus: 0,
                 opened_by,
+                ..**control
             });
             ops.push(Op::Dbus(DbusRequest::ScanWifi));
             true
         }
         UiAction::BluetoothPage => {
+            control
+                .motion
+                .release(1.0, crate::animation::SpringConfig::default());
             control.set_if_neq(ControlCenter {
                 open: true,
-                progress: 1.0,
                 page: crate::system::QuickPage::Bluetooth,
                 focus: 0,
                 opened_by,
+                ..**control
             });
             true
         }
@@ -818,35 +917,89 @@ fn handle_launchpad_actions(
     window_list: &mut ResMut<WindowListState>,
     ops: &mut ResMut<PendingOps>,
 ) -> bool {
+    if handle_launchpad_toggle(
+        &message,
+        opened_by,
+        control,
+        notification_panel,
+        menu,
+        launchpad,
+        window_list,
+    ) {
+        return true;
+    }
+    handle_launchpad_list(&message, launchpad, app_list, ops)
+}
+
+fn handle_launchpad_toggle(
+    message: &UiActionMsg,
+    opened_by: InputKind,
+    control: &mut ResMut<ControlCenter>,
+    notification_panel: &mut ResMut<NotificationPanel>,
+    menu: &mut ResMut<TopBarMenu>,
+    launchpad: &mut ResMut<Launchpad>,
+    window_list: &mut ResMut<WindowListState>,
+) -> bool {
     match message.action.clone() {
         UiAction::OpenLaunchpad => {
             launchpad.open = !launchpad.open;
-            let open = launchpad.open;
-            launchpad.set_progress(if open { 1.0 } else { 0.0 });
             if launchpad.open {
+                launchpad
+                    .motion
+                    .release(1.0, crate::animation::SpringConfig::default());
                 launchpad.opened_by = opened_by;
                 launchpad.search_focus = true;
                 launchpad.page = 0;
                 launchpad.context_app = None;
                 control.open = false;
-                control.progress = 0.0;
+                control
+                    .motion
+                    .release(0.0, crate::animation::SpringConfig::default());
                 notification_panel.open = false;
-                notification_panel.progress = 0.0;
+                notification_panel
+                    .motion
+                    .release(0.0, crate::animation::SpringConfig::default());
+                control.set_if_neq(ControlCenter {
+                    open: false,
+                    ..**control
+                });
+                notification_panel.set_if_neq(NotificationPanel {
+                    open: false,
+                    ..notification_panel.clone()
+                });
                 menu.close();
-                window_list.progress = 0.0;
+                window_list
+                    .motion
+                    .release(0.0, crate::animation::SpringConfig::default());
             } else {
+                launchpad
+                    .motion
+                    .release(0.0, crate::animation::SpringConfig::default());
                 launchpad.search_focus = false;
                 launchpad.context_app = None;
             }
             true
         }
         UiAction::CloseLaunchpad => {
+            launchpad
+                .motion
+                .release(0.0, crate::animation::SpringConfig::default());
             launchpad.open = false;
-            launchpad.set_progress(0.0);
             launchpad.search_focus = false;
             launchpad.context_app = None;
             true
         }
+        _ => false,
+    }
+}
+
+fn handle_launchpad_list(
+    message: &UiActionMsg,
+    launchpad: &mut ResMut<Launchpad>,
+    app_list: &mut ResMut<AppList>,
+    ops: &mut ResMut<PendingOps>,
+) -> bool {
+    match message.action.clone() {
         UiAction::SetLaunchpadQuery(query) => {
             launchpad.query = query;
             launchpad.page = 0;
@@ -905,8 +1058,10 @@ fn handle_launchpad_actions(
                     activation_token: None,
                 }));
             }
+            launchpad
+                .motion
+                .release(0.0, crate::animation::SpringConfig::default());
             launchpad.open = false;
-            launchpad.set_progress(0.0);
             launchpad.search_focus = false;
             launchpad.context_app = None;
             true

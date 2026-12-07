@@ -50,7 +50,6 @@ pub(super) fn build_top_bar(
             elements: Vec::new(),
         };
     }
-    let _rect = ShellRect::new(0.0, 0.0, display_size.width, input.height);
     let entity = {
         let Nekoland {
             shell,
@@ -79,7 +78,7 @@ pub(super) fn build_top_bar(
         }
     };
     refresh_top_bar_texture(state, output, entity, &input);
-    top_bar_elements(state, entity, display_size, input.height)
+    top_bar_elements(state, entity, display_size, scale, input.height)
 }
 
 fn top_bar_input(
@@ -384,6 +383,7 @@ fn top_bar_elements(
     state: &mut Nekoland,
     entity: Entity,
     display_size: ShellSize,
+    scale: f64,
     height: f64,
 ) -> TopBarFrame {
     let context_id = state.backend.renderer_ref().context_id();
@@ -398,18 +398,23 @@ fn top_bar_elements(
         };
     };
     let id = bar.element_id.clone();
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let rect = nekoland_shell::ui::UiSurface::composited_rect(
+        ShellRect::new(0.0, 0.0, display_size.width, height),
+        composite,
+    );
     let logical_size = Size::<i32, Logical>::from((
-        display_size.width.round().max(1.0) as i32,
-        height.round().max(1.0) as i32,
+        rect.width.round().max(1.0) as i32,
+        rect.height.round().max(1.0) as i32,
     ));
     let element = TextureRenderElement::from_static_texture(
         id,
         context_id,
-        Point::<f64, Physical>::from((0.0, 0.0)),
+        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
         1,
         Transform::Flipped180,
-        None,
+        Some(composite.opacity.0.clamp(0.0, 1.0)),
         None,
         Some(logical_size),
         None,

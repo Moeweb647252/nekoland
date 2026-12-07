@@ -82,9 +82,6 @@ pub struct SurfaceRuntime {
     pub hit_rect: Option<Rect>,
     pub density: Density,
     pub opened_by: InputKind,
-    pub progress: f64,
-    pub progress_velocity: f64,
-    pub progress_last: std::time::Duration,
     events: Vec<egui::Event>,
     last_input: InputKind,
 }
@@ -94,13 +91,23 @@ impl SurfaceRuntime {
         self.texture.texture()
     }
 
-    pub fn contains(&self, x: f64, y: f64) -> bool {
-        let rect = self.hit_rect.unwrap_or(self.rect);
+    pub fn contains(&self, composite: nekoland_shell::ui::UiComposite, x: f64, y: f64) -> bool {
+        let rect = self
+            .hit_rect
+            .map(|rect| nekoland_shell::ui::UiSurface::composited_rect(rect, composite))
+            .unwrap_or_else(|| {
+                nekoland_shell::ui::UiSurface::composited_rect(self.rect, composite)
+            });
         x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
     }
 
-    pub fn local(&self, x: f64, y: f64) -> egui::Pos2 {
-        egui::pos2((x - self.rect.x) as f32, (y - self.rect.y) as f32)
+    pub fn local(&self, composite: nekoland_shell::ui::UiComposite, x: f64, y: f64) -> egui::Pos2 {
+        let local = nekoland_shell::ui::UiSurface::composited_local(
+            self.rect,
+            nekoland_shell::geometry::Point::new(x, y),
+            composite,
+        );
+        egui::pos2(local.x as f32, local.y as f32)
     }
 
     pub fn has_input(&self) -> bool {
@@ -125,30 +132,6 @@ impl SurfaceRuntime {
         self.rendered.paint_us_total = self.rendered.paint_us_total.saturating_add(elapsed_us);
         self.rendered.paint_us_max = self.rendered.paint_us_max.max(elapsed_us);
         self.rendered.last_repaint_iteration = iteration;
-    }
-
-    pub fn advance_progress(&mut self, now: std::time::Duration, target: f64) -> bool {
-        if self.progress_last.is_zero() {
-            self.progress_last = now;
-        }
-        let dt = now.saturating_sub(self.progress_last).as_secs_f64();
-        self.progress_last = now;
-        if dt <= 0.0 {
-            return (self.progress - target).abs() > 0.001;
-        }
-        let stiffness = 900.0;
-        let damping = 42.0;
-        let displacement = self.progress - target;
-        let acceleration = -stiffness * displacement - damping * self.progress_velocity;
-        self.progress_velocity += acceleration * dt;
-        self.progress += self.progress_velocity * dt;
-        if (self.progress - target).abs() < 0.002 && self.progress_velocity.abs() < 0.02 {
-            self.progress = target;
-            self.progress_velocity = 0.0;
-            false
-        } else {
-            true
-        }
     }
 }
 
@@ -228,9 +211,6 @@ impl UiRuntime {
                 hit_rect: None,
                 density: surface.density,
                 opened_by: surface.opened_by,
-                progress: 0.0,
-                progress_velocity: 0.0,
-                progress_last: std::time::Duration::ZERO,
                 events: Vec::new(),
                 last_input: InputKind::Touch,
             });
@@ -400,12 +380,19 @@ impl UiRuntime {
             .map_or(InputKind::Touch, SurfaceRuntime::last_input)
     }
 
-    pub fn widget_at(&self, entity: Entity, x: f64, y: f64) -> Option<UiAction> {
+    pub fn widget_at(
+        &self,
+        world: &bevy_ecs::prelude::World,
+        entity: Entity,
+        x: f64,
+        y: f64,
+    ) -> Option<UiAction> {
         let surface = self.surfaces.get(&entity)?;
-        if !surface.contains(x, y) {
+        let composite = nekoland_shell::ui::UiComposite::of(world, entity);
+        if !surface.contains(composite, x, y) {
             return None;
         }
-        let point = surface.local(x, y);
+        let point = surface.local(composite, x, y);
         surface
             .rendered
             .widgets
@@ -416,34 +403,62 @@ impl UiRuntime {
 
     pub fn widget_at_kind(
         &self,
+        world: &bevy_ecs::prelude::World,
         output: Entity,
         kind: SurfaceKind,
         x: f64,
         y: f64,
     ) -> Option<UiAction> {
         let runtime = self.surface_for(output, kind)?;
-        self.widget_at(runtime.entity, x, y)
+        self.widget_at(world, runtime.entity, x, y)
     }
 
-    pub fn contains_surface(&self, entity: Entity, x: f64, y: f64) -> bool {
+    pub fn contains_surface(
+        &self,
+        world: &bevy_ecs::prelude::World,
+        entity: Entity,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        let composite = nekoland_shell::ui::UiComposite::of(world, entity);
         self.surfaces
             .get(&entity)
-            .is_some_and(|surface| surface.contains(x, y))
+            .is_some_and(|surface| surface.contains(composite, x, y))
     }
 
-    pub fn contains(&self, output: Entity, x: f64, y: f64) -> bool {
-        self.top_bar(output)
-            .is_some_and(|surface| surface.contains(x, y))
+    pub fn contains(
+        &self,
+        world: &bevy_ecs::prelude::World,
+        output: Entity,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        self.top_bar(output).is_some_and(|surface| {
+            let composite = nekoland_shell::ui::UiComposite::of(world, surface.entity);
+            surface.contains(composite, x, y)
+        })
     }
 
     /// Topmost compositor-drawn surface (egui block) at a screen point.
-    pub fn surface_at(&self, output: Entity, x: f64, y: f64) -> Option<Entity> {
+    pub fn surface_at(
+        &self,
+        world: &bevy_ecs::prelude::World,
+        output: Entity,
+        x: f64,
+        y: f64,
+    ) -> Option<Entity> {
         let mut found: Option<(u8, Entity)> = None;
-        for surface in self
-            .surfaces
-            .values()
-            .filter(|surface| surface.output == output && surface.contains(x, y))
-        {
+        let open_menu = world
+            .get_resource::<nekoland_shell::ui::TopBarMenu>()
+            .and_then(|menu| menu.open);
+        for surface in self.surfaces.values().filter(|surface| {
+            let composite = nekoland_shell::ui::UiComposite::of(world, surface.entity);
+            let accepts_input = match surface.key.kind {
+                SurfaceKind::Menu(kind) => open_menu == Some(kind),
+                _ => true,
+            };
+            surface.output == output && accepts_input && surface.contains(composite, x, y)
+        }) {
             let priority = match surface.key.kind {
                 SurfaceKind::Menu(_) => 3,
                 SurfaceKind::ControlCenter
@@ -465,19 +480,42 @@ impl UiRuntime {
         found.map(|(_, entity)| entity)
     }
 
-    pub fn widget_action_at(&self, output: Entity, x: f64, y: f64) -> Option<UiAction> {
-        let surface = self.surface_at(output, x, y)?;
-        self.widget_at(surface, x, y)
+    pub fn widget_action_at(
+        &self,
+        world: &bevy_ecs::prelude::World,
+        output: Entity,
+        x: f64,
+        y: f64,
+    ) -> Option<UiAction> {
+        let surface = self.surface_at(world, output, x, y)?;
+        self.widget_at(world, surface, x, y)
     }
 
-    pub fn contains_control_center(&self, output: Entity, x: f64, y: f64) -> bool {
-        self.control_center(output)
-            .is_some_and(|surface| surface.contains(x, y))
+    pub fn contains_control_center(
+        &self,
+        world: &bevy_ecs::prelude::World,
+        output: Entity,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        self.control_center(output).is_some_and(|surface| {
+            let composite = nekoland_shell::ui::UiComposite::of(world, surface.entity);
+            surface.contains(composite, x, y)
+        })
     }
 
-    pub fn contains_kind(&self, output: Entity, kind: SurfaceKind, x: f64, y: f64) -> bool {
-        self.surface_for(output, kind)
-            .is_some_and(|surface| surface.contains(x, y))
+    pub fn contains_kind(
+        &self,
+        world: &bevy_ecs::prelude::World,
+        output: Entity,
+        kind: SurfaceKind,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        self.surface_for(output, kind).is_some_and(|surface| {
+            let composite = nekoland_shell::ui::UiComposite::of(world, surface.entity);
+            surface.contains(composite, x, y)
+        })
     }
 
     pub fn rect(&self, output: Entity) -> Option<Rect> {

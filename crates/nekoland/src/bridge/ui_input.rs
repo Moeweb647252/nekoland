@@ -5,7 +5,11 @@ pub(crate) fn touch_long_press(state: &mut Nekoland, output: Entity, slot: u32, 
         return;
     };
     let entity = surface.entity;
-    let pos = surface.local(x, y);
+    let pos = surface.local(
+        nekoland_shell::ui::UiComposite::of(state.shell.world(), entity),
+        x,
+        y,
+    );
     state.ui.queue_events(
         entity,
         [

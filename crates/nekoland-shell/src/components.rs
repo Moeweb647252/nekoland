@@ -175,10 +175,14 @@ pub struct ClientSize(pub Size);
 pub struct TargetRect(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct LayoutRect(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ThumbnailRect(pub Rect);
+
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct ThumbnailFrom(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct CanvasRect(pub Rect);
@@ -221,11 +225,40 @@ pub struct LastConfigured {
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct Visual {
     pub offset: Point,
     pub scale: f64,
     pub alpha: f64,
     pub corner_radius: f64,
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Default)]
+#[component(summary_tick)]
+pub struct UiOffset(pub Point);
+
+impl UiOffset {
+    pub const ZERO: Self = Self(Point::ZERO);
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
+pub struct UiOpacity(pub f32);
+
+impl Default for UiOpacity {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
+pub struct UiScale(pub f32);
+
+impl Default for UiScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -292,15 +325,50 @@ pub struct Rotation {
 
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct WindowListState {
+    pub open: bool,
     pub progress: f64,
+    pub motion: crate::animation::ProgressSpring,
     pub opened_by: crate::ui::InputKind,
 }
 
 impl Default for WindowListState {
     fn default() -> Self {
         Self {
+            open: false,
             progress: 0.0,
+            motion: crate::animation::ProgressSpring::default(),
             opened_by: crate::ui::InputKind::Touch,
         }
+    }
+}
+
+impl WindowListState {
+    pub fn set_progress(&mut self, progress: f64) {
+        self.open = progress >= 0.5;
+        self.progress = progress.clamp(0.0, 1.0);
+        self.motion.track(self.progress);
+    }
+
+    pub fn snap_progress(&mut self, progress: f64) {
+        self.progress = progress.clamp(0.0, 1.0);
+        self.open = progress >= 0.5;
+        self.motion.snap(self.progress);
+    }
+
+    pub fn release_progress(&mut self, progress: f64) {
+        self.progress = progress.clamp(0.0, 1.0);
+        self.open = progress >= 0.5;
+        self.motion
+            .release(self.progress, crate::animation::SpringConfig::default());
+    }
+
+    pub fn release_progress_with_velocity(&mut self, progress: f64, velocity: f64) {
+        self.progress = progress.clamp(0.0, 1.0);
+        self.open = progress >= 0.5;
+        self.motion.release_with_velocity(
+            self.progress,
+            crate::animation::SpringConfig::default(),
+            velocity,
+        );
     }
 }

@@ -1094,7 +1094,9 @@ impl Nekoland {
     }
 
     fn tablet_point_is_internal(&mut self, output: Entity, position: ShellPoint) -> bool {
-        self.ui.surface_at(output, position.x, position.y).is_some()
+        self.ui
+            .surface_at(self.shell.world(), output, position.x, position.y)
+            .is_some()
     }
 
     fn tablet_output(&self) -> Entity {

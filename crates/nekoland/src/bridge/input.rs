@@ -753,7 +753,13 @@ pub(crate) fn inject_pointer_button(
 }
 
 fn ui_pointer_moved(state: &mut Nekoland, entity: Entity, x: f64, y: f64) -> bool {
-    let Some(local) = state.ui.surface(entity).map(|surface| surface.local(x, y)) else {
+    let Some(local) = state.ui.surface(entity).map(|surface| {
+        surface.local(
+            nekoland_shell::ui::UiComposite::of(state.shell.world(), entity),
+            x,
+            y,
+        )
+    }) else {
         return false;
     };
     state.ui.queue_events(
@@ -776,11 +782,13 @@ fn ui_pointer_button(
         "middle" => egui::PointerButton::Middle,
         other => return Err(format!("unknown button {other}")),
     };
-    let Some(local) = state
-        .ui
-        .surface(entity)
-        .map(|surface| surface.local(point.x, point.y))
-    else {
+    let Some(local) = state.ui.surface(entity).map(|surface| {
+        surface.local(
+            nekoland_shell::ui::UiComposite::of(state.shell.world(), entity),
+            point.x,
+            point.y,
+        )
+    }) else {
         return Ok(());
     };
     state.ui.queue_events(

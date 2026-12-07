@@ -444,7 +444,16 @@ fn overview_matches_golden_and_shows_window_preview() {
                 })
         })
         .unwrap();
-    compositor.clock_advance(16).unwrap();
+    for _ in 0..120 {
+        compositor.clock_advance(16).unwrap();
+        let dump = compositor.msg(nekoland_ipc::Command::Dump).unwrap();
+        if dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress >= 0.999)
+        {
+            break;
+        }
+    }
     let shot = compositor.runtime_dir().join("overview-m3.png");
     compositor.screenshot(Some("headless-1"), &shot).unwrap();
     assert_golden(&shot, "overview.png").unwrap();

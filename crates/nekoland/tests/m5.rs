@@ -25,6 +25,24 @@ fn wait_for_json(
     panic!("timed out waiting for compositor state; last dump: {last:#?}");
 }
 
+fn advance_until_json(
+    compositor: &Compositor,
+    predicate: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last = None;
+    while Instant::now() < deadline {
+        compositor.clock_advance(16).unwrap();
+        let dump = compositor.dump().unwrap();
+        if predicate(&dump) {
+            return dump;
+        }
+        last = Some(dump);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out advancing compositor state; last dump: {last:#?}");
+}
+
 fn control(address: &str, args: &[&str]) {
     let status = Command::new("busctl")
         .arg(format!("--address={address}"))
@@ -219,8 +237,11 @@ fn control_center_touch_uses_surface_local_coordinates() {
         compositor
             .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
             .unwrap();
-        let dump = wait_for_json(&compositor, |dump| {
+        let dump = advance_until_json(&compositor, |dump| {
             dump["control_center"]["open"].as_bool() == Some(true)
+                && dump["control_center"]["progress"]
+                    .as_f64()
+                    .is_some_and(|progress| progress >= 0.99)
         });
         let panel = dump["ui_stats"]["surfaces"]
             .as_array()
@@ -261,8 +282,11 @@ fn clock_opens_notification_center_and_touch_reaches_its_controls() {
             .is_some_and(|nodes| nodes.iter().any(|node| node["action"] == "clock"))
     });
     tap_ui_action(&compositor, &dump, "clock", 0.5, 1);
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["notification_center"]["open"].as_bool() == Some(true)
+            && dump["notification_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
             && dump["ui_stats"]["surfaces"]
                 .as_array()
                 .is_some_and(|surfaces| {
@@ -303,8 +327,11 @@ fn right_edge_swipe_opens_notification_center() {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
         .unwrap();
-    wait_for_json(&compositor, |dump| {
+    advance_until_json(&compositor, |dump| {
         dump["notification_center"]["open"].as_bool() == Some(true)
+            && dump["notification_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
     });
 }
 
@@ -361,8 +388,11 @@ fn system_status_tracks_private_dbus_services() {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
         .unwrap();
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
     });
     assert_eq!(dump["system"]["battery"]["percent"].as_f64(), Some(44.0));
     compositor.clock_advance(16).unwrap();
@@ -562,13 +592,23 @@ fn escape_closes_control_center_and_power_dialog_before_the_menu() {
     });
 
     tap_ui_action(&compositor, &dump, "control-center", 0.5, 0);
-    wait_for_json(&compositor, |dump| {
+    advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
     });
     compositor.inject_key("Escape").unwrap();
     compositor.clock_advance(16).unwrap();
-    wait_for_json(&compositor, |dump| {
+    advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
     });
 
     let dump = compositor.dump().unwrap();
@@ -696,8 +736,11 @@ fn surfaces_share_one_painter_and_keep_their_glyphs() {
     );
 
     tap_ui_action(&compositor, &dump, "control-center", 0.5, 0);
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
             && dump["ui_stats"]["surfaces"]
                 .as_array()
                 .is_some_and(|surfaces| {
@@ -723,8 +766,15 @@ fn surfaces_share_one_painter_and_keep_their_glyphs() {
     );
 
     tap_ui_action(&compositor, &dump, "system", 0.5, 1);
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
     });
     tap_ui_action(&compositor, &dump, "system", 0.5, 2);
     let dump = wait_for_json(&compositor, |dump| {
@@ -755,6 +805,80 @@ fn surfaces_share_one_painter_and_keep_their_glyphs() {
     assert!(
         text_pixels(&pixels, 640, &menu_rect),
         "menu lost shared glyph atlas: {third:?}"
+    );
+}
+
+#[test]
+fn closing_menu_stays_rendered_during_its_fade() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["action"].as_str() == Some("system"))
+        })
+    });
+    tap_ui_action(&compositor, &dump, "system", 0.5, 0);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["top_bar_menu"]["open"].as_str() == Some("System")
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| {
+            surface["kind"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("Menu"))
+        })
+        .expect("menu surface")["rect"]
+        .clone();
+    let x = (rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() - 12.0) as usize;
+    let y = (rect["y"].as_f64().unwrap() + 10.0) as usize;
+    let pixel = |path: &std::path::Path| {
+        let (_, _, pixels) = common::read_png(path).unwrap();
+        let offset = (y * 640 + x) * 4;
+        [
+            pixels[offset],
+            pixels[offset + 1],
+            pixels[offset + 2],
+            pixels[offset + 3],
+        ]
+    };
+    let open = screenshot(&compositor, "menu-open.png");
+    let open_pixel = pixel(&open);
+
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor.clock_advance(40).unwrap();
+    let dump = compositor.dump().unwrap();
+    assert!(dump["top_bar_menu"]["open"].is_null());
+    assert!(
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| surfaces.iter().any(|surface| {
+                surface["kind"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("Menu"))
+            })),
+        "menu surface disappeared before the fade finished: {dump:#?}"
+    );
+    let fading = screenshot(&compositor, "menu-fading.png");
+    let fading_pixel = pixel(&fading);
+
+    compositor.clock_advance(200).unwrap();
+    let closed = screenshot(&compositor, "menu-closed.png");
+    let closed_pixel = pixel(&closed);
+    let distance = |a: [u8; 4], b: [u8; 4]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.abs_diff(b) as usize)
+            .sum::<usize>()
+    };
+    assert!(
+        distance(fading_pixel, closed_pixel) > 2,
+        "menu was not rendered during the fade: open={open_pixel:?} fading={fading_pixel:?} closed={closed_pixel:?}"
     );
 }
 
@@ -871,8 +995,11 @@ fn control_center_network_page_lists_access_points() {
             nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Up { slot: 0 }),
         ))
         .unwrap();
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
     });
     let network_button = dump["ui"]
         .as_array()
@@ -1080,8 +1207,11 @@ fn network_password_uses_osk_and_reaches_network_manager() {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
         .unwrap();
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
             && dump["system"]["page"].as_str() == Some("Main")
     });
     tap_ui_text(&compositor, &dump, "网络列表", 1);
@@ -1184,8 +1314,11 @@ fn physical_keyboard_edits_the_network_password_field() {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
         .unwrap();
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
             && dump["system"]["page"].as_str() == Some("Main")
     });
     tap_ui_text(&compositor, &dump, "网络列表", 1);
@@ -1318,8 +1451,11 @@ fn brightness_and_volume_sliders_apply_values() {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
         .unwrap();
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
     });
     tap_ui_action(
         &compositor,

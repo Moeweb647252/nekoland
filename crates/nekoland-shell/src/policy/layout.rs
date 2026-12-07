@@ -507,37 +507,61 @@ pub fn window_state_inputs_changed(
 
 pub fn layout_thumbnails(
     outputs: Query<(Entity, &OutputStage, &OutputMode)>,
-    windows: Query<(Entity, &OnOutput), (With<Window>, Without<Unmapped>)>,
+    window_list: Res<crate::components::WindowListState>,
+    windows: Query<
+        (
+            Entity,
+            &OnOutput,
+            Option<&LayoutRect>,
+            Option<&crate::components::ThumbnailFrom>,
+        ),
+        (With<Window>, Without<Unmapped>),
+    >,
     mut thumbnails: Query<&mut crate::components::ThumbnailRect>,
     mut commands: Commands,
 ) {
+    let progress = window_list.motion.position().clamp(0.0, 1.0);
     for (output, stage, mode) in &outputs {
-        let visible: Vec<Entity> = windows
+        let visible: Vec<(Entity, Option<Rect>)> = windows
             .iter()
-            .filter(|(_, on)| on.0 == output)
-            .map(|(entity, _)| entity)
+            .filter(|(_, on, _, _)| on.0 == output)
+            .map(|(entity, _, layout, from)| {
+                (
+                    entity,
+                    from.map(|from| from.0)
+                        .or_else(|| layout.map(|layout| layout.0)),
+                )
+            })
             .collect();
-        let StageMode::Overview { .. } = &stage.0.mode else {
+        let overview = matches!(stage.0.mode, StageMode::Overview { .. });
+        if !window_list.open && progress <= 0.0 {
             for window in &visible {
                 commands
-                    .entity(*window)
+                    .entity(window.0)
                     .remove::<crate::components::ThumbnailRect>();
+                commands
+                    .entity(window.0)
+                    .remove::<crate::components::ThumbnailFrom>();
             }
             continue;
-        };
+        }
         let recents = stage
             .0
             .recents
             .iter()
             .filter_map(|item| match item {
-                crate::stage::RecentItem::Single(window) if visible.contains(window) => {
+                crate::stage::RecentItem::Single(window)
+                    if visible.iter().any(|(entity, _)| entity == window) =>
+                {
                     Some(crate::stage::RecentItem::Single(*window))
                 }
                 crate::stage::RecentItem::Split {
                     first,
                     second,
                     ratio,
-                } if visible.contains(first) || visible.contains(second) => {
+                } if visible.iter().any(|(entity, _)| entity == first)
+                    || visible.iter().any(|(entity, _)| entity == second) =>
+                {
                     Some(crate::stage::RecentItem::Split {
                         first: *first,
                         second: *second,
@@ -558,6 +582,22 @@ pub fn layout_thumbnails(
         let mut assigned = Vec::new();
         for (window, rect) in rects {
             assigned.push(window);
+            let start = visible
+                .iter()
+                .find(|(entity, _)| *entity == window)
+                .and_then(|(_, layout)| *layout)
+                .unwrap_or(rect);
+            let rect = Rect::new(
+                start.x + (rect.x - start.x) * progress,
+                start.y + (rect.y - start.y) * progress,
+                start.width + (rect.width - start.width) * progress,
+                start.height + (rect.height - start.height) * progress,
+            );
+            if overview && !matches!(windows.get(window), Ok((_, _, _, Some(_)))) {
+                commands
+                    .entity(window)
+                    .insert(crate::components::ThumbnailFrom(start));
+            }
             if let Ok(mut thumbnail) = thumbnails.get_mut(window) {
                 thumbnail.set_if_neq(crate::components::ThumbnailRect(rect));
             } else {
@@ -566,11 +606,14 @@ pub fn layout_thumbnails(
                     .insert(crate::components::ThumbnailRect(rect));
             }
         }
-        for window in visible {
+        for (window, _) in visible {
             if !assigned.contains(&window) {
                 commands
                     .entity(window)
                     .remove::<crate::components::ThumbnailRect>();
+                commands
+                    .entity(window)
+                    .remove::<crate::components::ThumbnailFrom>();
             }
         }
     }

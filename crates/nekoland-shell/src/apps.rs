@@ -45,6 +45,7 @@ pub struct AppListMsg(pub Vec<AppEntry>);
 pub struct Launchpad {
     pub open: bool,
     pub progress: f64,
+    pub motion: crate::animation::ProgressSpring,
     pub page: u32,
     pub query: String,
     pub opened_by: InputKind,
@@ -73,6 +74,22 @@ impl Launchpad {
 
     pub fn set_progress(&mut self, progress: f64) {
         self.progress = progress.clamp(0.0, 1.0);
+        self.motion.track(self.progress);
+    }
+
+    pub fn release_progress(&mut self, progress: f64) {
+        self.progress = progress.clamp(0.0, 1.0);
+        self.motion
+            .release(self.progress, crate::animation::SpringConfig::default());
+    }
+
+    pub fn release_progress_with_velocity(&mut self, progress: f64, velocity: f64) {
+        self.progress = progress.clamp(0.0, 1.0);
+        self.motion.release_with_velocity(
+            self.progress,
+            crate::animation::SpringConfig::default(),
+            velocity,
+        );
     }
 
     pub fn visible_entries<'a>(&self, list: &'a AppList) -> impl Iterator<Item = &'a AppEntry> {

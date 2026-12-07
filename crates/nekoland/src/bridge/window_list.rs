@@ -29,7 +29,13 @@ pub(super) fn build_window_list(
         .world()
         .get::<OutputStage>(output)
         .map(|stage| stage.0.clone())?;
-    if stage.mode.kind() != StageKind::Overview {
+    let window_list = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::components::WindowListState>()
+        .copied()
+        .unwrap_or_default();
+    if !window_list.open && window_list.motion.position() <= 0.0 {
         return None;
     }
     let config = state
@@ -109,7 +115,6 @@ pub(super) fn build_window_list(
         }
     };
     refresh_window_list(state, output, entity, &input, scale);
-    advance_window_list(state, entity, stage.mode.kind() == StageKind::Overview);
     let previews = window_previews(state, entity, &input.view, scale);
     let mut elements = previews;
     elements.extend(window_list_elements(state, entity, scale));
@@ -156,28 +161,6 @@ fn window_list_entries(
         }
     }
     entries
-}
-
-fn advance_window_list(state: &mut Nekoland, entity: Entity, overview: bool) {
-    let now = state.clock_now();
-    let target = if overview { 1.0 } else { 0.0 };
-    let settled = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::components::WindowListState>()
-        .is_some_and(|list| target <= f64::EPSILON || list.progress >= 0.999);
-    let animating = state.ui.surface_mut(entity).is_some_and(|surface| {
-        if settled {
-            surface.progress = target;
-            surface.progress_velocity = 0.0;
-            false
-        } else {
-            surface.advance_progress(now, target)
-        }
-    });
-    if animating {
-        state.ui.request_redraw(entity);
-    }
 }
 
 fn refresh_window_list(
@@ -276,8 +259,14 @@ fn window_previews(
     let origin = state
         .ui
         .surface(entity)
-        .map(|surface| surface.rect)
+        .map(|surface| {
+            let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+            nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite)
+        })
         .unwrap_or_default();
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let composite_scale = f64::from(composite.scale.0).max(1e-4);
+    let alpha = composite.opacity.0.clamp(0.0, 1.0);
     let renderer = state.backend.renderer();
     for entry in &view.entries {
         let Some(handle) = state.handles.windows.get(&entry.window).cloned() else {
@@ -288,15 +277,15 @@ fn window_previews(
             continue;
         }
         let rect = ShellRect::new(
-            origin.x + entry.rect.min.x as f64,
-            origin.y + entry.rect.min.y as f64,
-            entry.rect.width() as f64,
-            entry.rect.height() as f64,
+            origin.x + entry.rect.min.x as f64 * composite_scale,
+            origin.y + entry.rect.min.y as f64 * composite_scale,
+            entry.rect.width() as f64 * composite_scale,
+            entry.rect.height() as f64 * composite_scale,
         );
         let crop = super::frame::physical_ui_rect(rect, scale);
         let origin = Point::<i32, Physical>::from((crop.loc.x, crop.loc.y));
         let rendered: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            handle.render_elements(renderer, origin, scale.into(), 1.0);
+            handle.render_elements(renderer, origin, scale.into(), alpha);
         let reference = Rectangle::new(
             Point::<i32, Physical>::from((0, 0)),
             Size::<i32, Physical>::from((
@@ -362,8 +351,8 @@ fn window_list_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec
     let Some(texture) = surface.texture().cloned() else {
         return Vec::new();
     };
-    let progress = (surface.progress as f32).clamp(0.0, 1.0);
-    let rect = surface.rect;
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
     let logical_size = Size::<i32, Logical>::from((
         rect.width.round().max(1.0) as i32,
         rect.height.round().max(1.0) as i32,
@@ -376,7 +365,7 @@ fn window_list_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec
             texture,
             1,
             Transform::Flipped180,
-            Some(progress.max(0.001)),
+            Some(composite.opacity.0.clamp(0.0, 1.0).max(0.001)),
             None,
             Some(logical_size),
             None,

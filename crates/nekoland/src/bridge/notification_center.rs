@@ -11,7 +11,6 @@ struct NotificationCenterInput {
     hash: u64,
     density: nekoland_shell::ui::Density,
     scale: f64,
-    progress: f64,
     theme: nekoland_ui::Theme,
 }
 
@@ -107,11 +106,10 @@ pub(super) fn build_notification_center(
         hash,
         density,
         scale,
-        progress: panel.progress.clamp(0.0, 1.0),
         theme,
     };
     refresh_notification_center(state, output, entity, &input);
-    notification_center_elements(state, entity, display_size, scale, input.progress)
+    notification_center_elements(state, entity, display_size, scale)
 }
 
 fn notification_center_view(
@@ -267,14 +265,13 @@ fn notification_center_elements(
     entity: Entity,
     display_size: ShellSize,
     scale: f64,
-    progress: f64,
 ) -> Option<NotificationCenterFrame> {
     let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
     let id = surface.element_id.clone();
-    let rect = surface.rect;
-    let slide = (1.0 - progress) * rect.width;
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
     let logical_size = Size::<i32, Logical>::from((
         rect.width.round().max(1.0) as i32,
         rect.height.round().max(1.0) as i32,
@@ -282,14 +279,11 @@ fn notification_center_elements(
     let element = TextureRenderElement::from_static_texture(
         id,
         context_id,
-        Point::<f64, Physical>::from((
-            ((rect.x + slide) * scale).round(),
-            (rect.y * scale).round(),
-        )),
+        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
         1,
         Transform::Flipped180,
-        None,
+        Some(composite.opacity.0.clamp(0.0, 1.0)),
         None,
         Some(logical_size),
         None,

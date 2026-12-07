@@ -223,7 +223,9 @@ mod tests {
             .activate_single(window);
 
         world.insert_resource(crate::components::WindowListState {
+            open: false,
             progress: 0.0,
+            motion: crate::animation::ProgressSpring::default(),
             opened_by: crate::ui::InputKind::Touch,
         });
         app.update();

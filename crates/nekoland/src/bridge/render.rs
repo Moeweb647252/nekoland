@@ -930,6 +930,17 @@ fn build_ui_layers(
     }
 }
 
+pub(crate) fn ui_surface_presentation(
+    state: &Nekoland,
+    entity: Entity,
+) -> Option<nekoland_shell::ui::UiComposite> {
+    state
+        .shell
+        .world()
+        .get::<nekoland_shell::ui::UiSurface>(entity)
+        .map(|_| nekoland_shell::ui::UiComposite::of(state.shell.world(), entity))
+}
+
 fn output_display_size(state: &Nekoland, entity: Entity) -> ShellSize {
     state
         .shell

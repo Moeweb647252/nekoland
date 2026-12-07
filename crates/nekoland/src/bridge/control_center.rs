@@ -11,7 +11,6 @@ struct ControlCenterInput {
     view_hash: u64,
     density: nekoland_shell::ui::Density,
     scale: f64,
-    progress: f64,
     view_rect: ShellRect,
     theme: nekoland_ui::Theme,
 }
@@ -46,7 +45,7 @@ pub(super) fn build_control_center(
     if !nekoland_shell::ui::control_center_visible(panel_state, locked, power_off) {
         return None;
     }
-    let input = control_center_input(state, output, display_size, scale, panel_state.progress);
+    let input = control_center_input(state, output, display_size, scale);
     let surface_rect = state
         .shell
         .world()
@@ -97,7 +96,7 @@ pub(super) fn build_control_center(
         }
     };
     refresh_control_center_texture(state, output, entity, &input);
-    control_center_elements(state, entity, rect, display_size, scale, input.progress)
+    control_center_elements(state, entity, rect, display_size, scale)
 }
 
 fn control_center_input(
@@ -105,7 +104,6 @@ fn control_center_input(
     output: Entity,
     display_size: ShellSize,
     scale: f64,
-    progress: f64,
 ) -> ControlCenterInput {
     let config = state
         .shell
@@ -189,7 +187,6 @@ fn control_center_input(
         view_hash,
         density,
         scale,
-        progress,
         view_rect: ShellRect::default(),
         theme,
     }
@@ -262,7 +259,6 @@ fn refresh_control_center_texture(
         let Some(panel) = state.ui.surface_mut(entity) else {
             return;
         };
-        panel.progress = input.progress;
         panel.rendered.dirty
             || panel.rendered.view_hash != Some(input.view_hash)
             || panel.has_input()
@@ -274,7 +270,6 @@ fn refresh_control_center_texture(
         let Some(panel) = state.ui.surface_mut(entity) else {
             return;
         };
-        panel.progress = input.progress;
         std::mem::take(panel.events_mut())
     };
     let Some(ui_output) = state.ui.output_ui_mut(output) else {
@@ -346,26 +341,25 @@ fn control_center_elements(
     rect: ShellRect,
     display_size: ShellSize,
     scale: f64,
-    progress: f64,
 ) -> Option<ControlCenterFrame> {
     let context_id = state.backend.renderer_ref().context_id();
     let panel = state.ui.surface(entity)?;
     let texture = panel.texture()?.clone();
     let id = panel.element_id.clone();
-    let height = rect.height;
-    let y = rect.y - (1.0 - progress.clamp(0.0, 1.0)) * height;
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let rect = nekoland_shell::ui::UiSurface::composited_rect(rect, composite);
     let logical_size = Size::<i32, Logical>::from((
         rect.width.round().max(1.0) as i32,
-        height.round().max(1.0) as i32,
+        rect.height.round().max(1.0) as i32,
     ));
     let element = TextureRenderElement::from_static_texture(
         id,
         context_id,
-        Point::<f64, Physical>::from(((rect.x * scale).round(), (y * scale).round())),
+        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
         1,
         Transform::Flipped180,
-        None,
+        Some(composite.opacity.0.clamp(0.0, 1.0)),
         None,
         Some(logical_size),
         None,

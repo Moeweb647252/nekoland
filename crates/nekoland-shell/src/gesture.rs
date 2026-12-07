@@ -161,6 +161,12 @@ impl RightEdgeGesture {
             progress >= config.panel_open || velocity.x <= -config.panel_velocity
         }
     }
+
+    /// Progress units per second at release. Progress in `update` is
+    /// `initial + (start.x - x) / width`.
+    pub fn progress_velocity(&self) -> f64 {
+        -self.tracker.velocity().x / self.panel_width
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -275,6 +281,17 @@ impl BottomEdgeGesture {
             return GestureKind::Launchpad;
         }
         GestureKind::Cancel
+    }
+
+    /// Progress units per second at release. Progress in `update` is
+    /// `(start.y - y) / (height * 0.3)`.
+    pub fn progress_velocity(&self) -> f64 {
+        let velocity = if self.tracker.velocity() == Velocity::ZERO {
+            self.last_velocity
+        } else {
+            self.tracker.velocity()
+        };
+        -velocity.y / (self.display.height * 0.3).max(1.0)
     }
 }
 
@@ -418,6 +435,20 @@ impl FourFingerGesture {
     pub fn start_delay(&self) -> Duration {
         self.start_delay
     }
+
+    /// Progress units per second toward the gesture's `kind` target.
+    pub fn progress_velocity(&self, kind: GestureKind) -> f64 {
+        if !matches!(self.axis, Some(SwipeAxis::Vertical)) {
+            return 0.0;
+        }
+        let velocity = self.tracker.velocity().y;
+        let scale = (self.display.height * 0.3).max(1.0);
+        match kind {
+            GestureKind::Launchpad => -velocity / scale,
+            GestureKind::WindowList => velocity / scale,
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -484,6 +515,12 @@ impl TopEdgeGesture {
         }
         progress >= config.panel_open || (-velocity) >= config.panel_velocity
     }
+
+    /// Progress units per second at release. Progress in `update` is
+    /// `initial + (y - start.y) / height`.
+    pub fn progress_velocity(&self) -> f64 {
+        self.tracker.velocity().y / self.panel_height
+    }
 }
 
 pub fn in_edge(rect: Rect, point: Point, top: f64, bottom: f64) -> bool {
@@ -505,6 +542,27 @@ mod tests {
 
     fn config() -> GesturesConfig {
         GesturesConfig::default()
+    }
+
+    #[test]
+    fn gesture_release_velocity_is_progress_per_second() {
+        let mut bottom = BottomEdgeGesture::new(Size::new(400.0, 800.0), &config());
+        bottom.begin(sample(0, TouchPhase::Down, 200.0, 790.0, 0));
+        bottom.update(sample(0, TouchPhase::Motion, 200.0, 750.0, 16));
+        bottom.update(sample(0, TouchPhase::Motion, 200.0, 700.0, 32));
+        assert!(bottom.progress_velocity() > 0.0);
+
+        let mut top = TopEdgeGesture::new(200.0);
+        top.begin(sample(0, TouchPhase::Down, 200.0, 0.0, 0), false);
+        top.update(sample(0, TouchPhase::Motion, 200.0, 60.0, 16));
+        top.update(sample(0, TouchPhase::Motion, 200.0, 140.0, 32));
+        assert!(top.progress_velocity() > 0.0);
+
+        let mut right = RightEdgeGesture::new(360.0);
+        right.begin(sample(0, TouchPhase::Down, 380.0, 200.0, 0), false, 0.0);
+        right.update(sample(0, TouchPhase::Motion, 320.0, 200.0, 16));
+        right.update(sample(0, TouchPhase::Motion, 240.0, 200.0, 32));
+        assert!(right.progress_velocity() > 0.0);
     }
 
     #[test]
