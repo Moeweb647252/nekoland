@@ -339,7 +339,9 @@ pub fn layout_work_areas(
         &OutputStage,
         &mut WorkArea,
     )>,
+    mut stats: ResMut<crate::ops::LayoutStats>,
 ) {
+    stats.last_work_area_updates = stats.last_work_area_updates.saturating_add(1);
     for (output, mode, zones, stage, mut area) in &mut outputs {
         let logical = mode.logical_size();
         let touchscreen = devices
@@ -381,6 +383,48 @@ pub fn layout_work_areas(
         }
         area.set_if_neq(WorkArea(rect));
     }
+}
+
+pub fn work_area_inputs_changed(
+    outputs: Query<
+        Entity,
+        Or<(
+            Added<crate::components::OutputMode>,
+            Changed<crate::components::OutputMode>,
+            Added<ExclusiveZones>,
+            Changed<ExclusiveZones>,
+            Added<OutputStage>,
+            Changed<OutputStage>,
+        )>,
+    >,
+    windows: Query<
+        Entity,
+        Or<(
+            Added<OnOutput>,
+            Changed<OnOutput>,
+            Added<WantsFullscreen>,
+            Changed<WantsFullscreen>,
+            Added<Unmapped>,
+            Changed<Unmapped>,
+        )>,
+    >,
+    config: Res<crate::ShellConfig>,
+    devices: Res<crate::components::InputDevices>,
+    osk: Res<crate::osk::Osk>,
+    lock: Res<crate::system::SessionLock>,
+    power: Res<crate::system::Power>,
+    mut removed_fullscreen: RemovedComponents<WantsFullscreen>,
+    mut removed_unmapped: RemovedComponents<Unmapped>,
+) -> bool {
+    removed_fullscreen.read().next().is_some()
+        || removed_unmapped.read().next().is_some()
+        || !outputs.is_empty()
+        || !windows.is_empty()
+        || config.is_changed()
+        || devices.is_changed()
+        || osk.is_changed()
+        || lock.is_changed()
+        || power.is_changed()
 }
 
 pub fn layout_thumbnails(

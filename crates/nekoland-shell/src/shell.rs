@@ -121,6 +121,7 @@ impl Shell {
             .get_resource_mut::<crate::ops::LayoutStats>()
         {
             stats.last_updates = 0;
+            stats.last_work_area_updates = 0;
         }
         {
             let mut clock = self.app.world_mut().resource_mut::<FrameClock>();
@@ -1506,6 +1507,73 @@ mod tests {
         );
         assert_eq!(area.y, f64::from(density.bar_height()));
         assert_eq!(area.height, 600.0 - f64::from(density.bar_height()));
+    }
+
+    #[test]
+    fn work_area_recomputes_only_when_its_inputs_change() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let insets = shell.world().get::<WorkArea>(output).unwrap().0;
+        assert!(
+            shell
+                .world()
+                .resource::<crate::ops::LayoutStats>()
+                .last_work_area_updates
+                > 0
+        );
+        for _ in 0..3 {
+            shell.update(&FrameInput::default(), &mut out);
+            assert_eq!(
+                shell
+                    .world()
+                    .resource::<crate::ops::LayoutStats>()
+                    .last_work_area_updates,
+                0,
+                "an idle round must not rerun work-area layout"
+            );
+        }
+        shell
+            .app
+            .world_mut()
+            .get_mut::<ExclusiveZones>(output)
+            .unwrap()
+            .0 = Rect::new(insets.x, insets.y + 8.0, insets.width, insets.height - 8.0);
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::ops::LayoutStats>()
+                .last_work_area_updates,
+            1,
+            "an input change must rerun work-area layout exactly once"
+        );
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::SessionLock>()
+            .state = crate::system::LockState::Locked;
+        shell.send(crate::policy::SystemMsg::Lock(
+            crate::policy::LockMsg::Locked,
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::ops::LayoutStats>()
+                .last_work_area_updates,
+            1,
+            "changing the lock input must rerun work-area layout exactly once"
+        );
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::ops::LayoutStats>()
+                .last_work_area_updates,
+            0,
+            "the following idle round must not rerun work-area layout"
+        );
     }
 
     fn shell_with_output_mode(size: Size, work_area: Rect) -> (Shell, Entity) {

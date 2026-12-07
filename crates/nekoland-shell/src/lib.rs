@@ -200,7 +200,7 @@ fn add_update_systems(app: &mut App) {
                 policy::derive_decorations,
                 policy::clear_stale_fullscreen,
                 policy::apply_layout_commands,
-                policy::layout_work_areas,
+                policy::layout_work_areas.run_if(policy::work_area_inputs_changed),
                 policy::layout_windows.run_if(policy::window_layout_changed),
                 policy::queue_layout_transactions,
                 policy::sync_layout_rects,

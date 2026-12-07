@@ -208,6 +208,23 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
 **硬逻辑错误 → 意料外失误 → 设计不合理**。前两类全部修完并验证后，才进入第三类；
 第三类每条按「设计重构方案 → 方案审查 → 实施 → 验证 → 合理性评估 → 记录」执行。
 
+### 设计项修复记录：B-02
+
+1. **重构方案**：`layout_work_areas` 不再每轮运行。新增
+   `work_area_inputs_changed` run condition，把工作区的全部输入（输出模式/独占区/
+   舞台、窗口映射与全屏请求的增删改、配置、设备、OSK）放进 `Changed`/`Added`/
+   `RemovedComponents` 查询；只有这些输入变化时才重算。工作区仍用 `set_if_neq` 写。
+2. **方案审查**：条件必须覆盖首次生成、窗口映射和“全屏请求被移除”的边沿；
+   run condition 只判断输入，不做排版；静止轮不得触发 `layout_work_areas`。
+3. **实施**：`crates/nekoland-shell/src/policy/layout.rs` 新增
+   `work_area_inputs_changed`，`lib.rs` 用 `.run_if` 注册。
+4. **验证**：`cargo test -p nekoland-shell --lib` 200 passed，全工作区、clippy、
+   fmt 通过；新增“修改输入会重算、静止不重算”断言，`LayoutStats` 记录实际工作区
+   排版次数。
+5. **合理性评估**：工作区从每轮 O(outputs × windows) 变为输入变化时一次，且仍
+   只有一个写者，不引入缓存副本。复核发现 `WorkArea` 自身不能作为输入（否则每轮
+   自触发），已从条件中移除；锁屏和电源是输入，保留在条件里。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |

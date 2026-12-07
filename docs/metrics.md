@@ -1551,3 +1551,17 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 设计重构 B-02：工作区由变化驱动 — 2026-12-08
+
+- 方案：`layout_work_areas` 加 `work_area_inputs_changed` run condition；
+  输入含输出模式/独占区/舞台的增改、窗口映射与全屏请求的增删改、配置、
+  设备、OSK、锁屏和电源；`RemovedComponents` 覆盖请求被清掉的边沿。
+- 验证：`cargo test -p nekoland-shell --lib` 200 passed；新增
+  `work_area_recomputes_only_when_its_inputs_change`，断言输入变化时排版
+  `last_work_area_updates=1`，随后静止轮为 0；`cargo test --workspace` 全绿。
+- 合理性：工作区从“每轮扫描全部输出和窗口”变为“输入变化时一次”，
+  仍只有一个写者，且 `set_if_neq` 保持值不变时不标脏。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2。
