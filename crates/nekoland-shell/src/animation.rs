@@ -168,12 +168,15 @@ pub struct VisualAnimation {
 pub fn advance_visual_animations(
     clock: Res<crate::time::FrameClock>,
     mut commands: Commands,
-    mut animations: Query<(
-        Entity,
-        &crate::components::OnOutput,
-        &mut crate::components::Visual,
-        &mut VisualAnimation,
-    )>,
+    mut animations: Query<
+        (
+            Entity,
+            &crate::components::OnOutput,
+            &mut crate::components::Visual,
+            &mut VisualAnimation,
+        ),
+        Without<crate::components::Unmapped>,
+    >,
     mut redraw: ResMut<crate::ops::RedrawRequest>,
 ) {
     for (entity, output, mut visual, mut animation) in &mut animations {
@@ -263,5 +266,49 @@ mod tests {
         assert!(visual.offset.y < 24.0);
         assert!(visual.offset.y > 0.0);
         assert!(world.get::<VisualAnimation>(entity).is_some());
+    }
+
+    #[test]
+    fn unmapped_windows_do_not_advance_animations() {
+        use crate::components::{OnOutput, Unmapped, Visual};
+        use bevy_ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<crate::ops::RedrawRequest>();
+        let output = world.spawn_empty().id();
+        let start = Duration::from_secs(86_400);
+        let initial = Visual {
+            offset: Point::new(0.0, 24.0),
+            scale: 1.0,
+            alpha: 0.55,
+            corner_radius: 0.0,
+        };
+        let entity = world
+            .spawn((
+                OnOutput(output),
+                Unmapped,
+                initial,
+                VisualAnimation {
+                    spring: VisualSpring::from_visual(
+                        initial,
+                        Visual::default(),
+                        SpringConfig::default(),
+                    ),
+                    last: start,
+                },
+            ))
+            .id();
+        world.insert_resource(crate::time::FrameClock {
+            now: start + Duration::from_millis(16),
+            mode: crate::time::ClockMode::Real,
+            next_present: [(output, start + Duration::from_millis(16))].into(),
+        });
+        world.run_system_once(advance_visual_animations).unwrap();
+        assert_eq!(*world.get::<Visual>(entity).unwrap(), initial);
+        assert!(world.get::<VisualAnimation>(entity).is_some());
+        assert!(
+            world.resource::<crate::ops::RedrawRequest>().0.is_empty(),
+            "unmapped windows must not queue animations or redraws"
+        );
     }
 }

@@ -715,6 +715,9 @@ fn unmap(
     commands: &mut Commands,
 ) {
     commands.entity(entity).insert(crate::components::Unmapped);
+    commands
+        .entity(entity)
+        .remove::<crate::animation::VisualAnimation>();
     if let Ok((_, _, output)) = windows.get(entity)
         && let Some(output) = output
         && let Ok(mut stage) = stages.get_mut(output.0)
