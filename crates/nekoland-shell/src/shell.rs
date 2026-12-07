@@ -4083,6 +4083,31 @@ mod tests {
     }
 
     #[test]
+    fn turning_the_screen_off_reports_it_was_on() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::Power>()
+            .state = crate::system::PowerState::Off;
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.ops.iter().any(|op| matches!(
+                op,
+                Op::SetOutputPower {
+                    output: target,
+                    on: false,
+                    was_on: true,
+                } if *target == output
+            )),
+            "shell must remember the output was on before writing OutputPower: {:?}",
+            out.ops
+        );
+    }
+
+    #[test]
     fn ui_repaint_timer_targets_its_surface_without_redrawing_every_output() {
         let (mut shell, output) = output_shell();
         let mut out = UpdateOutput::default();

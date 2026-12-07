@@ -126,8 +126,8 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                 }
                 state.ui.request_redraw(entity);
             }
-            nekoland_shell::ops::Op::SetOutputPower(entity, on) => {
-                set_output_power(state, entity, on)
+            nekoland_shell::ops::Op::SetOutputPower { output, on, was_on } => {
+                set_output_power(state, output, on, was_on)
             }
             nekoland_shell::ops::Op::SetBacklight(value) => {
                 set_backlight(state, value.clamp(0.0, 1.0) as f64);

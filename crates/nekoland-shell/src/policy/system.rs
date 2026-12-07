@@ -173,8 +173,13 @@ pub fn drive_output_power(
         if output_power.0 == level {
             continue;
         }
+        let was_on = output_power.0 != PowerLevel::Off;
         output_power.0 = level;
-        ops.push(Op::SetOutputPower(entity, level == PowerLevel::On));
+        ops.push(Op::SetOutputPower {
+            output: entity,
+            on: level == PowerLevel::On,
+            was_on,
+        });
     }
 }
 

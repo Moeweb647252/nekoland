@@ -128,7 +128,11 @@ pub enum Op {
     LongPress(u64),
     UiRepaint(Entity),
     KeyRepeat,
-    SetOutputPower(Entity, bool),
+    SetOutputPower {
+        output: Entity,
+        on: bool,
+        was_on: bool,
+    },
     SetBacklight(f32),
     SetVolume(f64),
     Dbus(DbusRequest),

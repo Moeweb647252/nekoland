@@ -158,12 +158,7 @@ pub(crate) fn finish_pending_rotation(state: &mut Nekoland) {
     }
 }
 
-pub(crate) fn set_output_power(state: &mut Nekoland, entity: Entity, on: bool) {
-    let was_on = state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::OutputPower>(entity)
-        .is_some_and(|power| power.0 != nekoland_shell::components::PowerLevel::Off);
+pub(crate) fn set_output_power(state: &mut Nekoland, entity: Entity, on: bool, was_on: bool) {
     if on {
         state.queue_redraw(entity);
     } else {
