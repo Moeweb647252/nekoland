@@ -238,7 +238,6 @@ fn add_update_systems(app: &mut App) {
         bevy_app::Update,
         (
             (policy::begin_osk_touches, policy::update_osk_touches).chain(),
-            policy::dismiss_on_touch,
             policy::end_thumbnail_gestures,
             (
                 policy::record_touch_contacts,

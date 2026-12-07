@@ -9,10 +9,10 @@ use crate::{
     geometry::Point,
     ops::Op,
     stage::Side,
-    ui::{InputKind, UiAction},
+    ui::InputKind,
 };
 
-use super::{InputCmd, KeyAction, StageCmd, UiActionMsg};
+use super::{InputCmd, KeyAction, StageCmd};
 
 pub fn handle_key_actions(
     mut actions: MessageReader<KeyAction>,
@@ -20,9 +20,14 @@ pub fn handle_key_actions(
     active: Res<crate::components::ActiveOutput>,
     windows: Query<&OnOutput>,
     modes: Query<&OutputMode>,
+    stages: Query<&OutputStage>,
     mut stage_cmds: MessageWriter<StageCmd>,
     mut input_cmds: MessageWriter<InputCmd>,
-    mut ui_actions: MessageWriter<UiActionMsg>,
+    mut control: ResMut<crate::ControlCenter>,
+    mut notification_panel: ResMut<crate::system::NotificationPanel>,
+    mut menu: ResMut<crate::ui::TopBarMenu>,
+    mut launchpad: ResMut<crate::apps::Launchpad>,
+    mut window_list: ResMut<crate::components::WindowListState>,
 ) {
     for KeyAction(action) in actions.read() {
         let focused = match focus.0 {
@@ -35,20 +40,24 @@ pub fn handle_key_actions(
             .unwrap_or(Entity::PLACEHOLDER);
         match action {
             BindingAction::Launchpad => {
-                ui_actions.write(UiActionMsg {
-                    output,
-                    surface: None,
-                    opened_by: InputKind::Keyboard,
-                    action: UiAction::OpenLaunchpad,
-                });
+                crate::policy::ui_input::toggle_launchpad(
+                    InputKind::Keyboard,
+                    &mut control,
+                    &mut notification_panel,
+                    &mut menu,
+                    &mut launchpad,
+                    &mut window_list,
+                );
             }
             BindingAction::WindowList => {
-                ui_actions.write(UiActionMsg {
-                    output,
-                    surface: None,
-                    opened_by: InputKind::Keyboard,
-                    action: UiAction::Overview,
-                });
+                let overview = stages
+                    .get(output)
+                    .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
+                if overview {
+                    stage_cmds.write(StageCmd::ExitOverview { output });
+                } else {
+                    stage_cmds.write(StageCmd::ShowOverview { output });
+                }
             }
             BindingAction::Close => {
                 if let Some(window) = focused {

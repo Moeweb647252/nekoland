@@ -39,9 +39,29 @@ type RootWindowQuery<'w, 's> = Query<
     (With<Window>, Without<Unmapped>),
 >;
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ActionRequest {
+    pub output: Entity,
+    pub surface: Option<Entity>,
+    pub opened_by: InputKind,
+    pub action: UiAction,
+}
+
+impl From<UiActionMsg> for ActionRequest {
+    fn from(message: UiActionMsg) -> Self {
+        Self {
+            output: message.output,
+            surface: message.surface,
+            opened_by: message.opened_by,
+            action: message.action,
+        }
+    }
+}
+
 #[derive(SystemParam)]
 pub struct UiActionParams<'w, 's> {
     actions: MessageReader<'w, 's, UiActionMsg>,
+    dismissals: MessageReader<'w, 's, super::Dismiss>,
     stage: MessageWriter<'w, StageCmd>,
     system: MessageWriter<'w, SystemCmd>,
     osk_cmd: MessageWriter<'w, OskCmd>,
@@ -65,6 +85,7 @@ pub struct UiActionParams<'w, 's> {
     osk: ResMut<'w, crate::osk::Osk>,
     ops: ResMut<'w, PendingOps>,
     fields: Query<'w, 's, (Entity, &'static mut UiTextField)>,
+    ui_surfaces: Query<'w, 's, &'static crate::ui::UiSurface>,
     stages: Query<'w, 's, &'static OutputStage>,
     window_states: Query<'w, 's, &'static TargetStates>,
     windows: RootWindowQuery<'w, 's>,
@@ -72,11 +93,44 @@ pub struct UiActionParams<'w, 's> {
 }
 
 impl UiActionParams<'_, '_> {
-    fn take_actions(&mut self) -> Vec<UiActionMsg> {
-        self.actions.read().cloned().collect()
+    fn take_actions(&mut self) -> Vec<ActionRequest> {
+        self.actions
+            .read()
+            .cloned()
+            .map(ActionRequest::from)
+            .collect()
     }
 
-    fn dispatch_stage_and_panel(&mut self, message: &UiActionMsg) -> bool {
+    fn take_dismissals(&mut self) -> Vec<ActionRequest> {
+        let dismissals: Vec<super::Dismiss> = self.dismissals.read().cloned().collect();
+        dismissals
+            .into_iter()
+            .filter_map(|dismissal| {
+                let surface = self.ui_surfaces.get(dismissal.surface).ok()?;
+                let action = match surface.kind {
+                    crate::ui::SurfaceKind::Menu(_) => crate::ui::UiAction::CloseTopBarMenu,
+                    crate::ui::SurfaceKind::ControlCenter => {
+                        crate::ui::UiAction::CloseControlCenter
+                    }
+                    crate::ui::SurfaceKind::NotificationCenter => {
+                        crate::ui::UiAction::CloseNotificationCenter
+                    }
+                    crate::ui::SurfaceKind::Launchpad => crate::ui::UiAction::CloseLaunchpad,
+                    crate::ui::SurfaceKind::PowerDialog => crate::ui::UiAction::ClosePowerMenu,
+                    crate::ui::SurfaceKind::Switcher => crate::ui::UiAction::CloseSwitcher,
+                    _ => return None,
+                };
+                Some(ActionRequest {
+                    output: dismissal.output,
+                    surface: Some(dismissal.surface),
+                    opened_by: dismissal.opened_by,
+                    action,
+                })
+            })
+            .collect()
+    }
+
+    fn dispatch_stage_and_panel(&mut self, message: &ActionRequest) -> bool {
         let output = message.output;
         let opened_by = message.opened_by;
         if handle_stage_actions(
@@ -106,7 +160,7 @@ impl UiActionParams<'_, '_> {
         )
     }
 
-    fn dispatch_system(&mut self, message: &UiActionMsg) -> bool {
+    fn dispatch_system(&mut self, message: &ActionRequest) -> bool {
         let output = message.output;
         let opened_by = message.opened_by;
         if handle_network_actions(
@@ -148,7 +202,7 @@ impl UiActionParams<'_, '_> {
         )
     }
 
-    fn dispatch_overlays(&mut self, message: &UiActionMsg) -> bool {
+    fn dispatch_overlays(&mut self, message: &ActionRequest) -> bool {
         let output = message.output;
         let opened_by = message.opened_by;
         if handle_launchpad_actions(
@@ -197,7 +251,9 @@ impl UiActionParams<'_, '_> {
 }
 
 pub fn translate_ui_actions(mut params: UiActionParams) {
-    for message in params.take_actions() {
+    let mut requests = params.take_dismissals();
+    requests.extend(params.take_actions());
+    for message in requests {
         if params.dispatch_stage_and_panel(&message) {
             continue;
         }
@@ -209,7 +265,7 @@ pub fn translate_ui_actions(mut params: UiActionParams) {
 }
 
 fn handle_stage_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     output: Entity,
     _opened_by: InputKind,
     switcher: &mut ResMut<crate::switcher::Switcher>,
@@ -291,7 +347,7 @@ fn handle_stage_actions(
 }
 
 fn handle_panel_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     output: Entity,
     opened_by: InputKind,
     control: &mut ResMut<ControlCenter>,
@@ -361,7 +417,7 @@ fn open_menu_from_action(
 }
 
 fn handle_center_actions(
-    message: &UiActionMsg,
+    message: &ActionRequest,
     opened_by: InputKind,
     control: &mut ResMut<ControlCenter>,
     notification_panel: &mut ResMut<NotificationPanel>,
@@ -438,7 +494,7 @@ fn handle_center_actions(
 }
 
 fn handle_calendar_actions(
-    message: &UiActionMsg,
+    message: &ActionRequest,
     notification_panel: &mut ResMut<NotificationPanel>,
 ) -> bool {
     match message.action {
@@ -466,7 +522,7 @@ fn handle_calendar_actions(
 }
 
 fn handle_menu_switch_actions(
-    message: &UiActionMsg,
+    message: &ActionRequest,
     output: Entity,
     menu: &mut ResMut<TopBarMenu>,
     osk: &ResMut<crate::osk::Osk>,
@@ -612,7 +668,7 @@ fn switch_top_bar_menu(
 }
 
 fn handle_network_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     _output: Entity,
     opened_by: InputKind,
     control: &mut ResMut<ControlCenter>,
@@ -750,7 +806,7 @@ fn connect_network(
 }
 
 fn handle_system_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     _output: Entity,
     _opened_by: InputKind,
     osd: &mut ResMut<Osd>,
@@ -826,7 +882,7 @@ fn handle_system_actions(
 }
 
 fn handle_notification_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     _output: Entity,
     _opened_by: InputKind,
     notifications: &mut ResMut<NotificationCenter>,
@@ -906,7 +962,7 @@ fn handle_notification_actions(
 }
 
 fn handle_launchpad_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     _output: Entity,
     opened_by: InputKind,
     control: &mut ResMut<ControlCenter>,
@@ -932,7 +988,7 @@ fn handle_launchpad_actions(
 }
 
 fn handle_launchpad_toggle(
-    message: &UiActionMsg,
+    message: &ActionRequest,
     opened_by: InputKind,
     control: &mut ResMut<ControlCenter>,
     notification_panel: &mut ResMut<NotificationPanel>,
@@ -942,59 +998,73 @@ fn handle_launchpad_toggle(
 ) -> bool {
     match message.action.clone() {
         UiAction::OpenLaunchpad => {
-            launchpad.open = !launchpad.open;
-            if launchpad.open {
-                launchpad
-                    .motion
-                    .release(1.0, crate::animation::SpringConfig::default());
-                launchpad.opened_by = opened_by;
-                launchpad.search_focus = true;
-                launchpad.page = 0;
-                launchpad.context_app = None;
-                control.open = false;
-                control
-                    .motion
-                    .release(0.0, crate::animation::SpringConfig::default());
-                notification_panel.open = false;
-                notification_panel
-                    .motion
-                    .release(0.0, crate::animation::SpringConfig::default());
-                control.set_if_neq(ControlCenter {
-                    open: false,
-                    ..**control
-                });
-                notification_panel.set_if_neq(NotificationPanel {
-                    open: false,
-                    ..notification_panel.clone()
-                });
-                menu.close();
-                window_list
-                    .motion
-                    .release(0.0, crate::animation::SpringConfig::default());
-            } else {
-                launchpad
-                    .motion
-                    .release(0.0, crate::animation::SpringConfig::default());
-                launchpad.search_focus = false;
-                launchpad.context_app = None;
-            }
+            toggle_launchpad(
+                opened_by,
+                control,
+                notification_panel,
+                menu,
+                launchpad,
+                window_list,
+            );
             true
         }
         UiAction::CloseLaunchpad => {
-            launchpad
-                .motion
-                .release(0.0, crate::animation::SpringConfig::default());
-            launchpad.open = false;
-            launchpad.search_focus = false;
-            launchpad.context_app = None;
+            close_launchpad(launchpad);
             true
         }
         _ => false,
     }
 }
 
+pub(crate) fn toggle_launchpad(
+    opened_by: InputKind,
+    control: &mut ControlCenter,
+    notification_panel: &mut NotificationPanel,
+    menu: &mut TopBarMenu,
+    launchpad: &mut Launchpad,
+    window_list: &mut WindowListState,
+) {
+    launchpad.open = !launchpad.open;
+    if launchpad.open {
+        launchpad
+            .motion
+            .release(1.0, crate::animation::SpringConfig::default());
+        launchpad.opened_by = opened_by;
+        launchpad.search_focus = true;
+        launchpad.page = 0;
+        launchpad.context_app = None;
+        control.open = false;
+        control
+            .motion
+            .release(0.0, crate::animation::SpringConfig::default());
+        notification_panel.open = false;
+        notification_panel
+            .motion
+            .release(0.0, crate::animation::SpringConfig::default());
+        menu.close();
+        window_list
+            .motion
+            .release(0.0, crate::animation::SpringConfig::default());
+    } else {
+        launchpad
+            .motion
+            .release(0.0, crate::animation::SpringConfig::default());
+        launchpad.search_focus = false;
+        launchpad.context_app = None;
+    }
+}
+
+pub(crate) fn close_launchpad(launchpad: &mut Launchpad) {
+    launchpad
+        .motion
+        .release(0.0, crate::animation::SpringConfig::default());
+    launchpad.open = false;
+    launchpad.search_focus = false;
+    launchpad.context_app = None;
+}
+
 fn handle_launchpad_list(
-    message: &UiActionMsg,
+    message: &ActionRequest,
     launchpad: &mut ResMut<Launchpad>,
     app_list: &mut ResMut<AppList>,
     ops: &mut ResMut<PendingOps>,
@@ -1071,7 +1141,7 @@ fn handle_launchpad_list(
 }
 
 fn handle_power_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     _output: Entity,
     _opened_by: InputKind,
     power_menu: &mut ResMut<PowerMenu>,
@@ -1138,7 +1208,7 @@ fn handle_power_actions(
 }
 
 fn handle_osk_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     _output: Entity,
     _opened_by: InputKind,
     osd: &mut ResMut<Osd>,
@@ -1196,7 +1266,7 @@ fn handle_osk_actions(
 }
 
 fn handle_osd_actions(
-    message: UiActionMsg,
+    message: ActionRequest,
     _output: Entity,
     _opened_by: InputKind,
     osd: &mut ResMut<Osd>,

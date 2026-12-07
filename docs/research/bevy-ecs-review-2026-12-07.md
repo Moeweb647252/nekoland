@@ -313,6 +313,27 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
    的整块背景不做淡入淡出，缩略图和标题按同一 progress 插值，避免
    `ClippedSurfaceRenderElement` 没有 alpha 参数导致缩略图和背景透明度不一致。
 
+### 设计项修复记录：B-28
+
+1. **重构方案**：`UiActionMsg` 只作为 egui `UiOutput` 到 shell 的入站 Message；
+   shell 内部的处理函数改用普通 Rust 值 `ActionRequest`（output、surface、
+   opened_by、action）。`Dismiss` 和 `UiActionMsg` 由同一个 Input 阶段 system
+   读取，先转成 `ActionRequest` 再走同一套分发。键盘的 Launchpad 快捷键调用
+   抽出的 `toggle_launchpad`，窗口列表快捷键直接写 `StageCmd`。
+2. **方案审查**：`ActionRequest` 不是 Message，不进入 World，也不改变
+   02 §4.1 的入站契约；把 `Dismiss` 并入同一个 system 顺带消除了原先
+   `translate_ui_actions` 和 `dismiss_on_touch` 之间的隐式调度顺序。
+3. **实施**：删除 `dismiss_on_touch` system；`UiActionParams` 增加
+   `MessageReader<Dismiss>` 和 UiSurface 查询；所有 `handle_*` 接收
+   `ActionRequest`；`key.rs` 不再构造 `UiActionMsg`，Launchpad 与窗口列表
+   快捷键直接产生资源变化或 `StageCmd`。
+4. **验证**：`cargo test -p nekoland-shell --lib` 211 passed；m2 29 passed；
+   m5 28 passed（含 Dismiss、顶栏菜单、面板关闭）；`cargo clippy --workspace
+   --all-targets -- -D warnings`、`cargo fmt --check` 通过。
+5. **合理性评估**：shell 内不再有 `UiActionMsg` 构造点，ui action 的来源只剩
+   bin 的 egui 转换；Dismiss 与 egui 动作共用同一分发顺序，不再依赖 system
+   注册顺序。键盘快捷键仍走同一套 Launchpad 打开逻辑，没有复制状态写入。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |

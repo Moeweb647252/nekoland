@@ -1096,6 +1096,19 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 设计重构 B-28：shell 不再伪造 UiActionMsg — 2026-12-08
+
+- 方案：`UiActionMsg` 只保留为 egui `UiOutput` 的入站 Message；shell 内部
+  用普通值 `ActionRequest` 分发。`Dismiss` 与 `UiActionMsg` 在同一个 Input
+  阶段 system 读取，消除隐式顺序。键盘快捷键不再构造 Message。
+- 验证：`cargo test -p nekoland-shell --lib` 211 passed；m2 29 passed；
+  m5 28 passed；`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo fmt --check` 通过；全量串行测试通过。
+- 合理性：shell 侧 `UiActionMsg` 构造点归零，动作来源和分发顺序都只有一个。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，

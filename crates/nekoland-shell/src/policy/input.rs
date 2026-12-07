@@ -193,35 +193,6 @@ pub fn begin_touch_gestures(params: TouchParams) {
     }
 }
 
-pub fn dismiss_on_touch(
-    mut dismissals: MessageReader<Dismiss>,
-    surfaces: Query<&crate::ui::UiSurface>,
-    mut ui_actions: MessageWriter<super::UiActionMsg>,
-) {
-    for dismissal in dismissals.read() {
-        let Ok(surface) = surfaces.get(dismissal.surface) else {
-            continue;
-        };
-        let action = match surface.kind {
-            crate::ui::SurfaceKind::Menu(_) => crate::ui::UiAction::CloseTopBarMenu,
-            crate::ui::SurfaceKind::ControlCenter => crate::ui::UiAction::CloseControlCenter,
-            crate::ui::SurfaceKind::NotificationCenter => {
-                crate::ui::UiAction::CloseNotificationCenter
-            }
-            crate::ui::SurfaceKind::Launchpad => crate::ui::UiAction::CloseLaunchpad,
-            crate::ui::SurfaceKind::PowerDialog => crate::ui::UiAction::ClosePowerMenu,
-            crate::ui::SurfaceKind::Switcher => crate::ui::UiAction::CloseSwitcher,
-            _ => continue,
-        };
-        ui_actions.write(super::UiActionMsg {
-            output: dismissal.output,
-            surface: Some(dismissal.surface),
-            opened_by: dismissal.opened_by,
-            action,
-        });
-    }
-}
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn begin_touch(
     touch: &OwnedTouch,
