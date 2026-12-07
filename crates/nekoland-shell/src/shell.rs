@@ -159,8 +159,16 @@ impl Shell {
     }
 
     pub fn spawn_output(&mut self, info: OutputInfo, mode: OutputMode, position: Point) -> Entity {
-        let status_height = 0.0;
         let logical = mode.logical_size();
+        let status_height = f64::from(
+            crate::system::Density::resolve(
+                &self.app.world().resource::<crate::ShellConfig>().0,
+                info.internal,
+                false,
+            )
+            .bar_height(),
+        )
+        .min(logical.height);
         let entity = self
             .app
             .world_mut()
@@ -541,9 +549,10 @@ impl Shell {
         };
         let bounds = Size::new(area.width.max(1.0), area.height.max(1.0));
         let at = Point::new(
-            viewport.x + area.x + (area.width - size.width) * 0.5,
-            viewport.y + area.y + (area.height - size.height) * 0.5,
+            area.x + (area.width - size.width) * 0.5,
+            area.y + (area.height - size.height) * 0.5,
         );
+        let canvas = Point::new(viewport.x + at.x, viewport.y + at.y);
         let states = TargetStates {
             activated: true,
             ..TargetStates::default()
@@ -562,7 +571,10 @@ impl Shell {
             },
         ));
         if !parented {
-            entity_mut.insert((CanvasRect(rect), LayoutRect(rect)));
+            entity_mut.insert((
+                CanvasRect(crate::geometry::Rect::from_size(size, canvas)),
+                LayoutRect(rect),
+            ));
         }
         let client_size = if parented {
             Size::new(0.0, 0.0)
@@ -1422,6 +1434,78 @@ mod tests {
 
     fn output_shell() -> (Shell, Entity) {
         shell_with_output_mode(Size::new(800.0, 600.0), Rect::new(0.0, 0.0, 800.0, 600.0))
+    }
+
+    #[test]
+    fn initial_configure_uses_output_local_targets_with_a_nonzero_viewport() {
+        let mut shell = shell();
+        let output = shell.spawn_output(
+            OutputInfo {
+                name: "test".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: true,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        shell.send(crate::policy::StageCmd::PanCanvas {
+            output,
+            delta: Point::new(37.0, 19.0),
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let window = shell.spawn_window();
+        let (_, _, at) = shell.initial_configure(window).expect("initial configure");
+        let target = shell.world().get::<TargetRect>(window).unwrap().0;
+        let canvas = shell.world().get::<CanvasRect>(window).unwrap().0;
+        let layout = shell.world().get::<LayoutRect>(window).unwrap().0;
+        let viewport = shell.world().get::<CanvasViewport>(output).unwrap();
+        assert_eq!(at, Point::new(target.x, target.y));
+        assert_eq!(layout, target);
+        assert_eq!(
+            canvas,
+            crate::geometry::Rect::new(
+                target.x + viewport.x,
+                target.y + viewport.y,
+                target.width,
+                target.height
+            )
+        );
+    }
+
+    #[test]
+    fn spawn_output_starts_with_the_top_bar_inset() {
+        let mut shell = shell();
+        let output = shell.spawn_output(
+            OutputInfo {
+                name: "internal".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: true,
+            },
+            OutputMode {
+                size_px: Size::new(800.0, 600.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        );
+        let area = shell.world().get::<WorkArea>(output).unwrap().0;
+        let density = crate::ui::Density::resolve(
+            &shell.world().resource::<crate::ShellConfig>().0,
+            true,
+            false,
+        );
+        assert_eq!(area.y, f64::from(density.bar_height()));
+        assert_eq!(area.height, 600.0 - f64::from(density.bar_height()));
     }
 
     fn shell_with_output_mode(size: Size, work_area: Rect) -> (Shell, Entity) {
@@ -2873,6 +2957,13 @@ mod tests {
             .world_mut()
             .entity_mut(window)
             .insert(WantsFullscreen(true));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
         shell.send(crate::policy::PointerAt {
             output,
             pos: Point::new(400.0, 3.0),
@@ -3951,6 +4042,120 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_single_entering_split_clears_the_fullscreen_request() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 400.0, 400.0));
+        let second = canvas_window(&mut shell, output, Rect::new(400.0, 0.0, 400.0, 400.0));
+        {
+            let world = shell.app.world_mut();
+            world.entity_mut(first).insert(WantsFullscreen(true));
+            world
+                .get_mut::<OutputStage>(output)
+                .unwrap()
+                .0
+                .activate_single(first);
+        }
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            shell.world().get::<WantsFullscreen>(first).is_some(),
+            "the single window should start with a fullscreen request"
+        );
+        let area = shell.world().get::<WorkArea>(output).unwrap().0;
+        assert_eq!(area.y, 0.0);
+
+        shell.send(crate::policy::StageCmd::Split {
+            output,
+            first,
+            second,
+            ratio: crate::stage::Ratio::ONE_HALF,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            shell.world().get::<WantsFullscreen>(first).is_none(),
+            "entering split must clear the stale fullscreen request"
+        );
+        let states = *shell.world().get::<TargetStates>(first).unwrap();
+        assert!(!states.fullscreen, "split window must not stay fullscreen");
+        let area = shell.world().get::<WorkArea>(output).unwrap().0;
+        assert!(
+            area.y > 0.0,
+            "the top bar must come back after leaving fullscreen"
+        );
+        assert!(matches!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Split { .. }
+        ));
+    }
+
+    #[test]
+    fn removed_fullscreen_request_reruns_layout() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 300.0, 200.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        shell
+            .app
+            .world_mut()
+            .entity_mut(window)
+            .insert(WantsFullscreen(true));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            shell
+                .world()
+                .get::<TargetStates>(window)
+                .unwrap()
+                .fullscreen
+        );
+
+        shell
+            .app
+            .world_mut()
+            .entity_mut(window)
+            .remove::<WantsFullscreen>();
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            !shell
+                .world()
+                .get::<TargetStates>(window)
+                .unwrap()
+                .fullscreen,
+            "removing WantsFullscreen must rerun layout and clear fullscreen state"
+        );
+        assert!(
+            shell.world().get::<WorkArea>(output).unwrap().0.y > 0.0,
+            "the top bar must return after the fullscreen request is removed"
+        );
+    }
+
+    #[test]
+    fn canvas_fullscreen_request_survives_the_startup_layout() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 300.0, 200.0));
+        shell
+            .app
+            .world_mut()
+            .entity_mut(window)
+            .insert(WantsFullscreen(true));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            shell.world().get::<WantsFullscreen>(window).is_some(),
+            "a first-frame fullscreen request must not be cleared on the canvas"
+        );
+        assert!(
+            shell
+                .world()
+                .get::<TargetStates>(window)
+                .unwrap()
+                .fullscreen
+        );
+    }
+
+    #[test]
     fn split_windows_get_tiled_edge_states() {
         let (mut shell, output) = output_shell();
         let first = canvas_window(&mut shell, output, Rect::new(40.0, 80.0, 340.0, 300.0));
@@ -3993,6 +4198,13 @@ mod tests {
             .world_mut()
             .entity_mut(window)
             .insert(WantsFullscreen(true));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         let full = shell.world().get::<WorkArea>(output).unwrap().0;
         assert_eq!(full.y, 0.0);
@@ -4003,6 +4215,13 @@ mod tests {
             .world_mut()
             .entity_mut(window)
             .insert(WantsFullscreen(false));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .focus_floating(window);
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         assert_eq!(shell.world().get::<WorkArea>(output).unwrap().0, inset);
 
@@ -4023,6 +4242,11 @@ mod tests {
             let world = shell.app.world_mut();
             world.get_mut::<ExclusiveZones>(output).unwrap().0 = Rect::new(0.0, 10.0, 800.0, 590.0);
             world.entity_mut(window).insert(WantsFullscreen(true));
+            world
+                .get_mut::<OutputStage>(output)
+                .unwrap()
+                .0
+                .activate_single(window);
         }
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         let area = shell.world().get::<WorkArea>(output).unwrap().0;
@@ -4113,17 +4337,26 @@ mod tests {
         let mut out = UpdateOutput::default();
         shell.update(&FrameInput::default(), &mut out);
         out.clear();
-        let surface = shell
+        shell
             .app
             .world_mut()
-            .spawn(crate::ui::UiSurface {
-                output,
-                kind: crate::ui::SurfaceKind::ControlCenter,
-                rect: Rect::new(0.0, 0.0, 320.0, 200.0),
-                density: crate::ui::Density::Compact,
-                opened_by: InputKind::Pointer,
+            .resource_mut::<crate::ControlCenter>()
+            .open = true;
+        shell.update(&FrameInput::default(), &mut out);
+        out.clear();
+        let surface = shell
+            .world()
+            .try_query::<(bevy_ecs::prelude::Entity, &crate::ui::UiSurface)>()
+            .and_then(|mut query| {
+                query
+                    .iter(shell.world())
+                    .find(|(_, surface)| {
+                        surface.output == output
+                            && surface.kind == crate::ui::SurfaceKind::ControlCenter
+                    })
+                    .map(|(entity, _)| entity)
             })
-            .id();
+            .expect("control center surface");
         shell.send(crate::time::TimerFired(TimerKey::UiRepaint(surface)));
         shell.update(&FrameInput::default(), &mut out);
         assert!(out.redraw.is_empty());
