@@ -40,6 +40,12 @@ pub(super) fn build_banner(
         .map(|config| config.0.clone())
         .unwrap_or_default();
     let density = nekoland_shell::ui::Density::resolve(&config, true, true);
+    let dark = state
+        .ui
+        .cache
+        .wallpaper_luma(&config.ui.wallpaper)
+        .is_none_or(|luma| luma < 140);
+    let theme = nekoland_ui::Theme::resolve(&config, dark);
     let width = nekoland_ui::BANNER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
     let height = nekoland_ui::banner_height(&notification, density);
     let view = BannerView {
@@ -57,12 +63,6 @@ pub(super) fn build_banner(
     config.ui.wallpaper.hash(&mut hasher);
     config.ui.wallpaper_color.hash(&mut hasher);
     let hash = hasher.finish();
-    let dark = state
-        .ui
-        .cache
-        .wallpaper_luma(&config.ui.wallpaper)
-        .is_none_or(|luma| luma < 140);
-    let theme = nekoland_ui::Theme::resolve(&config, dark);
     let entity = {
         let Nekoland {
             shell,
@@ -84,20 +84,6 @@ pub(super) fn build_banner(
             }
         }
     };
-    let bar_height = state
-        .ui
-        .rect(output)
-        .map(|rect| rect.height)
-        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
-    let rect = ShellRect::new(
-        (display_size.width - width as f64 - 8.0).max(0.0),
-        (bar_height + 8.0).min(display_size.height),
-        width as f64,
-        height.min(display_size.height as f32) as f64,
-    );
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.rect = rect;
-    }
     let input = BannerInput {
         view,
         hash,
@@ -106,6 +92,31 @@ pub(super) fn build_banner(
         theme,
     };
     refresh_banner(state, output, entity, &input);
+    let rect = state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(state.shell.world())
+                .find(|(_, surface)| {
+                    surface.output == output
+                        && surface.kind == nekoland_shell::ui::SurfaceKind::Banner
+                })
+                .map(|(_, surface)| surface.rect)
+        })
+        .unwrap_or_else(|| {
+            ShellRect::new(
+                (display_size.width - width as f64 - 8.0).max(0.0),
+                (nekoland_shell::ui::UiMetrics::of(density).bar_height as f64 + 8.0)
+                    .min(display_size.height),
+                width as f64,
+                height.min(display_size.height as f32) as f64,
+            )
+        });
+    if let Some(surface) = state.ui.surface_mut(entity) {
+        surface.rect = rect;
+    }
     banner_elements(state, entity, scale)
 }
 

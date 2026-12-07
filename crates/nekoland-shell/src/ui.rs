@@ -480,6 +480,7 @@ pub struct UiSurfaceState<'w> {
 pub fn sync_ui_surfaces(
     mut commands: Commands,
     state: UiSurfaceState,
+    mut redraw: ResMut<crate::ops::RedrawRequest>,
     outputs: Query<(Entity, &OutputMode)>,
     stages: Query<&OutputStage>,
     title_windows: Query<
@@ -515,7 +516,7 @@ pub fn sync_ui_surfaces(
             &title_window_infos,
         );
     }
-    apply_surface_diff(&mut commands, &surfaces, &desired);
+    apply_surface_diff(&mut commands, &surfaces, &desired, &mut redraw);
 }
 
 fn collect_output_infos(
@@ -591,6 +592,7 @@ struct SharedSurfaceState<'a> {
     osk: &'a crate::osk::Osk,
     system: &'a crate::system::SystemStatus,
     password: &'a UiPasswordDraft,
+    password_visible: bool,
     power_menu: &'a PowerMenu,
     banner: &'a crate::system::NotificationBanner,
 }
@@ -608,6 +610,7 @@ fn output_shared_state<'a>(state: &'a UiSurfaceState<'a>) -> SharedSurfaceState<
         osk: &state.osk,
         system: &state.system,
         password: &state.password,
+        password_visible: !state.password.key.is_empty(),
         power_menu: &state.power_menu,
         banner: &state.banner,
     }
@@ -648,6 +651,7 @@ fn push_output(
             osk: shared.osk,
             system: shared.system,
             password: shared.password,
+            password_visible: shared.password_visible,
             power_menu: shared.power_menu,
             reveal_visible,
             overview: info.overview,
@@ -701,6 +705,7 @@ struct OutputSurfaces<'a> {
     osk: &'a crate::osk::Osk,
     system: &'a crate::system::SystemStatus,
     password: &'a UiPasswordDraft,
+    password_visible: bool,
     power_menu: &'a PowerMenu,
     reveal_visible: bool,
     overview: bool,
@@ -805,11 +810,11 @@ fn push_control_center(
         return;
     }
     let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
-    let height = match panel.page {
-        crate::system::QuickPage::Main => 280.0,
-        crate::system::QuickPage::Network => 300.0,
-        crate::system::QuickPage::Bluetooth => 132.0,
-    };
+    let height = crate::ui::control_center_height(
+        panel.page,
+        state.system.network.networks.len(),
+        state.password_visible,
+    );
     desired.push((
         ctx.output,
         SurfaceKind::ControlCenter,
@@ -822,6 +827,22 @@ fn push_control_center(
         density,
         panel.opened_by,
     ));
+}
+
+pub fn control_center_height(
+    page: crate::system::QuickPage,
+    network_rows: usize,
+    password_visible: bool,
+) -> f64 {
+    match page {
+        crate::system::QuickPage::Main => 280.0,
+        crate::system::QuickPage::Network => {
+            let rows = network_rows.min(6) as f64;
+            let password = if password_visible { 96.0 } else { 0.0 };
+            12.0 + 36.0 + 44.0 + rows * 42.0 + password + 12.0
+        }
+        crate::system::QuickPage::Bluetooth => 132.0,
+    }
 }
 
 fn push_notification_center(
@@ -992,12 +1013,7 @@ fn push_banner(
     };
     let density = Density::resolve(ctx.config, ctx.touchscreen, notification.urgency < 2);
     let width = 360.0_f64.min((ctx.logical.width - 16.0).max(1.0));
-    let height = if notification.body.is_empty() {
-        58.0_f64
-    } else {
-        88.0
-    }
-    .min(ctx.logical.height);
+    let height = crate::ui::banner_height(notification);
     desired.push((
         ctx.output,
         SurfaceKind::Banner,
@@ -1014,6 +1030,22 @@ fn push_banner(
             InputKind::Pointer
         },
     ));
+}
+
+pub fn banner_height(notification: &crate::system::Notification) -> f64 {
+    let actions = if notification.actions.len() > 1 {
+        44.0
+    } else {
+        0.0
+    };
+    (58.0_f64
+        + if notification.body.is_empty() {
+            0.0
+        } else {
+            30.0
+        }
+        + actions)
+        .max(64.0)
 }
 
 fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
@@ -1067,6 +1099,7 @@ fn apply_surface_diff(
     commands: &mut Commands,
     surfaces: &Query<(Entity, &UiSurface)>,
     desired: &[SurfaceSpec],
+    redraw: &mut ResMut<crate::ops::RedrawRequest>,
 ) {
     let mut existing: Vec<(Entity, Entity, SurfaceKind)> = surfaces
         .iter()
@@ -1113,7 +1146,8 @@ fn apply_surface_diff(
             });
         }
     }
-    for (_, entity, _) in existing {
+    for (output, entity, _) in existing {
+        redraw.queue(output);
         commands.entity(entity).despawn();
     }
 }

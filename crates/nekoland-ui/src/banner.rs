@@ -28,19 +28,7 @@ impl Hash for BannerView {
 
 pub fn banner_height(notification: &Notification, density: Density) -> f32 {
     let _metrics = Metrics::of(density);
-    let actions = if notification.actions.len() > 1 {
-        44.0
-    } else {
-        0.0
-    };
-    (58.0_f32
-        + if notification.body.is_empty() {
-            0.0
-        } else {
-            30.0
-        }
-        + actions)
-        .max(64.0)
+    nekoland_shell::ui::banner_height(notification) as f32
 }
 
 pub fn paint_banner(

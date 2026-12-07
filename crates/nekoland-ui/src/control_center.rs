@@ -66,19 +66,11 @@ impl Hash for ControlCenterState {
 
 pub fn control_center_height(state: &ControlCenterState, density: Density) -> f32 {
     let _ = density;
-    match state.page {
-        QuickPage::Main => 280.0,
-        QuickPage::Network => {
-            let rows = state.system.network.networks.len().min(6) as f32;
-            let password = if state.password_ssid.is_some() {
-                96.0
-            } else {
-                0.0
-            };
-            12.0 + 36.0 + 44.0 + rows * 42.0 + password + 12.0
-        }
-        QuickPage::Bluetooth => 132.0,
-    }
+    nekoland_shell::ui::control_center_height(
+        state.page,
+        state.system.network.networks.len(),
+        state.password_ssid.is_some(),
+    ) as f32
 }
 
 pub fn paint_control_center(

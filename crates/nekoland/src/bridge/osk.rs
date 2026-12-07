@@ -127,8 +127,8 @@ fn ensure_osk_surface(
         }
     };
     let rect = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
+    crate::bridge::set_ui_rect(state, entity, rect);
     if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.rect = rect;
         surface.hit_rect = Some(keyboard);
     }
     Some(entity)

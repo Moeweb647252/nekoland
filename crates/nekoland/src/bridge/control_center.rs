@@ -1,5 +1,5 @@
 use super::*;
-use nekoland_ui::{CONTROL_CENTER_WIDTH, ControlCenterState, control_center_height};
+use nekoland_ui::{CONTROL_CENTER_WIDTH, ControlCenterState};
 use std::hash::{Hash, Hasher};
 
 pub(super) struct ControlCenterFrame {
@@ -47,18 +47,32 @@ pub(super) fn build_control_center(
         return None;
     }
     let input = control_center_input(state, output, display_size, scale, panel_state.progress);
+    let surface_rect = state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(state.shell.world())
+                .find(|(_, surface)| {
+                    surface.output == output
+                        && surface.kind == nekoland_shell::ui::SurfaceKind::ControlCenter
+                })
+                .map(|(_, surface)| surface.rect)
+        });
     let top_bar_height = state
         .ui
         .rect(output)
         .map(|rect| rect.height)
         .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(input.density).bar_height as f64);
     let target_y = top_bar_height + 4.0;
-    let rect = ShellRect::new(
+    let fallback = ShellRect::new(
         (display_size.width - CONTROL_CENTER_WIDTH as f64 - 8.0).max(0.0),
         target_y,
         CONTROL_CENTER_WIDTH as f64,
         input.view.height as f64,
     );
+    let rect = surface_rect.unwrap_or(fallback);
     let mut input = input;
     input.view_rect = rect;
     let entity = {
@@ -82,9 +96,6 @@ pub(super) fn build_control_center(
             }
         }
     };
-    if let Some(panel) = state.ui.surface_mut(entity) {
-        panel.rect = rect;
-    }
     refresh_control_center_texture(state, output, entity, &input);
     control_center_elements(state, entity, rect, display_size, scale, input.progress)
 }
@@ -162,7 +173,7 @@ fn control_center_input(
         password: draft.unwrap_or(password),
         focus: panel_state.focus,
     };
-    view.height = control_center_height(&view, density);
+    view.height = nekoland_ui::control_center_height(&view, density);
     let view_hash = control_center_view_hash(&config, &view, scale);
     let color = nekoland_ui::parse_hex_color(&config.ui.wallpaper_color)
         .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));

@@ -76,9 +76,7 @@ pub(super) fn build_power_dialog(
         }
     };
     let rect = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.rect = rect;
-    }
+    crate::bridge::set_ui_rect(state, entity, rect);
     refresh_power_dialog(
         state,
         output,

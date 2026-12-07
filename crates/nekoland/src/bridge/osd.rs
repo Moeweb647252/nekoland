@@ -113,9 +113,7 @@ pub(super) fn build_osd(
         280.0,
         height.min(display_size.height),
     );
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.rect = rect;
-    }
+    crate::bridge::set_ui_rect(state, entity, rect);
     refresh_osd_texture(state, output, entity, &input);
     osd_elements(state, entity, rect, scale)
 }
