@@ -100,31 +100,6 @@ pub fn update_focus(
     focus.set_if_neq(KeyboardFocus(next));
 }
 
-pub fn suspend_background(
-    lock: Res<crate::system::SessionLock>,
-    power: Res<crate::system::Power>,
-    windows: Query<Entity, (With<Window>, Without<Unmapped>)>,
-    mut states: Query<&mut TargetStates, With<Window>>,
-) {
-    let locked = lock.state != crate::system::LockState::Unlocked;
-    let screen_off = matches!(
-        power.state,
-        crate::system::PowerState::Off | crate::system::PowerState::Suspending
-    );
-    if !locked && !screen_off {
-        return;
-    }
-    for window in &windows {
-        let Some(mut window_states) = states.get_mut(window).ok() else {
-            continue;
-        };
-        window_states.set_if_neq(TargetStates {
-            suspended: true,
-            ..*window_states
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

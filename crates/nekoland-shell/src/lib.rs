@@ -210,9 +210,7 @@ fn add_update_systems(app: &mut App) {
                 .chain()
                 .in_set(PolicySet::Layout),
             policy::apply_stage_commands.in_set(PolicySet::Stage),
-            (focus::update_focus, focus::suspend_background)
-                .chain()
-                .in_set(PolicySet::Focus),
+            focus::update_focus.in_set(PolicySet::Focus),
             (
                 animation::advance_visual_animations,
                 policy::begin_foreground_animations,
