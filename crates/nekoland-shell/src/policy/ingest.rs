@@ -479,16 +479,26 @@ pub fn ingest_activity(
     }
 }
 
+type WindowQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static crate::components::ParentWindow>,
+        Option<&'static crate::components::OnOutput>,
+    ),
+    (
+        With<crate::components::Window>,
+        Without<bevy_ecs::resource::IsResource>,
+    ),
+>;
+
 pub fn ingest_client_messages(
     mut messages: MessageReader<ClientMsg>,
     mut stages: Query<&mut crate::components::OutputStage>,
     mut gestures: Query<&mut super::OutputGesture>,
     mut pointer: ResMut<super::PointerGestures>,
-    windows: Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: WindowQuery,
     rects: Query<&crate::components::LayoutRect>,
     mut stacking: Query<(Entity, &mut crate::components::Stacking)>,
     mut commands: Commands,
@@ -519,11 +529,7 @@ fn ingest_client_message(
     stages: &mut Query<&mut crate::components::OutputStage>,
     gestures: &mut Query<&mut super::OutputGesture>,
     pointer: &mut super::PointerGestures,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: &WindowQuery,
     stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
     commands: &mut Commands,
     stage_cmds: &mut MessageWriter<StageCmd>,
@@ -625,11 +631,7 @@ fn fullscreen_request(
     entity: Entity,
     fullscreen: bool,
     stages: &mut Query<&mut crate::components::OutputStage>,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: &WindowQuery,
     commands: &mut Commands,
 ) {
     if fullscreen
@@ -652,11 +654,7 @@ fn queue_client_gesture(
     window: Entity,
     source: super::GestureSource,
     kind: super::ClientGestureKind,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: &WindowQuery,
     gestures: &mut Query<&mut super::OutputGesture>,
     pointer: &mut super::PointerGestures,
 ) {
@@ -680,11 +678,7 @@ fn queue_client_gesture(
 fn mapped(
     entity: Entity,
     stages: &mut Query<&mut crate::components::OutputStage>,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: &WindowQuery,
     stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
     commands: &mut Commands,
 ) {
@@ -707,11 +701,7 @@ fn mapped(
 fn unmap(
     entity: Entity,
     stages: &mut Query<&mut crate::components::OutputStage>,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: &WindowQuery,
     commands: &mut Commands,
 ) {
     commands.entity(entity).insert(crate::components::Unmapped);
@@ -731,11 +721,7 @@ fn destroyed(
     stages: &mut Query<&mut crate::components::OutputStage>,
     gestures: &mut Query<&mut super::OutputGesture>,
     pointer: &mut super::PointerGestures,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: &WindowQuery,
     commands: &mut Commands,
 ) {
     for mut gesture in gestures {
@@ -801,11 +787,7 @@ fn set_modal(entity: Entity, modal: bool, commands: &mut Commands) {
 fn interacted_with(
     entity: Entity,
     stages: &mut Query<&mut crate::components::OutputStage>,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
+    windows: &WindowQuery,
     stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
 ) {
     let Some(root) = root_window(entity, windows) else {
@@ -832,14 +814,7 @@ fn interacted_with(
     }
 }
 
-fn root_window(
-    entity: Entity,
-    windows: &Query<(
-        Entity,
-        Option<&crate::components::ParentWindow>,
-        Option<&crate::components::OnOutput>,
-    )>,
-) -> Option<Entity> {
+fn root_window(entity: Entity, windows: &WindowQuery) -> Option<Entity> {
     windows.get(entity).ok()?;
     let mut root = entity;
     let limit = windows.iter().count();
