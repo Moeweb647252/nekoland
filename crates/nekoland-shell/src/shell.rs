@@ -4003,6 +4003,64 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_parent_restores_the_title_bar_surface() {
+        let (mut shell, output) = output_shell();
+        // A real toplevel gets its layout components from the first
+        // configure; build that state directly so the test focuses on the
+        // parent edge instead of the map sequence.
+        let parent = layout_window(
+            &mut shell,
+            output,
+            None,
+            Rect::new(40.0, 40.0, 500.0, 400.0),
+            None,
+        );
+        let child = layout_window(
+            &mut shell,
+            output,
+            Some(parent),
+            Rect::new(160.0, 140.0, 200.0, 150.0),
+            None,
+        );
+        shell
+            .app
+            .world_mut()
+            .entity_mut(child)
+            .insert((WantsDecoration::Server, Decoration::Server));
+        update_until_layout_idle(&mut shell);
+        assert!(
+            !has_title_bar(&shell, output, child),
+            "a parented window must not draw its own title bar"
+        );
+
+        shell
+            .app
+            .world_mut()
+            .entity_mut(child)
+            .remove::<ParentWindow>();
+        update_until_layout_idle(&mut shell);
+        assert!(
+            has_title_bar(&shell, output, child),
+            "clearing ParentWindow must bring the server title bar back"
+        );
+    }
+
+    fn has_title_bar(shell: &Shell, output: Entity, window: Entity) -> bool {
+        shell
+            .world()
+            .try_query::<(Entity, &crate::ui::UiSurface)>()
+            .is_some_and(|mut query| {
+                query.iter(shell.world()).any(|(_, surface)| {
+                    surface.output == output
+                        && matches!(
+                            surface.kind,
+                            crate::ui::SurfaceKind::TitleBar(candidate) if candidate == window
+                        )
+                })
+            })
+    }
+
+    #[test]
     fn control_center_close_settles_on_the_frame_clock() {
         let (mut shell, output) = output_shell();
         let mut out = UpdateOutput::default();

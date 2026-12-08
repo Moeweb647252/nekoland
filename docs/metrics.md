@@ -1235,6 +1235,23 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+### B-22 删除边沿补交 — 2026-12-08
+
+- 问题：`ui_surface_inputs_changed` 没监听 `RemovedComponents<ParentWindow>`。
+  子对话框清掉 parent 后不再算 `has_parent`，标题栏应该重新出现，但
+  `sync_ui_surfaces` 这一轮不会跑，标题栏会一直缺失到下一次无关变化。
+- 修法：run condition 增加 `removed_parents`，边沿触发同一轮同步。
+- 验证：新增 `clearing_a_parent_restores_the_title_bar_surface`；
+  去掉 `RemovedComponents<ParentWindow>` 时该测试失败，加上后通过。
+  `cargo test -p nekoland-shell --lib` 217 passed；`cargo clippy
+  -p nekoland-shell --all-targets -- -D warnings`、`cargo fmt --check`
+  通过。
+- 合理性：只加输入变化条件，不引入额外扫描；静止轮仍然不跑
+  `sync_ui_surfaces`。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，

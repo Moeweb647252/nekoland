@@ -400,6 +400,9 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
      空闲轮无 configure/redraw，最好批均 ≤10 µs）。
    - 新增 `shell::tests::ui_surface_sync_skips_idle_updates`：连续空闲 update
      不增加 `ui_surface_updates`，改输出模式后会增加。
+   - 收口复核补 `RemovedComponents<ParentWindow>`：清除子对话框的
+     `ParentWindow` 后标题栏必须当轮回来；新增
+     `clearing_a_parent_restores_the_title_bar_surface`，去掉该条件时失败。
    - `configure_export_waits_for_a_real_target_change` 增加未 mark 时重试、
      mark 后清掉 `ConfigurePending` 的断言。
    - m0 的真实时钟 timer 测试补 `avoid_minute_boundary()`，并把总注册数断言

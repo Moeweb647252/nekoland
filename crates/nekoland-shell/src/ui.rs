@@ -666,6 +666,7 @@ pub fn ui_surface_inputs_changed(
     unmapped: Query<Entity, Or<(Added<Unmapped>, Changed<Unmapped>)>>,
     removed_layouts: RemovedComponents<LayoutRect>,
     removed_outputs: RemovedComponents<OutputMode>,
+    removed_parents: RemovedComponents<ParentWindow>,
     removed_windows: RemovedComponents<OnOutput>,
     removed_unmapped: RemovedComponents<Unmapped>,
 ) -> bool {
@@ -692,6 +693,7 @@ pub fn ui_surface_inputs_changed(
         || !unmapped.is_empty()
         || !removed_layouts.is_empty()
         || !removed_outputs.is_empty()
+        || !removed_parents.is_empty()
         || !removed_windows.is_empty()
         || !removed_unmapped.is_empty()
 }
