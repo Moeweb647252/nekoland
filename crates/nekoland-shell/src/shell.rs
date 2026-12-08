@@ -655,11 +655,11 @@ impl Shell {
         if let Some(entity) = touch_on_ui_surface(world, output, point) {
             return TouchOwner::Ui(entity);
         }
-        if let Some(owner) = touch_on_window(world, output, point) {
-            return owner;
-        }
         if touch_on_divider(world, output, point) {
             return TouchOwner::Stage;
+        }
+        if let Some(owner) = touch_on_window(world, output, point) {
+            return owner;
         }
         if touch_on_layer(world, output, point, LayerLevel::Bottom)
             || touch_on_layer(world, output, point, LayerLevel::Background)
@@ -728,11 +728,11 @@ impl Shell {
         if let Some(entity) = touch_on_ui_surface(world, output, point) {
             return TouchOwner::Ui(entity);
         }
-        if let Some(owner) = touch_on_window(world, output, point) {
-            return owner;
-        }
         if touch_on_divider(world, output, point) {
             return TouchOwner::Stage;
+        }
+        if let Some(owner) = touch_on_window(world, output, point) {
+            return owner;
         }
         if touch_on_layer(world, output, point, LayerLevel::Bottom)
             || touch_on_layer(world, output, point, LayerLevel::Background)
@@ -2171,6 +2171,42 @@ mod tests {
             shell.pointer_owner(output, Point::new(350.0, 110.0)),
             TouchOwner::Client
         );
+    }
+
+    #[test]
+    fn split_divider_wins_over_the_windows_it_overlaps() {
+        let (mut shell, output) = output_shell();
+        let first = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 400.0, 600.0));
+        let second = canvas_window(&mut shell, output, Rect::new(412.0, 0.0, 388.0, 600.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .split(
+                first,
+                second,
+                crate::stage::Ratio::ONE_HALF,
+                Rect::new(0.0, 0.0, 800.0, 600.0),
+                |_| 0.0,
+            )
+            .unwrap();
+
+        // The divider hit area is +/-12 px around x=400, so it overlaps 12 px
+        // into the first window and 12 px past the gap into the second.
+        for x in [392.0, 400.0, 408.0] {
+            assert_eq!(
+                shell.touch_owner(output, Point::new(x, 300.0), 0),
+                TouchOwner::Stage,
+                "touch at {x} must drag the divider, not forward to the client"
+            );
+            assert_eq!(
+                shell.pointer_owner(output, Point::new(x, 300.0)),
+                TouchOwner::Stage,
+                "pointer at {x} must drag the divider, not forward to the client"
+            );
+        }
     }
 
     #[test]

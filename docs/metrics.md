@@ -1252,6 +1252,22 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+### 05 §3 分隔条命中顺序 — 2026-12-08
+
+- 问题：spec 05 §3 第 10 行把分屏分隔条排在窗口（第 11 行）之前，但
+  `touch_owner` / `pointer_owner` 都先调用 `touch_on_window`。分隔条的
+  命中范围是中线 ±12 px，会伸进两侧窗口矩形；重叠区里窗口先返回
+  `Client`，分隔条永远拖不动。
+- 修法：两张表里的 `touch_on_divider` 都移到 `touch_on_window` 之前；
+  标题栏本来就在 `touch_on_window` 内部按窗口层级判定，顺序不变。
+- 验证：新增 `shell::tests::split_divider_wins_over_the_windows_it_overlaps`，
+  在 x=392/400/408 三处断言 touch 和 pointer 都是 `TouchOwner::Stage`；
+  修复前 x=392 返回 `Client`。`cargo test -p nekoland-shell --lib`
+  218 passed；clippy、fmt 通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，
