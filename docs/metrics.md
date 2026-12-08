@@ -1206,6 +1206,18 @@ accept/read/flush 轮次不算空闲唤醒。
 - 真机：`10.2.0.9:22` 仍连接超时，最终产物尚未部署；设备在线后需要 scp 到
   `/opt/nekoland/bin/nekoland`，重启 tty 会话并核对 running 进程的 sha256。
 
+### B-10 回归补交后重新验收 — 2026-12-08
+
+- `cargo test --workspace -- --test-threads=1` 通过（32 个测试目标全部
+  `test result: ok`，shell 216 passed）；`cargo clippy --workspace
+  --all-targets -- -D warnings`、`cargo fmt --check` 通过。
+- aarch64 release 重新构建成功；产物 `98,894,240` bytes，sha256
+  `5e054ec7944075484f5d50d209bf03d37f7c1867fa5d06dc60e6d090658dedf1`。
+- 真机 `10.2.0.9` ping 100% 丢包、SSH 仍超时，产物尚未部署。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，
