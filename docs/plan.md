@@ -162,6 +162,14 @@
     在 `ClientMsg` 增加 `ImePopup { output, parent, rect, alive }`，
     由 `IngestSet` 维护 shell 侧的 popup 几何，供 05 §3 第 4 行命中。
     等用户确认后再写依赖它的代码；未确认前不动产品代码。
+  - 2026-12-08 收口复核另外修了两条已确认的可达 bug：`B-22` 的
+    `ui_surface_inputs_changed` 漏监听 `RemovedComponents<ParentWindow>`，
+    子对话框清掉 parent 后标题栏不会回来（`clearing_a_parent_restores_the_title_bar_surface`）；
+    以及 05 §3 第 10 行的分屏分隔条被窗口命中抢先，重叠区里拖不动
+    （`split_divider_wins_over_the_windows_it_overlaps`）。两条都补了
+    能复现失败的测试，修复后全 workspace 串行测试 32 个目标全绿、
+    clippy 和 fmt 通过；aarch64 release 产物
+    `sha256 4c3c811c…dfcc5` 已构建，真机仍离线未部署。
 
 ## 1. 前提
 
