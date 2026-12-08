@@ -3936,6 +3936,73 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_title_bar_queues_the_output_in_the_same_update() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 400.0, 300.0));
+        shell.sync_window(
+            window,
+            Some(output),
+            "test",
+            "test",
+            Some(Size::new(400.0, 300.0)),
+            None,
+            ParentChange::Keep,
+            Some(WantsDecoration::Server),
+            true,
+        );
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .try_query::<&crate::ui::UiSurface>()
+                .is_some_and(|mut query| {
+                    query.iter(shell.world()).any(|surface| {
+                        matches!(
+                            surface.kind,
+                            crate::ui::SurfaceKind::TitleBar(candidate) if candidate == window
+                        )
+                    })
+                }),
+            "server decoration must create a title bar surface"
+        );
+        out.clear();
+
+        shell.sync_window(
+            window,
+            Some(output),
+            "test",
+            "test",
+            Some(Size::new(400.0, 300.0)),
+            None,
+            ParentChange::Keep,
+            Some(WantsDecoration::Client),
+            true,
+        );
+        shell.update(&FrameInput::default(), &mut out);
+
+        assert!(
+            out.redraw.contains(&output),
+            "removing the title bar must queue its output: {:?}",
+            out.redraw
+        );
+        assert!(
+            shell
+                .world()
+                .try_query::<&crate::ui::UiSurface>()
+                .is_some_and(|mut query| {
+                    query.iter(shell.world()).all(|surface| {
+                        !matches!(
+                            surface.kind,
+                            crate::ui::SurfaceKind::TitleBar(candidate) if candidate == window
+                        )
+                    })
+                }),
+            "client decoration must remove the title bar surface"
+        );
+    }
+
+    #[test]
     fn control_center_close_settles_on_the_frame_clock() {
         let (mut shell, output) = output_shell();
         let mut out = UpdateOutput::default();

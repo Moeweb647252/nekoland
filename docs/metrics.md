@@ -1658,6 +1658,9 @@ accept/read/flush 轮次不算空闲唤醒。
   `turning_the_screen_off_reports_it_was_on`。
 - 测试：Control Center 截图 `target/test-artifacts/shared-painter-control-center.png`
   底部“声音”区域完整；`control_center_touch_uses_surface_local_coordinates` 通过。
+- B-10 补回归：`removing_a_title_bar_queues_the_output_in_the_same_update`
+  覆盖 deferred despawn 路径，断言 `Decoration::Server -> Client` 的同轮
+  `UpdateOutput.redraw` 包含该输出；此前只有实现、没有直接测试。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

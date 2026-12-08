@@ -208,6 +208,20 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
 **硬逻辑错误 → 意料外失误 → 设计不合理**。前两类全部修完并验证后，才进入第三类；
 第三类每条按「设计重构方案 → 方案审查 → 实施 → 验证 → 合理性评估 → 记录」执行。
 
+### 修复记录：B-10（意料外失误）
+
+1. **问题**：`sync_ui_surfaces` 用 deferred `Commands::despawn` 删除 `UiSurface`，
+   同轮 `Changed<UiSurface>` 看不到被删实体；`Decoration::Server -> Client` 删除
+   标题栏时没有其它 damage 兜底，旧像素会残留一帧。
+2. **修法**：`apply_surface_diff` 在删除 surface 之前直接
+   `redraw.queue(surface.output)`，让删除本身成为 damage 来源，不依赖变更检测。
+3. **验证**：新增
+   `shell::tests::removing_a_title_bar_queues_the_output_in_the_same_update`：
+   Server 装饰创建标题栏 surface，通过 `sync_window` 切到 Client 后，同一轮
+   `UpdateOutput.redraw` 包含该输出，且标题栏 surface 被删除。
+4. **合理性评估**：删除路径的 damage 现在由删除动作显式产生，和新增/修改路径
+   的 `Changed<UiSurface>` 分工明确；不引入额外查询或让 `Commands` 同步化。
+
 ### 设计项修复记录：B-02
 
 1. **重构方案**：`layout_work_areas` 不再每轮运行。新增
