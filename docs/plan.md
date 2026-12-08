@@ -145,10 +145,14 @@
     →实施→验证→合理性评估→记录”执行。REJECTED 和重复项不排期。
   - 2026-12-08 设计项全部收口：B-02、B-11、B-13、B-16、B-17、B-18、B-22、
     B-23、B-27、B-28、B-33、B-34 已逐项提交。B-17 的 bench 现在走
-    `Shell::update`，用 40 个带真实布局组件的窗口，断言空闲 update ≤10 µs；
-    B-34 的 N² 路径在 B-11 已由 `WindowTree` 消除，本轮补了 100 层链回归。
-    全 workspace 串行测试、clippy、fmt 和 aarch64 release 构建通过；真机
-    `10.2.0.9` 仍连接超时，最终产物尚未部署。
+    `Shell::update`，用 40 个已映射、已 `initial_configure`、已排版的窗口，
+    断言空闲 update ≤10 µs；B-34 的 N² 路径在 B-11 已由 `WindowTree` 消除，
+    本轮补了 100 层链回归。收口复核时又补了两处证据缺口：B-10 增加
+    “删除标题栏同轮 queue 输出”的回归测试；B-17 的 bench 原先只发
+    `Mapped`、没有布局组件，实测是空窗口，现改为真实映射/排版并加
+    “40 个窗口都有 `LayoutRect`、布局跑过、空闲轮无 configure/redraw”
+    的前置断言。全 workspace 串行测试、clippy、fmt 和 aarch64 release
+    构建通过；真机 `10.2.0.9` 仍连接超时，最终产物尚未部署。
 
 ## 1. 前提
 
