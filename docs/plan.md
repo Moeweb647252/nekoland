@@ -154,6 +154,15 @@
     的前置断言。全 workspace 串行测试、clippy、fmt 和 aarch64 release
     构建通过；真机 `10.2.0.9` 仍连接超时，最终产物尚未部署。
 
+  - 2026-12-08 收口复核发现 05 §3 第 4 行“输入法 popup”没有实现：IME popup
+    只在渲染和帧回调里出现，`touch_owner` / `pointer_owner` 完全看不到它，
+    第三根手指落在候选词上会被判成 `TakeOver`。修它需要 bin 把 popup 的
+    输出、父实体、输出本地矩形和存活状态报告给 shell，但 02 §4.1 的
+    `ClientMsg` 没有这条 Message。按 AGENTS.md §1 先单独提 spec：
+    在 `ClientMsg` 增加 `ImePopup { output, parent, rect, alive }`，
+    由 `IngestSet` 维护 shell 侧的 popup 几何，供 05 §3 第 4 行命中。
+    等用户确认后再写依赖它的代码；未确认前不动产品代码。
+
 ## 1. 前提
 
 **开发机**：一台 Debian 13 x86_64 的 QEMU 虚拟机，2026-11-29 的状态如下。
