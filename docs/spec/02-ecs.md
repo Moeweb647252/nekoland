@@ -181,6 +181,12 @@ pub enum ClientMsg {
     MoveRequest { window: Entity, source: GestureSource },  // xdg_toplevel.move，serial 已校验；source 是交出来的那个触点或指针（03 §2.2）
     ResizeRequest { window: Entity, source: GestureSource, edges: ResizeEdges },
     WindowMenuRequest { window: Entity, pos: Point },      // show_window_menu，pos 是窗口本地坐标
+    ImePopup {
+        output: Entity,
+        parent: Entity,
+        rect: Rect,        // 输出本地的逻辑矩形，popup 相对父 surface 的 location 已加上父的 LayoutRect 原点
+        alive: bool,
+    },                     // input-method-v2 popup 的出现、移动和消失。只有 shell 需要它做 05 §3 第 4 行的命中
 }
 
 pub struct OwnedTouch {           // 只有归合成器的触点才会写这条
