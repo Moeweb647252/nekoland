@@ -1129,7 +1129,7 @@ accept/read/flush 轮次不算空闲唤醒。
 - bench：`nekoland-shell/benches/update.rs` 改为 `Shell::update`，40 个窗口
   都通过 `spawn_window`/`sync_window` 带真实的 `TargetRect`、`LayoutRect`、
   `ClientSize`；20 批 × 200 次取最好批均，断言 ≤10 µs。
-  Criterion `[9.67, 9.83, 9.96] µs`，最好批均 ≤10 µs。
+  Criterion `[9.982, 9.983, 9.986] µs`，最好批均 ≤10 µs。
 - B-22：`sync_ui_surfaces` 由 `ui_surface_inputs_changed` 驱动，注册在
   PostUpdate 的 `PolicySet::Layout`；`LayoutStats.ui_surface_updates` 用于
   断言空闲不重扫。
@@ -1214,6 +1214,23 @@ accept/read/flush 轮次不算空闲唤醒。
 - aarch64 release 重新构建成功；产物 `98,894,240` bytes，sha256
   `5e054ec7944075484f5d50d209bf03d37f7c1867fa5d06dc60e6d090658dedf1`。
 - 真机 `10.2.0.9` ping 100% 丢包、SSH 仍超时，产物尚未部署。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+### B-17 bench 真实性补交 — 2026-12-08
+
+- 问题：bench 里的 40 个窗口只发 `Mapped`、没有 `initial_configure`，
+  实测时 `mapped && LayoutRect` 为 0；`layout_windows` 因
+  `Without<Unmapped>` 和缺少布局组件跳过所有窗口，9.8 µs 是空窗口数据。
+- 修法：bench 在首轮 `Shell::update` 后对每个窗口调用
+  `initial_configure`，再推进到连续两轮空闲（`layout_updates=0` 且无
+  configure/redraw）；测量前断言 40 个窗口都有 `LayoutRect`、布局确实跑过、
+  当前空闲轮不导出 configure/redraw。
+- 复测：`cargo bench -p nekoland-shell --bench update -- --quick`，
+  Criterion `[9.982, 9.983, 9.986] µs`，断言通过；`cargo clippy
+  -p nekoland-shell --all-targets -- -D warnings`、`cargo fmt --check`
+  通过。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

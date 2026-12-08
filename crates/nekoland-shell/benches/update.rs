@@ -1,3 +1,4 @@
+use bevy_ecs::entity::Entity;
 use criterion::{Criterion, criterion_group, criterion_main};
 use nekoland_shell::{
     FrameInput, Shell, UpdateOutput,
@@ -29,6 +30,7 @@ fn bench_shell() -> (Shell, UpdateOutput) {
         },
         Point::ZERO,
     );
+    let mut windows = Vec::new();
     for index in 0..40 {
         let window = shell.spawn_window();
         shell.sync_window(
@@ -42,10 +44,29 @@ fn bench_shell() -> (Shell, UpdateOutput) {
             None,
             true,
         );
+        shell.send(nekoland_shell::policy::ClientMsg::Mapped(window));
+        windows.push(window);
     }
     let mut out = UpdateOutput::default();
     let mut now = Duration::ZERO;
-    for _ in 0..16 {
+    // The first update consumes the queued `Mapped` messages.
+    now += Duration::from_millis(16);
+    shell.update(
+        &FrameInput {
+            now,
+            next_present: Vec::new(),
+        },
+        &mut out,
+    );
+    // Real clients get their first configure and layout components when the
+    // surface is mapped; mirror that before measuring idle updates.
+    for window in &windows {
+        shell
+            .initial_configure(*window)
+            .expect("initial configure for the bench window");
+    }
+    let mut idle_rounds = 0;
+    for _ in 0..32 {
         now += Duration::from_millis(16);
         shell.update(
             &FrameInput {
@@ -54,7 +75,44 @@ fn bench_shell() -> (Shell, UpdateOutput) {
             },
             &mut out,
         );
+        let stats = *shell.world().resource::<nekoland_shell::ops::LayoutStats>();
+        if stats.last_updates == 0 && out.configures.is_empty() && out.redraw.is_empty() {
+            idle_rounds += 1;
+            if idle_rounds == 2 {
+                break;
+            }
+        } else {
+            idle_rounds = 0;
+        }
     }
+    let world = shell.world();
+    let mapped = world
+        .try_query::<(
+            Entity,
+            &nekoland_shell::components::LayoutRect,
+            Option<&nekoland_shell::components::Unmapped>,
+        )>()
+        .map(|mut query| {
+            query
+                .iter(world)
+                .filter(|(_, _, unmapped)| unmapped.is_none())
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        mapped, 40,
+        "the bench must run with 40 mapped, laid-out windows"
+    );
+    assert!(
+        world
+            .get_resource::<nekoland_shell::ops::LayoutStats>()
+            .is_some_and(|stats| stats.max_updates > 0),
+        "the bench never ran layout_windows"
+    );
+    assert!(
+        out.configures.is_empty() && out.redraw.is_empty(),
+        "the idle bench round still exported configure/redraw work: {out:?}"
+    );
     (shell, out)
 }
 

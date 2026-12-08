@@ -376,8 +376,11 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
 1. **重构方案**：
    - B-17：bench 改为构造 `Shell`，通过 `spawn_output`/`spawn_window`/
      `sync_window` 建 40 个真实窗口（带 `TargetRect`、`LayoutRect`、
-     `ClientSize`、`SizeHints`），每轮走 `Shell::update`，并加 10 µs
-     预算断言（20 批 × 200 次取最好批均）。
+     `ClientSize`、`SizeHints`），发送 `Mapped` 并跑过首轮
+     `initial_configure`，再等布局收敛；每轮走 `Shell::update`，并加 10 µs
+     预算断言（20 批 × 200 次取最好批均）。bench 还断言 40 个窗口全部
+     映射且有 `LayoutRect`、`layout_windows` 至少跑过一次、测量前的空闲轮
+     不导出 configure/redraw。
    - B-22：`sync_ui_surfaces` 加 `ui_surface_inputs_changed` run condition，
      放到 PostUpdate 的 `PolicySet::Layout` 阶段；`LayoutStats` 增加
      `ui_surface_updates` 供测试观察。
@@ -393,7 +396,8 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
    `ThumbnailRect`，不再每帧对全部窗口排 remove 命令。
 4. **验证**：
    - `cargo bench -p nekoland-shell --bench update -- --quick`：断言通过，
-     Criterion `[9.67, 9.83, 9.96] µs`（40 个真实窗口，最好批均 ≤10 µs）。
+     Criterion `[9.982, 9.983, 9.986] µs`（40 个已映射、已排版的真实窗口，
+     空闲轮无 configure/redraw，最好批均 ≤10 µs）。
    - 新增 `shell::tests::ui_surface_sync_skips_idle_updates`：连续空闲 update
      不增加 `ui_surface_updates`，改输出模式后会增加。
    - `configure_export_waits_for_a_real_target_change` 增加未 mark 时重试、
