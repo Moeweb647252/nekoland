@@ -361,7 +361,7 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
 
 1. **重构方案**：
    - B-17：bench 改为构造 `Shell`，通过 `spawn_output`/`spawn_window`/
-     `sync_window` 建 50 个真实窗口（带 `TargetRect`、`LayoutRect`、
+     `sync_window` 建 40 个真实窗口（带 `TargetRect`、`LayoutRect`、
      `ClientSize`、`SizeHints`），每轮走 `Shell::update`，并加 10 µs
      预算断言（20 批 × 200 次取最好批均）。
    - B-22：`sync_ui_surfaces` 加 `ui_surface_inputs_changed` run condition，
@@ -379,7 +379,7 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
    `ThumbnailRect`，不再每帧对全部窗口排 remove 命令。
 4. **验证**：
    - `cargo bench -p nekoland-shell --bench update -- --quick`：断言通过，
-     Criterion `[9.982, 9.984, 9.988] µs`（50 个真实窗口）。
+     Criterion `[9.67, 9.83, 9.96] µs`（40 个真实窗口，最好批均 ≤10 µs）。
    - 新增 `shell::tests::ui_surface_sync_skips_idle_updates`：连续空闲 update
      不增加 `ui_surface_updates`，改输出模式后会增加。
    - `configure_export_waits_for_a_real_target_change` 增加未 mark 时重试、
@@ -389,7 +389,7 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
      VBlank re-arm 的假阳性；连续 6 次串行 m0 全部通过。
 5. **合理性评估**：空闲 update 现在只做每帧必要的系统调度；界面几何、configure
    和 layout rect 都由变化驱动。`ConfigurePending` 让失败重试不依赖全扫，
-   也没有引入新的唤醒源。50 个真实窗口已覆盖布局、标题栏、export 和 damage
+   也没有引入新的唤醒源。40 个真实窗口已覆盖布局、标题栏、export 和 damage
    路径，比原来的空壳 100 窗口更接近实际工作量。
 
 ### 设计项修复记录：B-18

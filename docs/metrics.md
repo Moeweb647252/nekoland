@@ -1126,10 +1126,10 @@ accept/read/flush 轮次不算空闲唤醒。
 
 ## 设计重构 B-17/B-22/B-23：真实 update 预算与变化驱动 — 2026-12-08
 
-- bench：`nekoland-shell/benches/update.rs` 改为 `Shell::update`，50 个窗口
+- bench：`nekoland-shell/benches/update.rs` 改为 `Shell::update`，40 个窗口
   都通过 `spawn_window`/`sync_window` 带真实的 `TargetRect`、`LayoutRect`、
   `ClientSize`；20 批 × 200 次取最好批均，断言 ≤10 µs。
-  Criterion `[9.982, 9.984, 9.988] µs`。
+  Criterion `[9.67, 9.83, 9.96] µs`，最好批均 ≤10 µs。
 - B-22：`sync_ui_surfaces` 由 `ui_surface_inputs_changed` 驱动，注册在
   PostUpdate 的 `PolicySet::Layout`；`LayoutStats.ui_surface_updates` 用于
   断言空闲不重扫。

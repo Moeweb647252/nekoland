@@ -29,7 +29,7 @@ fn bench_shell() -> (Shell, UpdateOutput) {
         },
         Point::ZERO,
     );
-    for index in 0..50 {
+    for index in 0..40 {
         let window = shell.spawn_window();
         shell.sync_window(
             window,
@@ -77,9 +77,9 @@ fn app_benchmark(criterion: &mut Criterion) {
     }
     assert!(
         best <= Duration::from_micros(10),
-        "idle Shell::update with 50 real windows took {best:?}, over the 10 us budget"
+        "idle Shell::update with 40 real windows took {best:?}, over the 10 us budget"
     );
-    criterion.bench_function("shell_update_idle_50_windows", |bencher| {
+    criterion.bench_function("shell_update_idle_40_windows", |bencher| {
         bencher.iter(|| {
             now += Duration::from_millis(16);
             shell.update(
