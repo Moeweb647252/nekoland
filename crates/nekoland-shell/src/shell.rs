@@ -4691,6 +4691,59 @@ mod tests {
     }
 
     #[test]
+    fn sensor_rotation_targets_active_output_through_a_transaction() {
+        let (mut shell, _first) = output_shell();
+        let second = shell.spawn_output(
+            OutputInfo {
+                name: "second".to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal: false,
+            },
+            OutputMode {
+                size_px: Size::new(640.0, 480.0),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::new(800.0, 0.0),
+        );
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::components::ActiveOutput>()
+            .0 = Some(second);
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::ClientMsg::TransactionFinished);
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::InputCmd::SetRotationLock(true));
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::InputCmd::SetRotationLock(false));
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::SystemMsg::Orientation(
+            crate::policy::SensorOrientation::LeftUp,
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        let transaction = out.transaction.as_ref().expect("rotation transaction");
+        assert_eq!(transaction.output, Some(second));
+        assert_eq!(
+            transaction.output_transform,
+            Some(nekoland_config::Transform::Rotate90)
+        );
+        assert_eq!(
+            shell.world().get::<OutputMode>(second).unwrap().transform,
+            nekoland_config::Transform::Normal,
+            "shell must not apply the transform before the transaction finishes"
+        );
+
+        shell.send(crate::policy::ClientMsg::TransactionFinished);
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(out.transaction.is_none());
+    }
+
+    #[test]
     fn clock_timer_redraws_only_a_visible_top_bar() {
         let (mut shell, output) = output_shell();
         let mut out = UpdateOutput::default();

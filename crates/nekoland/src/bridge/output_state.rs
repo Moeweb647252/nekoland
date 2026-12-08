@@ -86,6 +86,14 @@ impl Nekoland {
         else {
             return;
         };
+        if self
+            .transaction
+            .transactions
+            .active()
+            .is_some_and(|active| active.output == change.entity && active.transform.is_some())
+        {
+            return;
+        }
         if let Some(transform) = change.transform
             && current.transform != transform
         {

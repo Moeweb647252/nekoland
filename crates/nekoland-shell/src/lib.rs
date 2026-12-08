@@ -206,6 +206,7 @@ fn add_update_systems(app: &mut App) {
         bevy_app::Update,
         (
             (
+                policy::apply_rotation.run_if(policy::rotation_needs_application),
                 policy::derive_decorations,
                 policy::clear_stale_fullscreen,
                 policy::apply_layout_commands,

@@ -58,52 +58,6 @@ pub(super) fn inject_sensor(
     command: nekoland_ipc::SensorCommand,
 ) -> Result<(), String> {
     let nekoland_ipc::SensorCommand::Orientation { value } = command;
-    let mut rotation = *state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::Rotation>()
-        .unwrap_or(&nekoland_shell::Rotation::default());
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.rotation.clone())
-        .unwrap_or_default();
-    let power_on = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .is_none_or(|power| {
-            matches!(
-                power.state,
-                nekoland_shell::system::PowerState::Active
-                    | nekoland_shell::system::PowerState::Dimmed
-            )
-        });
-    if !config.applies_sensor() || rotation.locked || !power_on {
-        return Ok(());
-    }
-    rotation.sensor = match value {
-        nekoland_ipc::SensorOrientation::Normal => Some(nekoland_config::Transform::Normal),
-        nekoland_ipc::SensorOrientation::BottomUp => Some(nekoland_config::Transform::Rotate180),
-        nekoland_ipc::SensorOrientation::LeftUp => Some(nekoland_config::Transform::Rotate90),
-        nekoland_ipc::SensorOrientation::RightUp => Some(nekoland_config::Transform::Rotate270),
-        nekoland_ipc::SensorOrientation::Undefined => rotation.sensor,
-    };
-    if !rotation.locked
-        && let Some(target) = rotation.sensor
-        && let Some((name, _)) = state.outputs.output_entities.iter().next()
-    {
-        let name = name.clone();
-        let transform = match target {
-            nekoland_config::Transform::Normal => nekoland_ipc::TransformArg::Normal,
-            nekoland_config::Transform::Rotate90 => nekoland_ipc::TransformArg::Rotate90,
-            nekoland_config::Transform::Rotate180 => nekoland_ipc::TransformArg::Rotate180,
-            nekoland_config::Transform::Rotate270 => nekoland_ipc::TransformArg::Rotate270,
-            _ => nekoland_ipc::TransformArg::Normal,
-        };
-        rotate_output(state, &name, transform)?;
-    }
     state
         .shell
         .send(nekoland_shell::policy::SystemMsg::Orientation(

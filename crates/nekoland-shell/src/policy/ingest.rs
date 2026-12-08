@@ -125,10 +125,15 @@ pub fn ingest_power_messages(
 pub fn ingest_config_messages(
     mut messages: MessageReader<SystemMsg>,
     mut config: ResMut<crate::ShellConfig>,
+    mut rotation: ResMut<crate::components::Rotation>,
 ) {
     for message in messages.read() {
         if let SystemMsg::ConfigReloaded(next) = message {
             config.set_if_neq(crate::ShellConfig(next.clone()));
+            rotation.set_if_neq(crate::components::Rotation {
+                auto: next.rotation.applies_sensor(),
+                ..*rotation
+            });
         }
     }
 }

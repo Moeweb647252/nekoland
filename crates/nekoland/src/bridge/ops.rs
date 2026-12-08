@@ -1,6 +1,16 @@
 use super::*;
 
 pub(crate) fn apply_update(state: &mut Nekoland) {
+    if let Some(transaction) = state.shell_out.transaction.as_ref()
+        && let Some(output) = transaction.output
+        && transaction.output_transform.is_some()
+    {
+        for change in &mut state.shell_out.outputs {
+            if change.entity == output {
+                change.transform = None;
+            }
+        }
+    }
     if let Some(transaction) = state.shell_out.transaction.take()
         && let Some(output) = transaction.output
     {

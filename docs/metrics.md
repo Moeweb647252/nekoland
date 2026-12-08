@@ -1158,6 +1158,22 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 设计重构 B-33：旋转决策归 shell — 2026-12-08
+
+- 方案：`inject_sensor` 只发 `SystemMsg::Orientation`；shell 的
+  `apply_rotation` 使用 `ActiveOutput`（无效时回退第一个输出），把
+  `Rotation.target` 写成 `PendingTransaction.output_transform`，事务完成后再
+  应用输出变换。`apply_update` 在开始带 transform 的事务时清掉同输出排队中的
+  旧 `OutputChange.transform`，避免旧旋转覆盖新 transform；
+  `apply_output_change` 在事务进行中也不应用旧 transform。
+- 验证：新增
+  `sensor_rotation_targets_active_output_through_a_transaction`（双输出，
+  事务完成前 `OutputMode` 不变）；m5 两个真实 D-Bus 旋转测试通过；
+  10 µs bench 仍为 `[9.932, 9.933, 9.934] µs`。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，

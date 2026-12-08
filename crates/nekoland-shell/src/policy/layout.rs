@@ -18,6 +18,61 @@ use crate::{
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LayoutRectDirty(pub bool);
 
+pub fn rotation_needs_application(
+    rotation: Res<crate::components::Rotation>,
+    active: Res<crate::components::ActiveOutput>,
+    power: Res<crate::system::Power>,
+    transaction: Res<crate::ops::PendingTransaction>,
+) -> bool {
+    (rotation.is_changed() || active.is_changed() || power.is_changed() || transaction.is_changed())
+        && rotation.target.is_some()
+        && !rotation.locked
+        && rotation.auto
+        && transaction.reason.is_none()
+        && matches!(
+            power.state,
+            crate::system::PowerState::Active | crate::system::PowerState::Dimmed
+        )
+}
+
+pub fn apply_rotation(
+    rotation: Res<crate::components::Rotation>,
+    active: Res<crate::components::ActiveOutput>,
+    power: Res<crate::system::Power>,
+    outputs: Query<(Entity, &OutputMode)>,
+    mut transaction: ResMut<crate::ops::PendingTransaction>,
+) {
+    if transaction.reason.is_some()
+        || rotation.locked
+        || !rotation.auto
+        || !matches!(
+            power.state,
+            crate::system::PowerState::Active | crate::system::PowerState::Dimmed
+        )
+    {
+        return;
+    }
+    let Some(target) = rotation.target else {
+        return;
+    };
+    let output = active
+        .0
+        .filter(|entity| outputs.get(*entity).is_ok())
+        .or_else(|| outputs.iter().next().map(|(entity, _)| entity));
+    let Some(output) = output else {
+        return;
+    };
+    let Ok((_, mode)) = outputs.get(output) else {
+        return;
+    };
+    if mode.transform == target {
+        return;
+    }
+    transaction.reason = Some("rotation".to_owned());
+    transaction.output = Some(output);
+    transaction.output_transform = Some(target);
+}
+
 pub fn window_layout_changed(
     stages: Query<Entity, Changed<OutputStage>>,
     viewports: Query<Entity, Changed<CanvasViewport>>,

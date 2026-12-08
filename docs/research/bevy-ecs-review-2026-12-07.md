@@ -414,6 +414,32 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
 5. **合理性评估**：多输出时一块屏的电源框、气泡或切换器不再触发另一块屏的
    完整 `prepare_frame`；全局界面按实际 surface 分发，也不依赖“主输出”假设。
 
+### 设计项修复记录：B-33
+
+1. **重构方案**：bin 的 `inject_sensor` 只把 IPC/D-Bus 方向报告成
+   `SystemMsg::Orientation`，不再读 `Rotation`/`Power`/`ShellConfig`，也不再
+   `rotate_output`。shell 的 `apply_rotation` 在 `PolicySet::Layout` 里选择
+   `ActiveOutput`（无效时回退第一个输出），把 `Rotation.target` 写成
+   `PendingTransaction { output_transform }`；输出变换由事务完成后再应用。
+2. **方案审查**：旋转必须和其他布局变化共用同一个事务，否则输出先变、
+   窗口后 configure，单输出也会闪。事务已完成/进行中时不能直接改
+   `OutputMode`；`apply_rotation` 只在没有活动事务时发起，并用
+   `rotation_needs_application` run condition 避免空闲帧调度。配置热重载时
+   同步更新 `Rotation.auto`，保持原来 bin 每次读配置的行为。
+3. **实施**：`inject_sensor` 精简为只发 Message；新增 shell `apply_rotation`
+   和 run condition。`apply_update` 在开始带 transform 的事务时，清掉同一输出
+   已排队但过时的 `OutputChange.transform`，让新事务的 transform 优先；
+   `apply_output_change` 在事务进行中也不再应用旧 transform。scale 变化保留。
+4. **验证**：新增
+   `sensor_rotation_targets_active_output_through_a_transaction`：
+   双输出、`ActiveOutput=second` 时方向改变产生指向 second 的 Rotate90
+   事务，事务完成前 `OutputMode.transform` 不变；m5
+   `private_dbus_orientation_rotates_output` 和
+   `rotation_lock_stops_orientation_and_releases_sensor` 通过。
+5. **合理性评估**：旋转决策和输出选择都在 shell，bin 只报告传感器事实；
+   输出变换和窗口 configure 在同一事务里完成，旧输出变化不会再反过来
+   覆盖新旋转。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |
