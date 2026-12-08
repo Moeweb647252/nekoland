@@ -1268,6 +1268,24 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+### 收口复验 — 2026-12-08
+
+- 全量：`cargo test --workspace -- --test-threads=1` 通过，32 个测试目标
+  全部 `test result: ok`（shell 218 passed）。
+- `cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo fmt --check` 通过。
+- aarch64 release 重新构建：
+  `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+  PKG_CONFIG_ALLOW_CROSS=1
+  PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig
+  cargo build --release --target aarch64-unknown-linux-gnu -p nekoland`
+  成功；产物 `98,882,872` bytes，sha256
+  `4c3c811c7f576d7d7a8553a970c1fba7c0329e7e3ce8140d50f0d5d6386dfcc5`。
+- 真机 `10.2.0.9` 仍 ping 100% 丢包、SSH 22 端口超时，产物尚未部署。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，
