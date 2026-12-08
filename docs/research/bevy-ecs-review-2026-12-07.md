@@ -440,6 +440,22 @@ Bevy 读写行为，因此只做“是否遗漏 Bevy 触点”的核对，不把
    输出变换和窗口 configure 在同一事务里完成，旧输出变化不会再反过来
    覆盖新旋转。
 
+### 设计项修复记录：B-34
+
+1. **重构方案**：B-11 已经新增只读 `WindowTree`，`Shell::visible_window_order`
+   和 `touch_on_window` 都改为一次建树后遍历；不再对每个根递归新建查询或
+   全表扫 `ParentWindow`。
+2. **方案审查**：确认 bridge/render、frame 和已删除的 `push_window_tree` 路径
+   都走 `Shell::visible_window_order`，没有残留的每节点查询；`WindowTree::build`
+   本身是一次 O(W) 扫描，之后是 O(W + E) 的 DFS。
+3. **实施**：本轮不需要改产品代码，只补回归测试。
+4. **验证**：新增
+   `shell::tests::visible_order_walks_a_deep_child_chain_once`：100 层
+   `ParentWindow` 链一次返回完整顺序且不重复；B-11 的树测试和窗口顺序/命中
+   测试继续通过。
+5. **合理性评估**：可见顺序、焦点、触摸命中共用同一棵树；最坏复杂度从
+   Θ(W²) 降到 Θ(W + E)。没有跨帧缓存，窗口变化仍然即时可见。
+
 | 主类 | ID | 主因 | 备注 |
 |---|---|---|---|
 | 硬逻辑错误 | B-01 | `window_layout_changed` 漏掉 `Changed<TargetStates>` 和组件移除，布局可能不重跑 | 与 B-31 的脏标记问题相邻，但这里直接导致布局停顿 |

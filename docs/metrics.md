@@ -1174,6 +1174,19 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 设计重构 B-34：可见顺序复用窗口树 — 2026-12-08
+
+- B-11 的 `WindowTree` 已经替换 `visible_window_order` 和 `touch_on_window`
+  里的逐根查询/全表扫；本轮核对没有残留的每节点查询，只补回归测试。
+- 验证：新增 `visible_order_walks_a_deep_child_chain_once`：100 层
+  `ParentWindow` 链一次返回完整、无重复的顺序；窗口顺序、焦点、触摸命中测试
+  继续通过。
+- 合理性：可见顺序、焦点和命中共用同一棵树，最坏复杂度从 Θ(W²) 降为
+  Θ(W + E)，不引入跨帧缓存。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，

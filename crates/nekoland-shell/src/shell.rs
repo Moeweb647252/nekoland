@@ -1627,6 +1627,28 @@ mod tests {
     }
 
     #[test]
+    fn visible_order_walks_a_deep_child_chain_once() {
+        let (mut shell, output) = output_shell();
+        let mut chain = Vec::new();
+        let mut parent = None;
+        for _ in 0..100 {
+            let window = canvas_window(&mut shell, output, Rect::new(10.0, 10.0, 200.0, 150.0));
+            if let Some(parent) = parent {
+                shell
+                    .app
+                    .world_mut()
+                    .entity_mut(window)
+                    .insert(ParentWindow(parent));
+            }
+            parent = Some(window);
+            chain.push(window);
+        }
+        let order = shell.visible_window_order(output);
+        assert_eq!(order.len(), chain.len());
+        assert_eq!(order, chain);
+    }
+
+    #[test]
     fn single_and_split_hit_trees_include_descendants() {
         for split in [false, true] {
             let (mut shell, output) = output_shell();
