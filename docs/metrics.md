@@ -1187,6 +1187,25 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 设计项收口验证 — 2026-12-08
+
+- 全量：`cargo test --workspace -- --test-threads=1` 通过（m0 18、m2 29、
+  m3 30、m4 8、m5 28、m6 14、u0 4、shell 215，其余 crate 单测和 doc-test
+  均通过）；`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo fmt --check` 通过。
+- 预算：`cargo bench -p nekoland-shell --bench update -- --quick` 的
+  `shell_update_idle_40_windows` 最好批均约 `9.67–9.96 µs`，10 µs 断言通过；
+  bench 使用真实的 `TargetRect`/`LayoutRect`/`ClientSize` 和 `Shell::update`。
+- aarch64 release：
+  `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+  PKG_CONFIG_ALLOW_CROSS=1
+  PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig
+  cargo build --release --target aarch64-unknown-linux-gnu -p nekoland`
+  成功；未 strip 的产物 `98,894,240` bytes，sha256
+  `c1df246ce6e329ee6592e91198bcb2578d07e511dd28a14ef6518032d9060c70`。
+- 真机：`10.2.0.9:22` 仍连接超时，最终产物尚未部署；设备在线后需要 scp 到
+  `/opt/nekoland/bin/nekoland`，重启 tty 会话并核对 running 进程的 sha256。
+
 ## 设计重构 F-24：ParentWindow 子树随根迁移 — 2026-12-07
 
 - 目标：根窗口通过 `MoveToOutput` 换输出，或旧输出被拔出需要迁移窗口时，
