@@ -2104,3 +2104,17 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-16 — 2026-12-09
+
+- 不追踪悬停的界面块（ControlCenter、NotificationCenter、Launchpad、
+  WindowList 之外的 OSK 等）在无按键/触点按下时收到纯 `PointerMoved`
+  直接丢弃，不标 `dirty`、不排队重画。按表面记录 `tracks_hover`
+  （TopBar、TitleBar、Menu、WindowList 为真）和 `pointer_pressed`。
+- 验证：新增 `control_center_ignores_pointer_motion_without_press`，
+  打开控制中心后连续 20 次指针移动，`egui_paints` 中 ControlCenter
+  的重画数保持不变；`cargo clippy --workspace --all-targets
+  -- -D warnings` 通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

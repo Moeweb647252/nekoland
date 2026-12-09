@@ -62,6 +62,16 @@ pub struct SurfaceStats {
     pub pixels: (u32, u32),
 }
 
+pub fn surface_tracks_hover(kind: SurfaceKind) -> bool {
+    matches!(
+        kind,
+        SurfaceKind::TopBar
+            | SurfaceKind::TitleBar(_)
+            | SurfaceKind::Menu(_)
+            | SurfaceKind::WindowList
+    )
+}
+
 impl Default for RenderedSurface {
     fn default() -> Self {
         Self {
@@ -90,6 +100,10 @@ pub struct SurfaceRuntime {
     pub hit_rect: Option<Rect>,
     pub density: Density,
     pub opened_by: InputKind,
+    /// True for blocks that paint a hover state (top bar, title bar, menu,
+    /// window list). Other blocks ignore `PointerMoved` when nothing is pressed.
+    pub tracks_hover: bool,
+    pub pointer_pressed: bool,
     events: Vec<egui::Event>,
     last_input: InputKind,
     pub launchpad_drag: nekoland_ui::LaunchpadDrag,
@@ -121,6 +135,10 @@ impl SurfaceRuntime {
 
     pub fn has_input(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    pub fn set_tracks_hover(&mut self, tracks_hover: bool) {
+        self.tracks_hover = tracks_hover;
     }
 
     pub fn events_mut(&mut self) -> &mut Vec<egui::Event> {
@@ -261,6 +279,8 @@ impl UiRuntime {
                 hit_rect: None,
                 density: surface.density,
                 opened_by: surface.opened_by,
+                tracks_hover: surface_tracks_hover(surface.kind),
+                pointer_pressed: false,
                 events: Vec::new(),
                 last_input: InputKind::Touch,
                 launchpad_drag: nekoland_ui::LaunchpadDrag::default(),
@@ -428,8 +448,21 @@ impl UiRuntime {
         let Some(surface) = self.surfaces.get_mut(&entity) else {
             return false;
         };
+        let events: Vec<egui::Event> = events.into_iter().collect();
+        let only_pointer_moved = !surface.tracks_hover
+            && !surface.pointer_pressed
+            && !events.is_empty()
+            && events
+                .iter()
+                .all(|event| matches!(event, egui::Event::PointerMoved(_)));
+        if only_pointer_moved {
+            return false;
+        }
         let mut any = false;
         for event in events {
+            if let egui::Event::PointerButton { pressed, .. } = event {
+                surface.pointer_pressed = pressed;
+            }
             any = true;
             surface.events.push(event);
         }
@@ -881,6 +914,8 @@ mod tests {
                 hit_rect: None,
                 density: Density::Comfortable,
                 opened_by: InputKind::Touch,
+                tracks_hover: true,
+                pointer_pressed: false,
                 events: Vec::new(),
                 last_input: InputKind::Pointer,
                 launchpad_drag: nekoland_ui::LaunchpadDrag::default(),
@@ -903,6 +938,8 @@ mod tests {
                 hit_rect: None,
                 density: Density::Comfortable,
                 opened_by: InputKind::Pointer,
+                tracks_hover: false,
+                pointer_pressed: false,
                 events: Vec::new(),
                 last_input: InputKind::Touch,
                 launchpad_drag: nekoland_ui::LaunchpadDrag::default(),

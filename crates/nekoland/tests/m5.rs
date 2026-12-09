@@ -274,6 +274,65 @@ fn control_center_touch_uses_surface_local_coordinates() {
 }
 
 #[test]
+fn control_center_ignores_pointer_motion_without_press() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Down {
+                slot: 0,
+                x: 200.0,
+                y: 2.0,
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
+                slot: 0,
+                x: 200.0,
+                y: 200.0,
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Up { slot: 0 }),
+        ))
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    let panel = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"] == "ControlCenter")
+        })
+        .expect("control center surface");
+    let start = egui_paint_count(&dump, "ControlCenter").expect("control center paint count");
+    let panel_rect = &panel["rect"];
+    let inside_x = panel_rect["x"].as_f64().unwrap() + panel_rect["width"].as_f64().unwrap() * 0.5;
+    let inside_y = panel_rect["y"].as_f64().unwrap() + panel_rect["height"].as_f64().unwrap() * 0.5;
+    for step in 0..20 {
+        let x = inside_x + (step % 4) as f64 * 4.0;
+        let y = inside_y + (step / 4) as f64 * 4.0;
+        pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+        compositor.clock_advance(16).unwrap();
+    }
+    let after = compositor.dump().unwrap();
+    assert_eq!(
+        egui_paint_count(&after, "ControlCenter"),
+        Some(start),
+        "pointer moves over a non-hover panel repainted egui: {after:#?}"
+    );
+}
+
+#[test]
 fn clock_opens_notification_center_and_touch_reaches_its_controls() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let dump = wait_for_json(&compositor, |dump| {
