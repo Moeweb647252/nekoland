@@ -25,12 +25,12 @@ pub(super) fn build_osk(
     if locked || !state.ui.fonts_loaded {
         return None;
     }
-    let osk = state
+    if !state
         .shell
         .world()
-        .get_resource::<nekoland_shell::osk::Osk>()?
-        .clone();
-    if !osk.visible {
+        .get_resource::<nekoland_shell::osk::Osk>()
+        .is_some_and(|osk| osk.visible)
+    {
         return None;
     }
     let power_off = state
@@ -47,11 +47,16 @@ pub(super) fn build_osk(
     if power_off {
         return None;
     }
-    let config = state
+    let osk = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::osk::Osk>()?
+        .clone();
+    let ui = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
+        .map(|config| config.0.ui.clone())
         .unwrap_or_default();
     let touchscreen = state
         .shell
@@ -63,7 +68,7 @@ pub(super) fn build_osk(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let density = nekoland_shell::ui::Density::resolve(&config, touchscreen, true);
+    let density = nekoland_shell::ui::Density::resolve_size(ui.size, touchscreen);
     let screen = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
     let geometry = nekoland_shell::osk::geometry(screen, &osk);
     let hit = osk_hit_rect(&geometry, osk.alternate.as_ref());
@@ -114,20 +119,20 @@ pub(super) fn build_osk(
     let dark_bar = state
         .ui
         .cache
-        .wallpaper_luma(&config.ui.wallpaper)
+        .wallpaper_luma(&ui.wallpaper)
         .is_none_or(|luma| luma < 140);
-    let theme = nekoland_ui::Theme::resolve(&config, dark_bar);
+    let theme = nekoland_ui::Theme::resolve_ui(&ui, dark_bar);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     view.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
     density.hash(&mut hasher);
-    config.ui.theme.hash(&mut hasher);
-    config.ui.size.hash(&mut hasher);
-    config.ui.accent.hash(&mut hasher);
-    config.ui.font.hash(&mut hasher);
-    config.ui.font_cjk.hash(&mut hasher);
-    config.ui.wallpaper.hash(&mut hasher);
-    config.ui.wallpaper_color.hash(&mut hasher);
+    ui.theme.hash(&mut hasher);
+    ui.size.hash(&mut hasher);
+    ui.accent.hash(&mut hasher);
+    ui.font.hash(&mut hasher);
+    ui.font_cjk.hash(&mut hasher);
+    ui.wallpaper.hash(&mut hasher);
+    ui.wallpaper_color.hash(&mut hasher);
     dark_bar.hash(&mut hasher);
     let entity = ensure_osk_surface(state, output, bounds, hit)?;
     let input = OskInput {

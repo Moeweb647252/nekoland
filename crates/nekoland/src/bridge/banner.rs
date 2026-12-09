@@ -25,20 +25,25 @@ pub(super) fn build_banner(
     if locked || !state.ui.fonts_loaded {
         return None;
     }
+    let banner_visible = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::NotificationBanner>()?
+        .visible_on(output);
+    if !banner_visible {
+        return None;
+    }
     let banner = state
         .shell
         .world()
         .get_resource::<nekoland_shell::system::NotificationBanner>()?
         .clone();
-    if !banner.visible || banner.output != Some(output) {
-        return None;
-    }
     let notification = banner.notification?;
-    let config = state
+    let ui = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
+        .map(|config| config.0.ui.clone())
         .unwrap_or_default();
     let touchscreen = state
         .shell
@@ -50,13 +55,13 @@ pub(super) fn build_banner(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let density = nekoland_shell::ui::Density::resolve_popup(&config, touchscreen);
+    let density = nekoland_shell::ui::Density::resolve_popup_size(ui.size, touchscreen);
     let dark = state
         .ui
         .cache
-        .wallpaper_luma(&config.ui.wallpaper)
+        .wallpaper_luma(&ui.wallpaper)
         .is_none_or(|luma| luma < 140);
-    let theme = nekoland_ui::Theme::resolve(&config, dark);
+    let theme = nekoland_ui::Theme::resolve_ui(&ui, dark);
     let width = nekoland_ui::BANNER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
     let height = nekoland_ui::banner_height(&notification, density);
     let view = BannerView {
@@ -68,11 +73,11 @@ pub(super) fn build_banner(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     view.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
-    config.ui.theme.hash(&mut hasher);
-    config.ui.size.hash(&mut hasher);
-    config.ui.accent.hash(&mut hasher);
-    config.ui.wallpaper.hash(&mut hasher);
-    config.ui.wallpaper_color.hash(&mut hasher);
+    ui.theme.hash(&mut hasher);
+    ui.size.hash(&mut hasher);
+    ui.accent.hash(&mut hasher);
+    ui.wallpaper.hash(&mut hasher);
+    ui.wallpaper_color.hash(&mut hasher);
     let hash = hasher.finish();
     let entity = {
         let Nekoland {

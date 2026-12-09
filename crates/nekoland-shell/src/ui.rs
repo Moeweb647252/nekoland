@@ -47,7 +47,11 @@ impl Density {
     }
 
     pub fn resolve_popup(config: &nekoland_config::Config, opened_by_touch: bool) -> Self {
-        match config.ui.size {
+        Self::resolve_popup_size(config.ui.size, opened_by_touch)
+    }
+
+    pub fn resolve_popup_size(size: nekoland_config::UiSize, opened_by_touch: bool) -> Self {
+        match size {
             nekoland_config::UiSize::Auto if opened_by_touch => Self::Comfortable,
             nekoland_config::UiSize::Auto => Self::Compact,
             nekoland_config::UiSize::Compact => Self::Compact,

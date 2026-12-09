@@ -20,10 +20,11 @@ pub struct AppEntry {
 
 impl AppEntry {
     pub fn matches_query(&self, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
+        let query = query.trim();
         if query.is_empty() {
             return true;
         }
+        let query = query.to_lowercase();
         if self.name.to_lowercase().contains(&query) || self.id.to_lowercase().contains(&query) {
             return true;
         }
@@ -33,26 +34,56 @@ impl AppEntry {
     }
 }
 
-#[derive(Resource, Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Resource, Debug, Clone, PartialEq, Eq, Default)]
 pub struct AppList {
     pub entries: Vec<AppEntry>,
+    pub revision: u64,
+    pub by_id: std::collections::HashMap<String, usize>,
+    by_icon: std::collections::HashMap<String, usize>,
 }
 
 impl AppList {
     pub fn icon_path(&self, app_id: &str) -> Option<PathBuf> {
-        self.entries
-            .iter()
-            .find(|entry| entry.id == app_id)
+        self.by_id
+            .get(app_id)
+            .and_then(|index| self.entries.get(*index))
             .and_then(|entry| entry.icon_path.clone())
+    }
+
+    pub fn entry(&self, app_id: &str) -> Option<&AppEntry> {
+        self.by_id
+            .get(app_id)
+            .and_then(|index| self.entries.get(*index))
+    }
+
+    pub fn replace(&mut self, entries: Vec<AppEntry>) {
+        self.entries = entries;
+        self.rebuild_indexes();
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+        self.by_id = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.id.clone(), index))
+            .collect();
+        self.by_icon = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| entry.icon.as_ref().map(|icon| (icon.clone(), index)))
+            .collect();
     }
 
     /// Resolve an xdg-toplevel-icon icon name against entries already scanned
     /// on the loader thread. This avoids a synchronous icon-theme lookup from
     /// the render path.
     pub fn icon_path_for_name(&self, icon: &str) -> Option<PathBuf> {
-        self.entries
-            .iter()
-            .find(|entry| entry.icon.as_deref() == Some(icon))
+        self.by_icon
+            .get(icon)
+            .and_then(|index| self.entries.get(*index))
             .and_then(|entry| entry.icon_path.clone())
     }
 }
@@ -134,6 +165,7 @@ impl Launchpad {
             })
             .unwrap_or(list.entries.len());
         list.entries.insert(to, entry);
+        list.rebuild_indexes();
         true
     }
 
@@ -145,6 +177,7 @@ impl Launchpad {
             return false;
         }
         entry.hidden = true;
+        list.rebuild_indexes();
         self.context_app = None;
         true
     }
@@ -188,6 +221,7 @@ mod tests {
                 entry("b", "B", &[]),
                 entry("c", "C", &[]),
             ],
+            ..AppList::default()
         };
         let mut launchpad = Launchpad::default();
         assert!(launchpad.move_app(&mut list, "c", Some("a")));
@@ -198,17 +232,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["c", "a", "b"]
         );
+        assert_eq!(list.revision, 1);
     }
 
     #[test]
     fn hide_marks_entry_without_removing_it_from_the_order() {
         let mut list = AppList {
             entries: vec![entry("a", "A", &[]), entry("b", "B", &[])],
+            ..AppList::default()
         };
         let mut launchpad = Launchpad::default();
         assert!(launchpad.hide_app(&mut list, "a"));
         assert_eq!(list.entries.len(), 2);
         assert!(list.entries[0].hidden);
+        assert_eq!(list.revision, 1);
         assert!(!launchpad.hide_app(&mut list, "a"));
     }
 
@@ -217,13 +254,27 @@ mod tests {
         let mut first = entry("a", "A", &[]);
         first.icon = Some("shared-icon".to_owned());
         first.icon_path = Some(PathBuf::from("/icons/shared.png"));
-        let list = AppList {
-            entries: vec![first, entry("b", "B", &[])],
-        };
+        let mut list = AppList::default();
+        list.replace(vec![first, entry("b", "B", &[])]);
         assert_eq!(
             list.icon_path_for_name("shared-icon"),
             Some(PathBuf::from("/icons/shared.png"))
         );
         assert_eq!(list.icon_path_for_name("missing"), None);
+    }
+
+    #[test]
+    fn replacing_entries_updates_revision_and_id_index() {
+        let mut list = AppList::default();
+        let mut first = entry("a", "A", &[]);
+        first.icon_path = Some(PathBuf::from("/icons/a.png"));
+        list.replace(vec![first, entry("b", "B", &[])]);
+        assert_eq!(list.revision, 1);
+        assert_eq!(list.icon_path("a"), Some(PathBuf::from("/icons/a.png")));
+        assert!(list.entry("b").is_some());
+        list.replace(vec![entry("c", "C", &[])]);
+        assert_eq!(list.revision, 2);
+        assert!(list.entry("a").is_none());
+        assert!(list.entry("c").is_some());
     }
 }

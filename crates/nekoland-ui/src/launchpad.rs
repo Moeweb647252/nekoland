@@ -14,6 +14,10 @@ pub struct LaunchpadState {
     pub height: f32,
     pub density: Density,
     pub apps: Vec<AppEntry>,
+    /// Changes whenever the shell replaces the application list. The view
+    /// hash uses this instead of re-hashing every entry each frame (13
+    /// R-PERF-10); painting still reads the stable entries directly.
+    pub apps_revision: u64,
     pub query: String,
     pub page: u32,
     pub context_app: Option<String>,
@@ -37,7 +41,7 @@ impl Hash for LaunchpadState {
         self.width.to_bits().hash(state);
         self.height.to_bits().hash(state);
         self.density.hash(state);
-        self.apps.hash(state);
+        self.apps_revision.hash(state);
         self.query.hash(state);
         self.page.hash(state);
         self.context_app.hash(state);
@@ -144,11 +148,12 @@ pub fn paint_launchpad(
     }
 
     let normalized = query.trim().to_lowercase();
+    let query = normalized.as_str();
     let filtered: Vec<&AppEntry> = state
         .apps
         .iter()
         .filter(|app| !app.hidden)
-        .filter(|app| normalized.is_empty() || app.matches_query(&normalized))
+        .filter(|app| query.is_empty() || app.matches_query(query))
         .collect();
 
     if filtered.is_empty() {
@@ -609,6 +614,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: vec![app("neko.one"), app("neko.two")],
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,
@@ -699,6 +705,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,
@@ -765,6 +772,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,
@@ -843,6 +851,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,
@@ -922,6 +931,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,
@@ -1043,6 +1053,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,
@@ -1125,6 +1136,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,
@@ -1172,6 +1184,7 @@ mod tests {
             height: 800.0,
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
             query: String::new(),
             page: 0,
             context_app: None,

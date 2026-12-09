@@ -77,46 +77,24 @@ pub(super) fn icon_element(
     if state.ui.cache.request_image(path, width, height) {
         crate::loader::request_image(state, path, width, height);
     }
-    let use_count = state.ui.cache.next_use();
-    let key = (path.to_owned(), width, height);
-    let mut newly_imported = false;
     let icon = {
         let Nekoland {
             backend, runtime, ..
         } = state;
-        let image = runtime.ui.cache.images.get_mut(&key)?;
-        image.last_used = use_count;
-        if image.texture.is_none()
-            && let Some(rgba) = image.rgba.as_deref()
-        {
-            let (image_width, image_height) = (image.width, image.height);
-            image.texture = backend
-                .renderer()
-                .import_memory(
-                    rgba,
-                    Fourcc::Abgr8888,
-                    Size::<i32, smithay::utils::Buffer>::from((
-                        image_width as i32,
-                        image_height as i32,
-                    )),
-                    false,
-                )
-                .ok();
-            if image.texture.is_some() {
-                image.rgba = None;
-                newly_imported = true;
-            }
-        }
+        let (texture, id, image_width, image_height) = super::cached_image_texture(
+            &mut runtime.ui.cache,
+            backend.renderer(),
+            path,
+            width,
+            height,
+        )?;
         IconTexture {
-            texture: image.texture.as_ref()?.clone(),
-            id: image.element_id.clone(),
-            width: image.width,
-            height: image.height,
+            texture,
+            id,
+            width: image_width,
+            height: image_height,
         }
     };
-    if newly_imported {
-        state.ui.cache.trim_to_limit();
-    }
     Some(texture_element(state, &icon, instance, dest, scale, alpha))
 }
 

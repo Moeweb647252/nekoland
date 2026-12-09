@@ -14,6 +14,27 @@ struct LaunchpadInput {
     theme: nekoland_ui::Theme,
 }
 
+#[derive(Hash)]
+struct LaunchpadRenderKey<'a> {
+    width_bits: u64,
+    height_bits: u64,
+    density: nekoland_shell::ui::Density,
+    apps_revision: u64,
+    query: &'a str,
+    page: u32,
+    context_app: &'a Option<String>,
+    focus_search: bool,
+    scale_bits: u64,
+    theme: nekoland_shell::config::Theme,
+    size: nekoland_shell::config::UiSize,
+    accent: &'a str,
+    font: &'a str,
+    font_cjk: &'a str,
+    wallpaper: &'a std::path::Path,
+    wallpaper_color: &'a str,
+}
+
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_launchpad(
     state: &mut Nekoland,
     output: Entity,
@@ -24,57 +45,101 @@ pub(super) fn build_launchpad(
     if locked || !state.ui.fonts_loaded {
         return None;
     }
-    let launchpad = state
+    let launchpad_visible = state
         .shell
         .world()
         .get_resource::<nekoland_shell::apps::Launchpad>()
-        .cloned()
-        .unwrap_or_default();
-    if !launchpad.open && launchpad.progress() <= 0.0 {
+        .is_some_and(|launchpad| launchpad.open || launchpad.progress() > 0.0);
+    if !launchpad_visible {
         return None;
     }
-    let apps = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::apps::AppList>()
-        .map(|list| list.entries.clone())
-        .unwrap_or_default();
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
-        .unwrap_or_default();
-    let density = nekoland_shell::ui::Density::resolve_popup(
-        &config,
-        launchpad.opened_by == nekoland_shell::ui::InputKind::Touch,
-    );
     let width = display_size.width as f32;
     let height = display_size.height as f32;
-    let view = LaunchpadState {
-        width,
-        height,
-        density,
-        apps,
-        query: launchpad.query,
-        page: launchpad.page,
-        context_app: launchpad.context_app,
-        focus_search: launchpad.search_focus,
-    };
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    let theme = nekoland_ui::Theme::resolve(&config, true);
-    let input = LaunchpadInput {
-        view,
-        hash: hasher.finish(),
-        density,
-        scale,
-        theme,
+    let (hash, density) = {
+        let world = state.shell.world();
+        let launchpad = world.get_resource::<nekoland_shell::apps::Launchpad>()?;
+        let ui = world
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| &config.0.ui);
+        let default_ui;
+        let ui = if let Some(ui) = ui {
+            ui
+        } else {
+            default_ui = nekoland_shell::config::UiConfig::default();
+            &default_ui
+        };
+        let density = nekoland_shell::ui::Density::resolve_popup_size(
+            ui.size,
+            launchpad.opened_by == nekoland_shell::ui::InputKind::Touch,
+        );
+        let apps_revision = world
+            .get_resource::<nekoland_shell::apps::AppList>()
+            .map_or(0, |list| list.revision);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        LaunchpadRenderKey {
+            width_bits: (width as f64).to_bits(),
+            height_bits: (height as f64).to_bits(),
+            density,
+            apps_revision,
+            query: &launchpad.query,
+            page: launchpad.page,
+            context_app: &launchpad.context_app,
+            focus_search: launchpad.search_focus,
+            scale_bits: scale.to_bits(),
+            theme: ui.theme,
+            size: ui.size,
+            accent: &ui.accent,
+            font: &ui.font,
+            font_cjk: &ui.font_cjk,
+            wallpaper: &ui.wallpaper,
+            wallpaper_color: &ui.wallpaper_color,
+        }
+        .hash(&mut hasher);
+        (hasher.finish(), density)
     };
     let entity = ensure_launchpad_surface(state, output, display_size)?;
-    refresh_launchpad(state, output, entity, &input);
-    let mut elements = launchpad_icons(state, entity, &input.view, scale);
+    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
+        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+    });
+    let input = if needs_ui {
+        let world = state.shell.world();
+        let launchpad = world
+            .get_resource::<nekoland_shell::apps::Launchpad>()
+            .cloned()
+            .unwrap_or_default();
+        let app_list = world.get_resource::<nekoland_shell::apps::AppList>();
+        let apps = app_list.map_or_else(Vec::new, |list| list.entries.clone());
+        let apps_revision = app_list.map_or(0, |list| list.revision);
+        let ui = world
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| config.0.ui.clone())
+            .unwrap_or_default();
+        let view = LaunchpadState {
+            width,
+            height,
+            density,
+            apps,
+            apps_revision,
+            query: launchpad.query,
+            page: launchpad.page,
+            context_app: launchpad.context_app,
+            focus_search: launchpad.search_focus,
+        };
+        let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
+        Some(LaunchpadInput {
+            view,
+            hash,
+            density,
+            scale,
+            theme,
+        })
+    } else {
+        None
+    };
+    if let Some(input) = &input {
+        refresh_launchpad(state, output, entity, input);
+    }
+    let mut elements = launchpad_icons(state, entity, scale);
     elements.extend(
         launchpad_elements(state, entity, scale)
             .map(|frame| frame.elements)
@@ -182,6 +247,7 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
         surface.record_paint_result(paint_us, iteration);
         surface.rendered.dirty = false;
         surface.rendered.view_hash = Some(input.hash);
+        surface.rendered.view_scale = Some(input.scale.to_bits());
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
@@ -216,37 +282,29 @@ fn launchpad_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Optio
     })
 }
 
-fn launchpad_icons(
-    state: &mut Nekoland,
-    entity: Entity,
-    view: &LaunchpadState,
-    scale: f64,
-) -> Vec<NekoElement> {
+fn launchpad_icons(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec<NekoElement> {
     let Some(surface) = state.ui.surface(entity) else {
         return Vec::new();
     };
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let origin = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
-    let apps: Vec<_> = view
-        .apps
-        .iter()
-        .filter(|app| !app.hidden)
-        .cloned()
-        .collect();
+    let world = state.shell.world();
+    let app_list = world.get_resource::<nekoland_shell::apps::AppList>();
     let visible: Vec<_> = surface
         .rendered
         .widgets
         .iter()
         .filter_map(|widget| match &widget.action {
-            nekoland_shell::UiAction::LaunchApp(id) => {
-                apps.iter().find(|app| &app.id == id).map(|app| {
+            nekoland_shell::UiAction::LaunchApp(id) => app_list
+                .and_then(|list| list.entry(id))
+                .filter(|app| !app.hidden)
+                .map(|app| {
                     (
                         app.id.clone(),
                         app.icon_path.clone(),
                         widget.icon_rect.unwrap_or(widget.rect),
                     )
-                })
-            }
+                }),
             _ => None,
         })
         .collect();

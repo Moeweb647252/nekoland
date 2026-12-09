@@ -25,6 +25,10 @@ fn output_capture_needed(state: &Nekoland, output: &str) -> bool {
 struct FrameVisuals {
     output: Entity,
     windows: Vec<(Entity, Window, ShellRect, ShellPoint, Visual)>,
+    /// Whether each `windows` entry intersects this output. Computed once
+    /// per frame and reused by title bars, grips and scene rendering (13
+    /// R-PERF-10).
+    window_visible: Vec<bool>,
     layers: Vec<(LayerShellLayer, LayerSurface, Point<i32, Physical>)>,
     lock_surface: Option<smithay::wayland::session_lock::LockSurface>,
     display_size: ShellSize,
@@ -310,46 +314,23 @@ fn cached_image_texture(
     width: u32,
     height: u32,
 ) -> Option<(GlesTexture, ElementId)> {
-    let use_count = state.ui.cache.next_use();
-    let key = (path.to_owned(), width, height);
-    let mut image = state.ui.cache.images.remove(&key)?;
-    image.last_used = use_count;
-    if image.texture.is_none()
-        && let Some(rgba) = image.rgba.as_deref()
-    {
-        let format = if image.opaque {
-            Fourcc::Xbgr8888
-        } else {
-            Fourcc::Abgr8888
-        };
-        let (image_width, image_height) = (image.width, image.height);
-        image.texture = state
-            .backend
-            .renderer()
-            .import_memory(
-                rgba,
-                format,
-                Size::<i32, smithay::utils::Buffer>::from((
-                    image_width as i32,
-                    image_height as i32,
-                )),
-                false,
-            )
-            .ok();
-        if image.texture.is_some() {
-            image.rgba = None;
-        }
-    }
-    let texture = image.texture.clone();
-    let element_id = image.element_id.clone();
-    state.ui.cache.images.insert(key, image);
-    state.ui.cache.trim_to_limit();
-    texture.map(|texture| (texture, element_id))
+    let Nekoland {
+        backend, runtime, ..
+    } = state;
+    let (texture, element_id, _, _) = super::cached_image_texture(
+        &mut runtime.ui.cache,
+        backend.renderer(),
+        path,
+        width,
+        height,
+    )?;
+    Some((texture, element_id))
 }
 
 fn grip_elements(
     state: &mut Nekoland,
     windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+    window_visible: &[bool],
     display_size: ShellSize,
     scale: f64,
     touchscreen: bool,
@@ -367,19 +348,13 @@ fn grip_elements(
         return Vec::new();
     };
     let mut elements = Vec::new();
-    for (window, handle, rect, offset, visual) in windows {
+    let _ = display_size;
+    for ((window, _handle, rect, offset, visual), visible) in windows.iter().zip(window_visible) {
         let world = state.shell.world();
-        if !window_intersects_output(
-            world,
-            *window,
-            handle,
-            *rect,
-            *offset,
-            *visual,
-            display_size,
-        ) || world
-            .get::<TargetStates>(*window)
-            .is_some_and(|states| states.fullscreen)
+        if !*visible
+            || world
+                .get::<TargetStates>(*window)
+                .is_some_and(|states| states.fullscreen)
             || world.get::<ParentWindow>(*window).is_some()
         {
             continue;
@@ -536,6 +511,7 @@ fn push_scene_windows(
     let grips = grip_elements(
         state,
         &visuals.windows,
+        &visuals.window_visible,
         visuals.display_size,
         visuals.scale,
         touchscreen,
@@ -561,17 +537,9 @@ fn push_scene_windows(
             .into_iter()
             .map(|frame| (frame.window, frame.element))
             .collect();
-    for entry in &visuals.windows {
-        let (window_entity, window, rect, offset, visual) = entry;
-        if !window_intersects_output(
-            shell.world(),
-            *window_entity,
-            window,
-            *rect,
-            *offset,
-            *visual,
-            visuals.display_size,
-        ) {
+    for (entry, visible) in visuals.windows.iter().zip(&visuals.window_visible) {
+        let (window_entity, _window, _rect, _offset, _visual) = entry;
+        if !*visible {
             continue;
         }
         if visuals.has_modal
@@ -1187,7 +1155,31 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let ui = build_ui_layers(state, entity, display_size, ui_scale, locked);
     let lock_surface = state.lock.surfaces.get(&entity).cloned();
     resize_lock_buffer(state, display_size, locked, lock_surface.is_some());
-    let title_bars = build_title_bars(state, entity, &windows, display_size, ui_scale);
+    let window_visible: Vec<bool> = {
+        let world = state.shell.world();
+        windows
+            .iter()
+            .map(|(window, handle, rect, offset, visual)| {
+                window_intersects_output(
+                    world,
+                    *window,
+                    handle,
+                    *rect,
+                    *offset,
+                    *visual,
+                    display_size,
+                )
+            })
+            .collect()
+    };
+    let title_bars = build_title_bars(
+        state,
+        entity,
+        &windows,
+        &window_visible,
+        display_size,
+        ui_scale,
+    );
     let has_modal = resize_frame_buffers(state, &windows, display_size);
     let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
     let time = frame_clock_now(state, entity);
@@ -1197,6 +1189,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let visuals = FrameVisuals {
         output: entity,
         windows,
+        window_visible,
         layers,
         lock_surface,
         display_size,

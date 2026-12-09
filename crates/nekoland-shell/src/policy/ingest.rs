@@ -897,7 +897,7 @@ pub fn ingest_app_list(
 ) {
     for crate::apps::AppListMsg(entries) in messages.read() {
         if list.entries != *entries {
-            list.entries = entries.clone();
+            list.replace(entries.clone());
         }
     }
 }

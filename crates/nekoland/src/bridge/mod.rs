@@ -150,6 +150,7 @@ use switcher::build_switcher;
 pub(crate) use system_state::SystemRuntime;
 use title_bar::build_title_bars;
 use top_bar::build_top_bar;
+pub(crate) use top_bar::{format_clock, minute_precision};
 pub(crate) use touch::{
     inject_touch, touch_cancel_all, touch_cancel_on_state, touch_down_on, touch_motion_on,
     touch_up_on,
@@ -401,6 +402,16 @@ impl UiRenderCache {
         self.use_counter
     }
 
+    fn touch_image(
+        &mut self,
+        key: &(PathBuf, u32, u32),
+        use_count: u64,
+    ) -> Option<&mut CachedImage> {
+        let image = self.images.get_mut(key)?;
+        image.last_used = use_count;
+        Some(image)
+    }
+
     pub fn icon_bytes(&self) -> u64 {
         self.images
             .iter()
@@ -414,6 +425,55 @@ impl CachedImage {
     fn bytes(&self) -> u64 {
         self.width as u64 * self.height as u64 * 4
     }
+}
+
+/// Touch one resident image and, if it has not been imported yet, upload it
+/// in place. Hits only update the LRU; trimming runs only after a new import
+/// (13 R-PERF-5/R-PERF-10).
+pub(crate) fn cached_image_texture(
+    cache: &mut UiRenderCache,
+    renderer: &mut GlesRenderer,
+    path: &Path,
+    width: u32,
+    height: u32,
+) -> Option<(GlesTexture, ElementId, u32, u32)> {
+    let use_count = cache.next_use();
+    let key = (path.to_owned(), width, height);
+    let image = cache.touch_image(&key, use_count)?;
+    if let Some(texture) = image.texture.as_ref() {
+        return Some((
+            texture.clone(),
+            image.element_id.clone(),
+            image.width,
+            image.height,
+        ));
+    }
+    let rgba = image.rgba.take()?;
+    let format = if image.opaque {
+        Fourcc::Xbgr8888
+    } else {
+        Fourcc::Abgr8888
+    };
+    let (image_width, image_height) = (image.width, image.height);
+    let texture = match renderer.import_memory(
+        &rgba,
+        format,
+        Size::<i32, smithay::utils::Buffer>::from((image_width as i32, image_height as i32)),
+        false,
+    ) {
+        Ok(texture) => texture,
+        Err(_) => {
+            image.rgba = Some(rgba);
+            return None;
+        }
+    };
+    image.texture = Some(texture.clone());
+    let element_id = image.element_id.clone();
+    let (image_width, image_height) = (image.width, image.height);
+    // The texture now marks this key resident; a single trim after a fresh
+    // import is enough, and hits above never scan the table.
+    cache.trim_to_limit();
+    Some((texture, element_id, image_width, image_height))
 }
 
 impl UiRenderCache {
@@ -564,6 +624,28 @@ mod image_cache_tests {
             cache
                 .images
                 .contains_key(&(PathBuf::from("/wallpaper.png"), 16, 16))
+        );
+    }
+
+    #[test]
+    fn resident_image_hits_update_lru_without_trimming() {
+        let mut cache = UiRenderCache::new(0);
+        assert!(cache.request_image(Path::new("/hit.png"), 8, 8));
+        assert!(cache.accept_image(image("/hit.png", 8, 8)));
+        let key = (PathBuf::from("/hit.png"), 8, 8);
+        let use_count = cache.next_use();
+        let hit = cache
+            .touch_image(&key, use_count)
+            .map(|image| image.last_used);
+        assert_eq!(hit, Some(use_count));
+        assert_eq!(
+            cache.images.get(&key).map(|image| image.last_used),
+            Some(use_count)
+        );
+        assert!(cache.icon_bytes() > 0);
+        assert!(
+            cache.images.contains_key(&key),
+            "a cache hit must not remove the image"
         );
     }
 

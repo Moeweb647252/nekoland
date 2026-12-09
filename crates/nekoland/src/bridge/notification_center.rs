@@ -14,16 +14,6 @@ struct NotificationCenterInput {
     theme: nekoland_ui::Theme,
 }
 
-#[derive(Hash)]
-struct NotificationCenterKey<'a> {
-    view: &'a NotificationCenterState,
-    scale_bits: u64,
-    theme: nekoland_shell::config::Theme,
-    size: nekoland_shell::config::UiSize,
-    accent: &'a str,
-    wallpaper_color: &'a str,
-}
-
 pub(super) fn build_notification_center(
     state: &mut Nekoland,
     output: Entity,
@@ -34,52 +24,22 @@ pub(super) fn build_notification_center(
     if locked || !state.ui.fonts_loaded {
         return None;
     }
+    let panel_visible = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::NotificationPanel>()
+        .is_some_and(|panel| panel.open || panel.progress > 0.0);
+    if !panel_visible {
+        return None;
+    }
     let panel = state
         .shell
         .world()
         .get_resource::<nekoland_shell::system::NotificationPanel>()
         .cloned()
         .unwrap_or_default();
-    if !panel.open && panel.progress <= 0.0 {
-        return None;
-    }
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
-        .unwrap_or_default();
-    let touchscreen = state
-        .shell
-        .world()
-        .get_resource::<InputDevices>()
-        .is_some_and(|devices| {
-            devices
-                .touchscreens
-                .values()
-                .any(|mapped| *mapped == output)
-        });
-    let density = nekoland_shell::ui::Density::resolve_popup(
-        &config,
-        panel.opened_by == nekoland_shell::ui::InputKind::Touch && touchscreen,
-    );
-    let view = notification_center_view(state, output, display_size, density, &panel);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    NotificationCenterKey {
-        view: &view,
-        scale_bits: scale.to_bits(),
-        theme: config.ui.theme,
-        size: config.ui.size,
-        accent: &config.ui.accent,
-        wallpaper_color: &config.ui.wallpaper_color,
-    }
-    .hash(&mut hasher);
-    let hash = hasher.finish();
-    let theme = nekoland_ui::Theme::resolve(
-        &config,
-        nekoland_ui::parse_hex_color(&config.ui.wallpaper_color)
-            .is_none_or(nekoland_ui::is_dark_color),
-    );
+    let density = notification_center_density(state, output, panel.opened_by);
+    let hash = notification_center_hash(state, output, display_size, density, &panel, scale);
     let entity = {
         let Nekoland {
             shell,
@@ -101,15 +61,109 @@ pub(super) fn build_notification_center(
             }
         }
     };
-    let input = NotificationCenterInput {
-        view,
-        hash,
-        density,
-        scale,
-        theme,
+    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
+        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+    });
+    let input = if needs_ui {
+        let ui = state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| config.0.ui.clone())
+            .unwrap_or_default();
+        let view = notification_center_view(state, output, display_size, density, &panel);
+        let theme = nekoland_ui::Theme::resolve_ui(
+            &ui,
+            nekoland_ui::parse_hex_color(&ui.wallpaper_color)
+                .is_none_or(nekoland_ui::is_dark_color),
+        );
+        Some(NotificationCenterInput {
+            view,
+            hash,
+            density,
+            scale,
+            theme,
+        })
+    } else {
+        None
     };
-    refresh_notification_center(state, output, entity, &input);
+    if let Some(input) = &input {
+        refresh_notification_center(state, output, entity, input);
+    }
     notification_center_elements(state, entity, display_size, scale)
+}
+
+fn notification_center_density(
+    state: &Nekoland,
+    output: Entity,
+    opened_by: nekoland_shell::ui::InputKind,
+) -> nekoland_shell::ui::Density {
+    let world = state.shell.world();
+    let size = world
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.size)
+        .unwrap_or_default();
+    let touchscreen = world.get_resource::<InputDevices>().is_some_and(|devices| {
+        devices
+            .touchscreens
+            .values()
+            .any(|mapped| *mapped == output)
+    });
+    nekoland_shell::ui::Density::resolve_popup_size(
+        size,
+        opened_by == nekoland_shell::ui::InputKind::Touch && touchscreen,
+    )
+}
+
+fn notification_center_hash(
+    state: &Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    density: nekoland_shell::ui::Density,
+    panel: &nekoland_shell::system::NotificationPanel,
+    scale: f64,
+) -> u64 {
+    let world = state.shell.world();
+    let ui = world
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| &config.0.ui);
+    let default_ui;
+    let ui = if let Some(ui) = ui {
+        ui
+    } else {
+        default_ui = nekoland_shell::config::UiConfig::default();
+        &default_ui
+    };
+    let notifications = world.get_resource::<nekoland_shell::system::NotificationCenter>();
+    let system = world.get_resource::<nekoland_shell::system::SystemStatus>();
+    let width =
+        nekoland_ui::NOTIFICATION_CENTER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
+    let bar_height = state
+        .ui
+        .rect(output)
+        .map(|rect| rect.height)
+        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
+    let height = nekoland_shell::ui::notification_center_surface_height(
+        display_size.height,
+        bar_height,
+        density,
+    ) as f32;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (width as f64).to_bits().hash(&mut hasher);
+    (height as f64).to_bits().hash(&mut hasher);
+    density.hash(&mut hasher);
+    notifications.map(|items| &items.items).hash(&mut hasher);
+    system
+        .is_some_and(|system| system.do_not_disturb)
+        .hash(&mut hasher);
+    panel.calendar_month_offset.hash(&mut hasher);
+    panel.expanded_app.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    ui.theme.hash(&mut hasher);
+    ui.size.hash(&mut hasher);
+    ui.accent.hash(&mut hasher);
+    ui.wallpaper_color.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn notification_center_view(

@@ -96,6 +96,11 @@ fn virtual_pad_renders_without_atlas_rebuild_or_idle_damage() {
         .msg(IpcCommand::VirtualPad(VirtualPadCommand::Show))
         .unwrap();
     assert_eq!(status["enabled"].as_bool(), Some(true));
+    let _dump = advance_until_json(&compositor, |dump| {
+        dump["virtual_pad"]["enabled"].as_bool() == Some(true)
+            && dump["virtual_pad"]["atlas_gen"].as_u64() == Some(1)
+            && dump["input"]["pointer_output"].as_str() == Some("headless-1")
+    });
 
     // Render idle Virtual Pad and verify atlas is baked exactly once and the
     // default pointer cursor is rendered near the screen center.

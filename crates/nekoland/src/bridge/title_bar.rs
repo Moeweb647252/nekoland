@@ -25,33 +25,25 @@ pub(super) fn build_title_bars(
     state: &mut Nekoland,
     output: Entity,
     visible_windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+    window_visible: &[bool],
     display_size: ShellSize,
     scale: f64,
 ) -> Vec<TitleBarFrame> {
     if !state.ui.fonts_loaded || visible_windows.is_empty() {
         return Vec::new();
     }
-    let world = state.shell.world();
+    let _ = display_size;
     let visible: HashSet<Entity> = visible_windows
         .iter()
-        .filter(|(window, handle, rect, offset, visual)| {
-            window_intersects_output(
-                world,
-                *window,
-                handle,
-                *rect,
-                *offset,
-                *visual,
-                display_size,
-            )
-        })
-        .map(|(window, ..)| *window)
+        .zip(window_visible)
+        .filter(|(_, visible)| **visible)
+        .map(|((window, ..), _)| *window)
         .collect();
     if visible.is_empty() {
         return Vec::new();
     }
-    let (config, density) = title_bar_style(state, output);
-    let theme = nekoland_ui::Theme::resolve(&config, true);
+    let (ui, density) = title_bar_style(state, output);
+    let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
     let surfaces = title_bar_surfaces(state, output, &visible);
     let mut frames = Vec::new();
     for (surface_entity, window, rect) in surfaces {
@@ -60,7 +52,7 @@ pub(super) fn build_title_bars(
             output,
             scale,
             density,
-            &config,
+            &ui,
             theme,
             (surface_entity, window, rect),
             &mut frames,
@@ -72,12 +64,15 @@ pub(super) fn build_title_bars(
 fn title_bar_style(
     state: &Nekoland,
     output: Entity,
-) -> (nekoland_shell::config::Config, nekoland_shell::ui::Density) {
+) -> (
+    nekoland_shell::config::UiConfig,
+    nekoland_shell::ui::Density,
+) {
     let config = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
+        .map(|config| config.0.ui.clone())
         .unwrap_or_default();
     let touchscreen = state
         .shell
@@ -89,7 +84,7 @@ fn title_bar_style(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let density = nekoland_shell::ui::Density::resolve(&config, touchscreen, false);
+    let density = nekoland_shell::ui::Density::resolve_size(config.size, touchscreen);
     (config, density)
 }
 
@@ -127,7 +122,7 @@ fn push_title_bar_frame(
     output: Entity,
     scale: f64,
     density: nekoland_shell::ui::Density,
-    config: &nekoland_shell::config::Config,
+    config: &nekoland_shell::config::UiConfig,
     theme: nekoland_ui::Theme,
     surface: (Entity, Entity, ShellRect),
     frames: &mut Vec<TitleBarFrame>,
@@ -186,9 +181,9 @@ fn push_title_bar_frame(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     view.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
-    config.ui.theme.hash(&mut hasher);
-    config.ui.size.hash(&mut hasher);
-    config.ui.accent.hash(&mut hasher);
+    config.theme.hash(&mut hasher);
+    config.size.hash(&mut hasher);
+    config.accent.hash(&mut hasher);
     let input = TitleBarInput {
         view,
         hash: hasher.finish(),

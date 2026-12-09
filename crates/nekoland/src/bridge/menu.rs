@@ -46,14 +46,7 @@ pub(super) fn build_menu(
         }
         return menu_elements(state, entity, rect, scale);
     }
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
-        .unwrap_or_default();
-    let density =
-        nekoland_shell::ui::Density::resolve_popup(&config, menu.opened_by == InputKind::Touch);
+    let density = menu_popup_density(state, menu.opened_by);
     let anchor = if kind == TopBarMenuKind::Window {
         menu.anchor
             .map(|anchor| MenuAnchor {
@@ -80,12 +73,7 @@ pub(super) fn build_menu(
         model.width() as f64,
         model.height() as f64,
     );
-    let input = MenuInput {
-        hash: menu_hash(&config, &model, scale),
-        model,
-        scale,
-        theme: nekoland_ui::Theme::resolve(&config, true),
-    };
+    let hash = menu_hash(&menu_ui_config(state), &model, scale);
     let entity = {
         let Nekoland {
             shell,
@@ -107,7 +95,18 @@ pub(super) fn build_menu(
             }
         }
     };
-    refresh_menu(state, output, entity, &input);
+    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
+        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+    });
+    let input = needs_ui.then(|| MenuInput {
+        model,
+        hash,
+        scale,
+        theme: nekoland_ui::Theme::resolve_ui(&menu_ui_config(state), true),
+    });
+    if let Some(input) = &input {
+        refresh_menu(state, output, entity, input);
+    }
     if menu.open.is_none()
         && let Some(surface) = state.ui.surface_mut(entity)
     {
@@ -115,6 +114,25 @@ pub(super) fn build_menu(
     }
     crate::bridge::set_ui_rect(state, entity, rect);
     menu_elements(state, entity, rect, scale)
+}
+
+fn menu_popup_density(state: &Nekoland, opened_by: InputKind) -> nekoland_shell::ui::Density {
+    let size = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.size)
+        .unwrap_or_default();
+    nekoland_shell::ui::Density::resolve_popup_size(size, opened_by == InputKind::Touch)
+}
+
+fn menu_ui_config(state: &Nekoland) -> nekoland_shell::config::UiConfig {
+    state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.clone())
+        .unwrap_or_default()
 }
 
 fn menu_anchor(
@@ -287,13 +305,13 @@ struct MenuRenderKey<'a> {
     accent: &'a str,
 }
 
-fn menu_hash(config: &nekoland_shell::config::Config, model: &MenuModel, scale: f64) -> u64 {
+fn menu_hash(config: &nekoland_shell::config::UiConfig, model: &MenuModel, scale: f64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     MenuRenderKey {
         model,
         scale_bits: scale.to_bits(),
-        theme: config.ui.theme,
-        accent: &config.ui.accent,
+        theme: config.theme,
+        accent: &config.accent,
     }
     .hash(&mut hasher);
     hasher.finish()

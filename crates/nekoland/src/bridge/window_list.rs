@@ -38,12 +38,7 @@ pub(super) fn build_window_list(
     if !window_list.open && window_list.motion.position() <= 0.0 {
         return None;
     }
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
-        .unwrap_or_default();
+    let ui_size = window_list_ui_size(state);
     let touchscreen = state
         .shell
         .world()
@@ -54,45 +49,24 @@ pub(super) fn build_window_list(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let surface_rect = state
-        .shell
-        .world()
-        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
-        .and_then(|mut query| {
-            query
-                .iter(state.shell.world())
-                .find(|(_, surface)| {
-                    surface.output == output
-                        && surface.kind == nekoland_shell::ui::SurfaceKind::WindowList
-                })
-                .map(|(_, surface)| surface.clone())
-        });
+    let surface_rect = window_list_surface(state, output);
     let density = surface_rect
         .as_ref()
         .map(|surface| surface.density)
-        .unwrap_or_else(|| nekoland_shell::ui::Density::resolve(&config, touchscreen, true));
+        .unwrap_or_else(|| nekoland_shell::ui::Density::resolve_size(ui_size, touchscreen));
     let origin_y = surface_rect
         .as_ref()
         .map(|surface| surface.rect.y)
         .unwrap_or(0.0);
-    let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
-    let view = WindowListView {
-        width: display_size.width as f32,
-        height: (display_size.height - origin_y) as f32,
+    let hash = window_list_hash(
+        state,
+        &stage,
+        display_size,
+        origin_y,
         density,
-        entries,
         touchscreen,
-    };
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    let theme = nekoland_ui::Theme::resolve(&config, true);
-    let input = WindowListInput {
-        view,
-        hash: hasher.finish(),
-        density,
-        theme,
-    };
+        scale,
+    );
     let entity = {
         let Nekoland {
             shell,
@@ -114,11 +88,121 @@ pub(super) fn build_window_list(
             }
         }
     };
-    refresh_window_list(state, output, entity, &input, scale);
-    let previews = window_previews(state, entity, &input.view, scale);
+    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
+        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+    });
+    if needs_ui {
+        let ui = state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| config.0.ui.clone())
+            .unwrap_or_default();
+        let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
+        let view = WindowListView {
+            width: display_size.width as f32,
+            height: (display_size.height - origin_y) as f32,
+            density,
+            entries,
+            touchscreen,
+        };
+        let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
+        let input = WindowListInput {
+            view,
+            hash,
+            density,
+            theme,
+        };
+        refresh_window_list(state, output, entity, &input, scale);
+    }
+    let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
+    let previews = window_previews(state, entity, &entries, scale);
     let mut elements = previews;
     elements.extend(window_list_elements(state, entity, scale));
     Some(WindowListFrame { elements })
+}
+
+fn window_list_ui_size(state: &Nekoland) -> nekoland_shell::config::UiSize {
+    state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.size)
+        .unwrap_or_default()
+}
+
+fn window_list_surface(state: &Nekoland, output: Entity) -> Option<nekoland_shell::ui::UiSurface> {
+    state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(state.shell.world())
+                .find(|(_, surface)| {
+                    surface.output == output
+                        && surface.kind == nekoland_shell::ui::SurfaceKind::WindowList
+                })
+                .map(|(_, surface)| surface.clone())
+        })
+}
+
+fn window_list_hash(
+    state: &Nekoland,
+    stage: &nekoland_shell::stage::Stage,
+    display_size: ShellSize,
+    origin_y: f64,
+    density: nekoland_shell::ui::Density,
+    touchscreen: bool,
+    scale: f64,
+) -> u64 {
+    let world = state.shell.world();
+    let ui = world
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| &config.0.ui);
+    let default_ui;
+    let ui = if let Some(ui) = ui {
+        ui
+    } else {
+        default_ui = nekoland_shell::config::UiConfig::default();
+        &default_ui
+    };
+    let mut entries_hasher = std::collections::hash_map::DefaultHasher::new();
+    for item in &stage.recents {
+        for window in item.windows() {
+            let thumb = world.get::<ThumbnailRect>(window).map(|rect| rect.0);
+            let info = world.get::<AppInfo>(window);
+            (
+                window,
+                thumb.map(|rect| {
+                    (
+                        rect.x.to_bits(),
+                        rect.y.to_bits(),
+                        rect.width.to_bits(),
+                        rect.height.to_bits(),
+                    )
+                }),
+                info.map(|info| (&info.app_id, &info.title)),
+            )
+                .hash(&mut entries_hasher);
+        }
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (
+        (display_size.width as f32).to_bits(),
+        ((display_size.height - origin_y) as f32).to_bits(),
+        density,
+        entries_hasher.finish(),
+        touchscreen,
+        scale.to_bits(),
+        ui.theme,
+        ui.size,
+        &ui.accent,
+        &ui.wallpaper,
+        &ui.wallpaper_color,
+    )
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 fn window_list_entries(
@@ -247,7 +331,7 @@ fn refresh_window_list(
 fn window_previews(
     state: &mut Nekoland,
     entity: Entity,
-    view: &WindowListView,
+    entries: &[WindowListEntry],
     scale: f64,
 ) -> Vec<NekoElement> {
     let mut elements = Vec::new();
@@ -268,7 +352,7 @@ fn window_previews(
     let composite_scale = f64::from(composite.scale.0).max(1e-4);
     let alpha = composite.opacity.0.clamp(0.0, 1.0);
     let renderer = state.backend.renderer();
-    for entry in &view.entries {
+    for entry in entries {
         let Some(handle) = state.handles.windows.get(&entry.window).cloned() else {
             continue;
         };

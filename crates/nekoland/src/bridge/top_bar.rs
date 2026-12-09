@@ -11,20 +11,24 @@ struct TopBarStateInput {
     view_hash: u64,
     density: nekoland_shell::ui::Density,
     scale: f64,
-    visible: bool,
     height: f64,
     theme: nekoland_ui::Theme,
 }
 
 struct TopBarContext {
-    config: nekoland_shell::config::Config,
+    ui: nekoland_shell::config::UiConfig,
     touchscreen: bool,
-    system: nekoland_shell::system::SystemStatus,
-    osk: nekoland_shell::osk::Osk,
+    network_available: bool,
+    network_enabled: bool,
+    network_strength: u8,
+    network_connected: Option<String>,
+    battery_present: bool,
+    battery_percent: f64,
+    osk_item: bool,
+    ime_language_zh: bool,
     density: nekoland_shell::ui::Density,
     open_menu: Option<nekoland_shell::ui::TopBarMenuKind>,
     ime_available: bool,
-    visible: bool,
 }
 
 pub(super) fn build_top_bar(
@@ -34,11 +38,28 @@ pub(super) fn build_top_bar(
     scale: f64,
     locked: bool,
 ) -> TopBarFrame {
-    let input = top_bar_input(state, output, display_size, scale, locked);
-    if !input.visible {
+    let visible = {
+        let world = state.shell.world();
+        let power_off = world
+            .get_resource::<nekoland_shell::system::Power>()
+            .is_some_and(|power| {
+                matches!(
+                    power.state,
+                    nekoland_shell::system::PowerState::Off
+                        | nekoland_shell::system::PowerState::Suspending
+                )
+            });
+        let reveal = world
+            .get_resource::<nekoland_shell::system::StatusBarReveal>()
+            .is_some_and(|reveal| reveal.visible);
+        let fullscreen = output_is_fullscreen(state, output);
+        nekoland_shell::ui::top_bar_visible(locked, power_off, fullscreen, reveal)
+    };
+    if !visible {
         if let Some(bar) = state.ui.top_bar_mut(output) {
             bar.rendered.widgets.clear();
             bar.rendered.view_hash = None;
+            bar.rendered.view_scale = None;
             bar.rect = ShellRect::new(0.0, 0.0, display_size.width, 0.0);
         }
         return TopBarFrame {
@@ -50,6 +71,8 @@ pub(super) fn build_top_bar(
             elements: Vec::new(),
         };
     }
+    let hash = top_bar_hash_input(state, output, display_size, scale);
+    let input = top_bar_input(state, output, display_size, scale, locked);
     let entity = {
         let Nekoland {
             shell,
@@ -77,95 +100,26 @@ pub(super) fn build_top_bar(
             }
         }
     };
-    refresh_top_bar_texture(state, output, entity, &input);
+    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
+        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+    });
+    if needs_ui {
+        refresh_top_bar_texture(state, output, entity, &input);
+    }
     top_bar_elements(state, entity, display_size, scale, input.height)
 }
 
-fn top_bar_input(
+fn top_bar_hash_input(
     state: &mut Nekoland,
     output: Entity,
     display_size: ShellSize,
     scale: f64,
-    locked: bool,
-) -> TopBarStateInput {
-    let ctx = top_bar_context(state, output, display_size, locked);
-    let clock = top_bar_clock(state, &ctx.config);
-    let app_name = top_bar_app_name(state, output);
-    let ime_label = ctx.ime_available.then(|| {
-        if ctx.osk.ime_language.starts_with("zh") {
-            "中".to_owned()
-        } else {
-            "英".to_owned()
-        }
-    });
-    let state_for_bar = nekoland_ui::TopBarState {
-        width: display_size.width as f32,
-        app_name,
-        clock,
-        touchscreen: ctx.touchscreen,
-        osk_item: ctx.touchscreen && !ctx.osk.focused_has_text_input,
-        ime_label,
-        wifi: ctx
-            .system
-            .network
-            .available
-            .then_some(if ctx.system.network.enabled {
-                ctx.system.network.strength
-            } else {
-                0
-            }),
-        wifi_connected: ctx.system.network.connected.clone(),
-        battery: ctx
-            .system
-            .battery
-            .present
-            .then_some(ctx.system.battery.percent.clamp(0.0, 100.0) as u8),
-        control_center_open: state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ControlCenter>()
-            .is_some_and(|settings| settings.open),
-        system_menu_open: ctx.open_menu == Some(nekoland_shell::ui::TopBarMenuKind::System),
-        app_menu_open: ctx.open_menu == Some(nekoland_shell::ui::TopBarMenuKind::App),
-        open_menu: ctx.open_menu,
-    };
-    let height = (nekoland_ui::top_bar_height(&state_for_bar, ctx.density) as f64)
-        .min(display_size.height)
-        .max(1.0);
-    let color_dark = nekoland_ui::parse_hex_color(&ctx.config.ui.wallpaper_color)
-        .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid default color"));
-    let bar_dark = if ctx.config.ui.wallpaper.as_os_str().is_empty() {
-        nekoland_ui::is_dark_color(color_dark)
-    } else {
-        state
-            .ui
-            .cache
-            .wallpaper_luma(&ctx.config.ui.wallpaper)
-            .map_or_else(|| nekoland_ui::is_dark_color(color_dark), |luma| luma < 140)
-    };
-    let view_hash = top_bar_view_hash(&ctx.config, &state_for_bar, scale, bar_dark);
-    TopBarStateInput {
-        bar: state_for_bar,
-        view_hash,
-        density: ctx.density,
-        scale,
-        visible: ctx.visible,
-        height,
-        theme: nekoland_ui::Theme::resolve(&ctx.config, bar_dark),
-    }
-}
-
-fn top_bar_context(
-    state: &mut Nekoland,
-    output: Entity,
-    display_size: ShellSize,
-    locked: bool,
-) -> TopBarContext {
-    let config = state
+) -> u64 {
+    let ui = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
+        .map(|config| config.0.ui.clone())
         .unwrap_or_default();
     let touchscreen = state
         .shell
@@ -189,40 +143,195 @@ fn top_bar_context(
         .get_resource::<nekoland_shell::osk::Osk>()
         .cloned()
         .unwrap_or_default();
-    let power = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .map(|power| power.state)
-        .unwrap_or_default();
-    let reveal = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::StatusBarReveal>()
-        .is_some_and(|reveal| reveal.visible);
-    let fullscreen = output_is_fullscreen(state, output);
-    let power_off = matches!(
-        power,
-        nekoland_shell::system::PowerState::Off | nekoland_shell::system::PowerState::Suspending
-    );
-    let visible = nekoland_shell::ui::top_bar_visible(locked, power_off, fullscreen, reveal);
     let menu = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ui::TopBarMenu>()
         .copied()
         .unwrap_or_default();
-    let density = nekoland_shell::ui::Density::resolve(&config, touchscreen, false);
+    let control_center_open = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ControlCenter>()
+        .is_some_and(|settings| settings.open);
+    let ime_available = state.ime.fcitx_online && state.ime.fcitx_service_owned;
+    let ime_label = ime_available.then(|| {
+        if osk.ime_language.starts_with("zh") {
+            "中".to_owned()
+        } else {
+            "英".to_owned()
+        }
+    });
+    let state_for_bar = nekoland_ui::TopBarState {
+        width: display_size.width as f32,
+        app_name: top_bar_app_name(state, output),
+        clock: {
+            let now = state.clock_now();
+            let kind = state.clock.kind;
+            state.ui.clock_text(kind, now, &ui.clock_format)
+        },
+        touchscreen,
+        osk_item: touchscreen && !osk.focused_has_text_input,
+        ime_label,
+        wifi: system
+            .network
+            .available
+            .then_some(if system.network.enabled {
+                system.network.strength
+            } else {
+                0
+            }),
+        wifi_connected: system.network.connected,
+        battery: system
+            .battery
+            .present
+            .then_some(system.battery.percent.clamp(0.0, 100.0) as u8),
+        control_center_open,
+        system_menu_open: menu.open == Some(nekoland_shell::ui::TopBarMenuKind::System),
+        app_menu_open: menu.open == Some(nekoland_shell::ui::TopBarMenuKind::App),
+        open_menu: menu.open,
+    };
+    let linear = state.runtime.ui.wallpaper_color(&ui.wallpaper_color);
+    let color = egui::Color32::from_rgb(
+        (linear.r() * 255.0) as u8,
+        (linear.g() * 255.0) as u8,
+        (linear.b() * 255.0) as u8,
+    );
+    let dark_bar = if ui.wallpaper.as_os_str().is_empty() {
+        nekoland_ui::is_dark_color(color)
+    } else {
+        state
+            .ui
+            .cache
+            .wallpaper_luma(&ui.wallpaper)
+            .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140)
+    };
+    top_bar_view_hash(&ui, &state_for_bar, scale, dark_bar)
+}
+
+fn top_bar_input(
+    state: &mut Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    scale: f64,
+    locked: bool,
+) -> TopBarStateInput {
+    let ctx = top_bar_context(state, output, display_size, locked);
+    let clock = top_bar_clock(state, &ctx.ui);
+    let app_name = top_bar_app_name(state, output);
+    let ime_label = ctx.ime_available.then(|| {
+        if ctx.ime_language_zh {
+            "中".to_owned()
+        } else {
+            "英".to_owned()
+        }
+    });
+    let state_for_bar = nekoland_ui::TopBarState {
+        width: display_size.width as f32,
+        app_name,
+        clock,
+        touchscreen: ctx.touchscreen,
+        osk_item: ctx.touchscreen && ctx.osk_item,
+        ime_label,
+        wifi: ctx.network_available.then_some(if ctx.network_enabled {
+            ctx.network_strength
+        } else {
+            0
+        }),
+        wifi_connected: ctx.network_connected,
+        battery: ctx
+            .battery_present
+            .then_some(ctx.battery_percent.clamp(0.0, 100.0) as u8),
+        control_center_open: state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ControlCenter>()
+            .is_some_and(|settings| settings.open),
+        system_menu_open: ctx.open_menu == Some(nekoland_shell::ui::TopBarMenuKind::System),
+        app_menu_open: ctx.open_menu == Some(nekoland_shell::ui::TopBarMenuKind::App),
+        open_menu: ctx.open_menu,
+    };
+    let height = (nekoland_ui::top_bar_height(&state_for_bar, ctx.density) as f64)
+        .min(display_size.height)
+        .max(1.0);
+    let wallpaper_linear = state.runtime.ui.wallpaper_color(&ctx.ui.wallpaper_color);
+    let color = egui::Color32::from_rgb(
+        (wallpaper_linear.r() * 255.0) as u8,
+        (wallpaper_linear.g() * 255.0) as u8,
+        (wallpaper_linear.b() * 255.0) as u8,
+    );
+    let bar_dark = if ctx.ui.wallpaper.as_os_str().is_empty() {
+        nekoland_ui::is_dark_color(color)
+    } else {
+        state
+            .ui
+            .cache
+            .wallpaper_luma(&ctx.ui.wallpaper)
+            .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140)
+    };
+    let view_hash = top_bar_view_hash(&ctx.ui, &state_for_bar, scale, bar_dark);
+    TopBarStateInput {
+        bar: state_for_bar,
+        view_hash,
+        density: ctx.density,
+        scale,
+        height,
+        theme: nekoland_ui::Theme::resolve_ui(&ctx.ui, bar_dark),
+    }
+}
+
+fn top_bar_context(
+    state: &mut Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    _locked: bool,
+) -> TopBarContext {
+    let ui = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.clone())
+        .unwrap_or_default();
+    let touchscreen = state
+        .shell
+        .world()
+        .get_resource::<InputDevices>()
+        .is_some_and(|devices| {
+            devices
+                .touchscreens
+                .values()
+                .any(|mapped| *mapped == output)
+        });
+    let system = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::system::SystemStatus>();
+    let osk = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::osk::Osk>();
+    let menu = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::TopBarMenu>()
+        .copied()
+        .unwrap_or_default();
+    let density = nekoland_shell::ui::Density::resolve_size(ui.size, touchscreen);
     let _ = display_size;
     TopBarContext {
-        config,
+        ui,
         touchscreen,
-        system,
-        osk,
+        network_available: system.is_some_and(|system| system.network.available),
+        network_enabled: system.is_some_and(|system| system.network.enabled),
+        network_strength: system.map_or(0, |system| system.network.strength),
+        network_connected: system.and_then(|system| system.network.connected.clone()),
+        battery_present: system.is_some_and(|system| system.battery.present),
+        battery_percent: system.map_or(0.0, |system| system.battery.percent),
+        osk_item: osk.is_none_or(|osk| !osk.focused_has_text_input),
+        ime_language_zh: osk.is_some_and(|osk| osk.ime_language.starts_with("zh")),
         density,
         open_menu: menu.open,
         ime_available: state.ime.fcitx_online && state.ime.fcitx_service_owned,
-        visible,
     }
 }
 
@@ -237,22 +346,13 @@ pub(super) fn format_duration(duration: Duration) -> String {
     }
 }
 
-fn top_bar_clock(state: &Nekoland, config: &nekoland_shell::config::Config) -> String {
-    if state.clock.kind == crate::cli::ClockKind::Manual {
-        let timestamp = jiff::Zoned::UNIX_EPOCH
-            + jiff::SignedDuration::from_secs(
-                state.clock_now().as_secs().min(i64::MAX as u64) as i64
-            );
-        format_clock(&timestamp, &config.ui.clock_format)
-    } else {
-        format_clock(
-            &minute_precision(jiff::Zoned::now()),
-            &config.ui.clock_format,
-        )
-    }
+fn top_bar_clock(state: &mut Nekoland, ui: &nekoland_shell::config::UiConfig) -> String {
+    let now = state.clock_now();
+    let kind = state.clock.kind;
+    state.ui.clock_text(kind, now, &ui.clock_format)
 }
 
-fn minute_precision(timestamp: jiff::Zoned) -> jiff::Zoned {
+pub(crate) fn minute_precision(timestamp: jiff::Zoned) -> jiff::Zoned {
     timestamp
         .with()
         .second(0)
@@ -263,7 +363,7 @@ fn minute_precision(timestamp: jiff::Zoned) -> jiff::Zoned {
         .unwrap_or(timestamp)
 }
 
-fn format_clock(timestamp: &jiff::Zoned, format: &str) -> String {
+pub(crate) fn format_clock(timestamp: &jiff::Zoned, format: &str) -> String {
     let english = timestamp.strftime("%a").to_string();
     let full = timestamp.strftime("%A").to_string();
     let (weekday, weekday_full) = match english.as_str() {
@@ -328,7 +428,7 @@ struct TopBarRenderKey<'a> {
 }
 
 fn top_bar_view_hash(
-    config: &nekoland_shell::config::Config,
+    config: &nekoland_shell::config::UiConfig,
     state_for_bar: &nekoland_ui::TopBarState,
     scale: f64,
     bar_dark: bool,
@@ -338,12 +438,12 @@ fn top_bar_view_hash(
         view: state_for_bar,
         scale_bits: scale.to_bits(),
         dark_bar: bar_dark,
-        theme: config.ui.theme,
-        size: config.ui.size,
-        accent: &config.ui.accent,
-        font: &config.ui.font,
-        font_cjk: &config.ui.font_cjk,
-        wallpaper: &config.ui.wallpaper,
+        theme: config.theme,
+        size: config.size,
+        accent: &config.accent,
+        font: &config.font,
+        font_cjk: &config.font_cjk,
+        wallpaper: &config.wallpaper,
     }
     .hash(&mut hasher);
     hasher.finish()

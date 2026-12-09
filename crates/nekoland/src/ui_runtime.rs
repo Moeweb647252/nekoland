@@ -56,6 +56,10 @@ pub struct UiTouch {
 pub struct RenderedSurface {
     pub dirty: bool,
     pub view_hash: Option<u64>,
+    /// Scale used by the last painted view. A changed scale can reuse the
+    /// same view hash and only re-compose, but only if the caller keeps
+    /// scale out of the view content (13 R-PERF-10).
+    pub view_scale: Option<u64>,
     /// Fingerprint of the recently painted tessellated output. When the
     /// next frame's primitives and texture deltas are identical, the GPU
     /// paint and the `ElementId` change are skipped (13 R-PERF-4).
@@ -92,6 +96,7 @@ impl Default for RenderedSurface {
         Self {
             dirty: true,
             view_hash: None,
+            view_scale: None,
             paint_hash: None,
             widgets: Vec::new(),
             repaints: 0,
@@ -266,6 +271,14 @@ pub struct UiRuntime {
     surface_by_kind: HashMap<(Entity, SurfaceKind), Entity>,
     instance_ids: HashMap<(Entity, InstanceSlot), ElementId>,
     pending_actions: Vec<(Entity, Entity, UiAction)>,
+    cached_clock: Option<CachedClock>,
+    wallpaper_color_cache: Option<(String, Color32F)>,
+}
+
+struct CachedClock {
+    minute: i64,
+    format: String,
+    text: String,
 }
 
 pub struct SnapPreviewElement {
@@ -301,6 +314,8 @@ impl Default for UiRuntime {
             surface_by_kind: HashMap::new(),
             instance_ids: HashMap::new(),
             pending_actions: Vec::new(),
+            cached_clock: None,
+            wallpaper_color_cache: None,
         }
     }
 }
@@ -802,7 +817,19 @@ impl UiRuntime {
     }
 
     pub fn prune(&mut self, world: &bevy_ecs::prelude::World) {
-        self.prune_surfaces(world);
+        let needs_prune = self
+            .surfaces
+            .keys()
+            .any(|entity| world.get::<UiSurface>(*entity).is_none())
+            || self.instance_ids.keys().any(|(entity, _)| {
+                world.get::<UiSurface>(*entity).is_none()
+                    && world
+                        .get::<nekoland_shell::components::OnOutput>(*entity)
+                        .is_none()
+            });
+        if needs_prune {
+            self.prune_surfaces(world);
+        }
     }
 
     pub fn remove_output(&mut self, output: Entity) {
@@ -905,6 +932,7 @@ impl UiRuntime {
             {
                 surface.rendered.widgets.clear();
                 surface.rendered.view_hash = None;
+                surface.rendered.view_scale = None;
                 surface.rendered.dirty = true;
             }
         }
@@ -934,6 +962,61 @@ impl UiRuntime {
         let name = desktop_name(app_id).unwrap_or_else(|| app_id.to_owned());
         self.app_names.insert(app_id.to_owned(), name.clone());
         name
+    }
+
+    /// Format the clock only when the minute bucket or format changes
+    /// (13 R-PERF-10). Manual-clock test runs use the logical clock seconds.
+    pub fn clock_text(
+        &mut self,
+        kind: crate::cli::ClockKind,
+        now: Duration,
+        format: &str,
+    ) -> String {
+        let minute = match kind {
+            crate::cli::ClockKind::Manual => i64::try_from(now.as_secs() / 60).unwrap_or(0),
+            crate::cli::ClockKind::Real => jiff::Zoned::now().timestamp().as_second() / 60,
+        };
+        if let Some(cached) = &self.cached_clock
+            && cached.minute == minute
+            && cached.format == format
+        {
+            return cached.text.clone();
+        }
+        let timestamp = match kind {
+            crate::cli::ClockKind::Manual => {
+                jiff::Zoned::UNIX_EPOCH + jiff::SignedDuration::from_secs(minute.saturating_mul(60))
+            }
+            crate::cli::ClockKind::Real => crate::bridge::minute_precision(jiff::Zoned::now()),
+        };
+        let text = crate::bridge::format_clock(&timestamp, format);
+        self.cached_clock = Some(CachedClock {
+            minute,
+            format: format.to_owned(),
+            text: text.clone(),
+        });
+        text
+    }
+
+    /// Resolve the configured wallpaper color once per configuration value
+    /// (13 R-PERF-10).
+    pub fn wallpaper_color(&mut self, configured: &str) -> Color32F {
+        let configured = configured.to_owned();
+        if let Some((value, color)) = &self.wallpaper_color_cache
+            && *value == configured
+        {
+            return *color;
+        }
+        let color = nekoland_ui::parse_hex_color(&configured).unwrap_or_else(|| {
+            nekoland_ui::parse_hex_color("#202124").expect("valid default color")
+        });
+        let color32 = Color32F::new(
+            color.r() as f32 / 255.0,
+            color.g() as f32 / 255.0,
+            color.b() as f32 / 255.0,
+            1.0,
+        );
+        self.wallpaper_color_cache = Some((configured, color32));
+        color32
     }
 }
 
@@ -1038,6 +1121,108 @@ mod tests {
             ui.app_display_name("", "Tool — a document"),
             "Tool — a document"
         );
+    }
+
+    #[test]
+    fn cached_clock_only_reformats_when_the_minute_or_format_changes() {
+        let mut ui = UiRuntime::default();
+        let format = "%-m月%-d日 %A %H:%M";
+        let first = ui.clock_text(
+            crate::cli::ClockKind::Manual,
+            Duration::from_secs(12 * 60),
+            format,
+        );
+        let same_minute = ui.clock_text(
+            crate::cli::ClockKind::Manual,
+            Duration::from_secs(12 * 60 + 59),
+            format,
+        );
+        assert_eq!(same_minute, first);
+        let next_minute = ui.clock_text(
+            crate::cli::ClockKind::Manual,
+            Duration::from_secs(13 * 60),
+            format,
+        );
+        assert_ne!(next_minute, first);
+        assert_eq!(
+            ui.clock_text(
+                crate::cli::ClockKind::Manual,
+                Duration::from_secs(13 * 60),
+                "%H:%M",
+            ),
+            crate::bridge::format_clock(
+                &(jiff::Zoned::UNIX_EPOCH + jiff::SignedDuration::from_secs(13 * 60)),
+                "%H:%M",
+            )
+        );
+    }
+
+    #[test]
+    fn prune_keeps_live_surfaces_and_drops_dead_entities() {
+        let mut world = World::new();
+        let output = world.spawn_empty().id();
+        let live = world
+            .spawn(UiSurface {
+                output,
+                kind: SurfaceKind::TopBar,
+                rect: Rect::default(),
+                density: Density::Compact,
+                opened_by: InputKind::Pointer,
+            })
+            .id();
+        let dead = world.spawn_empty().id();
+        let mut ui = UiRuntime::default();
+        ui.surfaces.insert(
+            live,
+            SurfaceRuntime {
+                entity: live,
+                output,
+                key: SurfaceKey {
+                    output,
+                    kind: SurfaceKind::TopBar,
+                },
+                texture: Default::default(),
+                rendered: Default::default(),
+                pending_redraw: false,
+                element_id: ElementId::new(),
+                rect: Rect::default(),
+                hit_rect: None,
+                density: Density::Compact,
+                opened_by: InputKind::Pointer,
+                tracks_hover: true,
+                pointer_pressed: false,
+                events: Vec::new(),
+                last_input: InputKind::Pointer,
+                launchpad_drag: nekoland_ui::LaunchpadDrag::default(),
+            },
+        );
+        ui.surfaces.insert(
+            dead,
+            SurfaceRuntime {
+                entity: dead,
+                output,
+                key: SurfaceKey {
+                    output,
+                    kind: SurfaceKind::Banner,
+                },
+                texture: Default::default(),
+                rendered: Default::default(),
+                pending_redraw: false,
+                element_id: ElementId::new(),
+                rect: Rect::default(),
+                hit_rect: None,
+                density: Density::Compact,
+                opened_by: InputKind::Pointer,
+                tracks_hover: false,
+                pointer_pressed: false,
+                events: Vec::new(),
+                last_input: InputKind::Pointer,
+                launchpad_drag: nekoland_ui::LaunchpadDrag::default(),
+            },
+        );
+        ui.prune(&world);
+        assert!(ui.surface(live).is_some());
+        assert!(ui.surface(dead).is_none());
     }
 
     #[test]

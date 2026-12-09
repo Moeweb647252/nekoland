@@ -45,35 +45,24 @@ pub(super) fn build_control_center(
     if !nekoland_shell::ui::control_center_visible(panel_state, locked, power_off) {
         return None;
     }
-    let input = control_center_input(state, output, display_size, scale);
-    let surface_rect = state
-        .shell
-        .world()
-        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
-        .and_then(|mut query| {
-            query
-                .iter(state.shell.world())
-                .find(|(_, surface)| {
-                    surface.output == output
-                        && surface.kind == nekoland_shell::ui::SurfaceKind::ControlCenter
-                })
-                .map(|(_, surface)| surface.rect)
-        });
-    let top_bar_height = state
-        .ui
-        .rect(output)
-        .map(|rect| rect.height)
-        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(input.density).bar_height as f64);
-    let target_y = top_bar_height + 4.0;
-    let fallback = ShellRect::new(
-        (display_size.width - CONTROL_CENTER_WIDTH as f64 - 8.0).max(0.0),
-        target_y,
-        CONTROL_CENTER_WIDTH as f64,
-        input.view.height as f64,
+    let surface_rect = control_center_surface_rect(state, output);
+    let density = surface_rect.map_or_else(
+        || {
+            let world = state.shell.world();
+            let size = world
+                .get_resource::<nekoland_shell::ShellConfig>()
+                .map(|config| config.0.ui.size)
+                .unwrap_or_default();
+            nekoland_shell::ui::Density::resolve_popup_size(
+                size,
+                panel_state.opened_by == nekoland_shell::ui::InputKind::Touch,
+            )
+        },
+        |(_, density)| density,
     );
-    let rect = surface_rect.unwrap_or(fallback);
-    let mut input = input;
-    input.view_rect = rect;
+    let fallback = control_center_fallback_rect(state, output, display_size, panel_state, density);
+    let rect = surface_rect.map_or(fallback, |(rect, _)| rect);
+    let hash = control_center_hash(state, panel_state, density, rect, scale);
     let entity = {
         let Nekoland {
             shell,
@@ -95,8 +84,153 @@ pub(super) fn build_control_center(
             }
         }
     };
-    refresh_control_center_texture(state, output, entity, &input);
+    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
+        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+    });
+    if needs_ui {
+        let mut input = control_center_input(state, output, display_size, scale);
+        input.view_rect = rect;
+        refresh_control_center_texture(state, output, entity, &input);
+    }
     control_center_elements(state, entity, rect, display_size, scale)
+}
+
+fn control_center_surface_rect(
+    state: &Nekoland,
+    output: Entity,
+) -> Option<(ShellRect, nekoland_shell::ui::Density)> {
+    state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(state.shell.world())
+                .find(|(_, surface)| {
+                    surface.output == output
+                        && surface.kind == nekoland_shell::ui::SurfaceKind::ControlCenter
+                })
+                .map(|(_, surface)| (surface.rect, surface.density))
+        })
+}
+
+fn control_center_fallback_rect(
+    state: &Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    panel_state: nekoland_shell::ControlCenter,
+    density: nekoland_shell::ui::Density,
+) -> ShellRect {
+    let world = state.shell.world();
+    let top_bar_height = state
+        .ui
+        .rect(output)
+        .map(|rect| rect.height)
+        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
+    ShellRect::new(
+        (display_size.width - CONTROL_CENTER_WIDTH as f64 - 8.0).max(0.0),
+        top_bar_height + 4.0,
+        CONTROL_CENTER_WIDTH as f64,
+        nekoland_shell::ui::control_center_height(
+            panel_state.page,
+            world
+                .get_resource::<nekoland_shell::system::SystemStatus>()
+                .map_or(0, |system| system.network.networks.len()),
+            panel_state.opened_by == nekoland_shell::ui::InputKind::Touch
+                && world
+                    .get_resource::<nekoland_shell::ui::UiPasswordDraft>()
+                    .is_some(),
+            density,
+        ),
+    )
+}
+
+fn control_center_hash(
+    state: &mut Nekoland,
+    panel_state: nekoland_shell::ControlCenter,
+    density: nekoland_shell::ui::Density,
+    rect: ShellRect,
+    scale: f64,
+) -> u64 {
+    let world = state.shell.world();
+    let ui = world
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.clone())
+        .unwrap_or_default();
+    let system = world
+        .get_resource::<nekoland_shell::system::SystemStatus>()
+        .cloned()
+        .unwrap_or_default();
+    let rotation = world
+        .get_resource::<nekoland_shell::Rotation>()
+        .copied()
+        .unwrap_or_default();
+    let osk_mode = world
+        .get_resource::<nekoland_shell::osk::Osk>()
+        .map(|osk| osk.mode);
+    let virtual_pad_enabled = world
+        .get_resource::<nekoland_shell::virtual_pad::VirtualPad>()
+        .is_some_and(|pad| pad.enabled);
+    let (password_ssid, password) = network_password_field(world);
+    let draft = world
+        .get_resource::<nekoland_shell::ui::UiPasswordDraft>()
+        .filter(|draft| {
+            password_ssid
+                .as_deref()
+                .is_some_and(|ssid| draft.key == format!("network-password:{ssid}"))
+        })
+        .map(|draft| &draft.value);
+    let color = nekoland_ui::parse_hex_color(&ui.wallpaper_color)
+        .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
+    let dark_bar = state
+        .ui
+        .cache
+        .wallpaper_luma(&ui.wallpaper)
+        .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    CONTROL_CENTER_WIDTH.to_bits().hash(&mut hasher);
+    (rect.width as f32).to_bits().hash(&mut hasher);
+    (rect.height as f32).to_bits().hash(&mut hasher);
+    panel_state.page.hash(&mut hasher);
+    density.hash(&mut hasher);
+    system.network.available.hash(&mut hasher);
+    system.network.enabled.hash(&mut hasher);
+    system.network.connected.hash(&mut hasher);
+    system.network.strength.hash(&mut hasher);
+    system.network.networks.hash(&mut hasher);
+    system.network.scanning.hash(&mut hasher);
+    system.network.connecting.hash(&mut hasher);
+    system.network.error.hash(&mut hasher);
+    system.bluetooth.available.hash(&mut hasher);
+    system.bluetooth.enabled.hash(&mut hasher);
+    system.bluetooth.connected.hash(&mut hasher);
+    system.volume.available.hash(&mut hasher);
+    system.volume.percent.to_bits().hash(&mut hasher);
+    system.volume.muted.hash(&mut hasher);
+    system.backlight.available.hash(&mut hasher);
+    system.backlight.percent.to_bits().hash(&mut hasher);
+    system.password_ssid.hash(&mut hasher);
+    system.do_not_disturb.hash(&mut hasher);
+    rotation.sensor.is_some().hash(&mut hasher);
+    rotation.locked.hash(&mut hasher);
+    osk_mode.hash(&mut hasher);
+    virtual_pad_enabled.hash(&mut hasher);
+    password_ssid.as_deref().hash(&mut hasher);
+    draft
+        .map_or(password.as_str(), |draft| draft.as_str())
+        .hash(&mut hasher);
+    panel_state.focus.hash(&mut hasher);
+    panel_state.focus_visible.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    dark_bar.hash(&mut hasher);
+    ui.theme.hash(&mut hasher);
+    ui.size.hash(&mut hasher);
+    ui.accent.hash(&mut hasher);
+    ui.font.hash(&mut hasher);
+    ui.font_cjk.hash(&mut hasher);
+    ui.wallpaper.hash(&mut hasher);
+    ui.wallpaper_color.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn control_center_input(
@@ -105,11 +239,11 @@ fn control_center_input(
     display_size: ShellSize,
     scale: f64,
 ) -> ControlCenterInput {
-    let config = state
+    let ui = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
+        .map(|config| config.0.ui.clone())
         .unwrap_or_default();
     let touchscreen = state
         .shell
@@ -137,8 +271,8 @@ fn control_center_input(
     // whether the output merely has a touchscreen. Mirroring the shell here
     // keeps the View's geometry in sync with the UiSurface it will be drawn
     // into.
-    let density = nekoland_shell::ui::Density::resolve_popup(
-        &config,
+    let density = nekoland_shell::ui::Density::resolve_popup_size(
+        ui.size,
         panel_state.opened_by == nekoland_shell::ui::InputKind::Touch,
     );
     let rotation = state
@@ -186,15 +320,15 @@ fn control_center_input(
         focus_visible: panel_state.focus_visible,
     };
     view.height = nekoland_ui::control_center_height(&view);
-    let color = nekoland_ui::parse_hex_color(&config.ui.wallpaper_color)
+    let color = nekoland_ui::parse_hex_color(&ui.wallpaper_color)
         .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
     let dark_bar = state
         .ui
         .cache
-        .wallpaper_luma(&config.ui.wallpaper)
+        .wallpaper_luma(&ui.wallpaper)
         .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140);
-    let view_hash = control_center_view_hash(&config, &view, scale, dark_bar);
-    let theme = nekoland_ui::Theme::resolve(&config, dark_bar);
+    let view_hash = control_center_view_hash(&ui, &view, scale, dark_bar);
+    let theme = nekoland_ui::Theme::resolve_ui(&ui, dark_bar);
     let _ = display_size;
     ControlCenterInput {
         view,
@@ -246,7 +380,7 @@ struct ControlCenterRenderKey<'a> {
 }
 
 fn control_center_view_hash(
-    config: &nekoland_shell::config::Config,
+    config: &nekoland_shell::config::UiConfig,
     view: &ControlCenterState,
     scale: f64,
     dark_bar: bool,
@@ -256,13 +390,13 @@ fn control_center_view_hash(
         view,
         scale_bits: scale.to_bits(),
         dark_bar,
-        theme: config.ui.theme,
-        size: config.ui.size,
-        accent: &config.ui.accent,
-        font: &config.ui.font,
-        font_cjk: &config.ui.font_cjk,
-        wallpaper: &config.ui.wallpaper,
-        wallpaper_color: &config.ui.wallpaper_color,
+        theme: config.theme,
+        size: config.size,
+        accent: &config.accent,
+        font: &config.font,
+        font_cjk: &config.font_cjk,
+        wallpaper: &config.wallpaper,
+        wallpaper_color: &config.wallpaper_color,
     }
     .hash(&mut hasher);
     hasher.finish()

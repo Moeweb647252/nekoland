@@ -22,21 +22,31 @@ pub(super) fn build_power_dialog(
     if !state.ui.fonts_loaded {
         return None;
     }
+    let menu_open = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::PowerMenu>()?
+        .open
+        && state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ui::PowerMenu>()
+            .is_some_and(|menu| menu.output == Some(output));
+    if !menu_open {
+        return None;
+    }
     let menu = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ui::PowerMenu>()?
         .clone();
-    if !menu.open || menu.output != Some(output) {
-        return None;
-    }
-    let config = state
+    let ui = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
+        .map(|config| config.0.ui.clone())
         .unwrap_or_default();
-    let density = nekoland_shell::ui::Density::resolve_popup(&config, true);
+    let density = nekoland_shell::ui::Density::resolve_popup_size(ui.size, true);
     let panel = nekoland_shell::ui::power_dialog_panel(display_size, menu.confirm.is_some());
     let view = PowerDialogView {
         width: panel.width as f32,
@@ -48,13 +58,13 @@ pub(super) fn build_power_dialog(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     view.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
-    config.ui.theme.hash(&mut hasher);
-    config.ui.size.hash(&mut hasher);
-    config.ui.accent.hash(&mut hasher);
-    config.ui.wallpaper.hash(&mut hasher);
-    config.ui.wallpaper_color.hash(&mut hasher);
+    ui.theme.hash(&mut hasher);
+    ui.size.hash(&mut hasher);
+    ui.accent.hash(&mut hasher);
+    ui.wallpaper.hash(&mut hasher);
+    ui.wallpaper_color.hash(&mut hasher);
     let hash = hasher.finish();
-    let theme = nekoland_ui::Theme::resolve(&config, true);
+    let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
     let entity = {
         let Nekoland {
             shell,

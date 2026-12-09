@@ -209,6 +209,12 @@ pub struct NotificationBanner {
     pub output: Option<Entity>,
 }
 
+impl NotificationBanner {
+    pub fn visible_on(&self, output: Entity) -> bool {
+        self.visible && self.output == Some(output)
+    }
+}
+
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct InternalFocus(pub Option<Entity>);
 

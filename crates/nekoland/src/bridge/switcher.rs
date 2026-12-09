@@ -23,12 +23,6 @@ pub(super) fn build_switcher(
         .get_resource::<nekoland_shell::switcher::Switcher>()
         .copied()
         .filter(|switcher| switcher.visible)?;
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
-        .unwrap_or_default();
     let stage = state
         .shell
         .world()
@@ -91,7 +85,6 @@ pub(super) fn build_switcher(
     };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     view.hash(&mut hasher);
-    let theme = nekoland_ui::Theme::resolve(&config, true);
     let hash = hasher.finish();
     let entity = {
         let Nekoland {
@@ -114,7 +107,18 @@ pub(super) fn build_switcher(
             }
         }
     };
-    refresh_switcher(state, output, entity, &view, theme, hash, scale);
+    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
+        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+    });
+    if needs_ui {
+        let theme = state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| nekoland_ui::Theme::resolve_ui(&config.0.ui, true))
+            .unwrap_or_else(|| nekoland_ui::Theme::resolve(&Default::default(), true));
+        refresh_switcher(state, output, entity, &view, theme, hash, scale);
+    }
     Some(switcher_frame(state, output, entity, &view, scale))
 }
 

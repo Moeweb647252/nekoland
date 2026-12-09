@@ -14,6 +14,7 @@ struct OsdInput {
     theme: nekoland_ui::Theme,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_osd(
     state: &mut Nekoland,
     output: Entity,
@@ -21,12 +22,11 @@ pub(super) fn build_osd(
     scale: f64,
     locked: bool,
 ) -> Option<OsdFrame> {
-    let osd = state
+    let osd_visible = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ui::Osd>()
-        .cloned()
-        .unwrap_or_default();
+        .is_some_and(|osd| osd.visible);
     let power_off = state
         .shell
         .world()
@@ -38,14 +38,20 @@ pub(super) fn build_osd(
                     | nekoland_shell::system::PowerState::Suspending
             )
         });
-    if !osd.visible || locked || power_off || !state.ui.fonts_loaded {
+    if !osd_visible || locked || power_off || !state.ui.fonts_loaded {
         return None;
     }
-    let config = state
+    let osd = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ui::Osd>()
+        .cloned()
+        .unwrap_or_default();
+    let ui = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
+        .map(|config| config.0.ui.clone())
         .unwrap_or_default();
     let touchscreen = state
         .shell
@@ -57,7 +63,7 @@ pub(super) fn build_osd(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let density = nekoland_shell::ui::Density::resolve_popup(&config, touchscreen);
+    let density = nekoland_shell::ui::Density::resolve_popup_size(ui.size, touchscreen);
     let height = nekoland_shell::ui::osd_height(&osd, density);
     let view = OsdView {
         width: nekoland_shell::ui::OsdMetrics::of(osd.value.is_some(), density).width,
@@ -67,16 +73,16 @@ pub(super) fn build_osd(
         value: osd.value,
         kind: osd.kind,
     };
-    let color = nekoland_ui::parse_hex_color(&config.ui.wallpaper_color)
+    let color = nekoland_ui::parse_hex_color(&ui.wallpaper_color)
         .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
     let dark_bar = state
         .ui
         .cache
-        .wallpaper_luma(&config.ui.wallpaper)
+        .wallpaper_luma(&ui.wallpaper)
         .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140);
-    let theme = nekoland_ui::Theme::resolve(&config, dark_bar);
+    let theme = nekoland_ui::Theme::resolve_ui(&ui, dark_bar);
     let input = OsdInput {
-        hash: osd_hash(&config, &view, scale),
+        hash: osd_hash(&ui, &view, scale),
         view,
         density,
         scale,
@@ -120,15 +126,15 @@ pub(super) fn build_osd(
     osd_elements(state, entity, rect, scale)
 }
 
-fn osd_hash(config: &nekoland_shell::config::Config, view: &OsdView, scale: f64) -> u64 {
+fn osd_hash(config: &nekoland_shell::config::UiConfig, view: &OsdView, scale: f64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     view.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
-    config.ui.theme.hash(&mut hasher);
-    config.ui.size.hash(&mut hasher);
-    config.ui.accent.hash(&mut hasher);
-    config.ui.wallpaper.hash(&mut hasher);
-    config.ui.wallpaper_color.hash(&mut hasher);
+    config.theme.hash(&mut hasher);
+    config.size.hash(&mut hasher);
+    config.accent.hash(&mut hasher);
+    config.wallpaper.hash(&mut hasher);
+    config.wallpaper_color.hash(&mut hasher);
     hasher.finish()
 }
 

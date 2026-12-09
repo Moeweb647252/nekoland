@@ -2261,3 +2261,40 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-18 — 2026-12-10
+
+- `UiRenderCache` 新增统一的 `cached_image_texture`：命中只 `get_mut`
+  更新 `last_used`；导入时 `take()` 走 RGBA 并原值回填失败重试；仅在
+  新纹理导入成功后 `trim_to_limit()`，命中路径不再扫全表。测试
+  `resident_image_hits_update_lru_without_trimming` 验证 LRU 就地更新。
+- `AppList` 增加 `revision`、`by_id`/`by_icon` 索引；`replace`、重排与
+  隐藏都会推进 `revision` 并重建索引；Launchpad hash 只混入
+  `apps_revision`，图标查找使用 `AppList::entry`，正常帧不再克隆
+  `AppList.entries` 两次。
+- 顶栏先做可见性判断，再取 `UiConfig`/`SystemStatus` 字段，不再克隆整份
+  `Config`、`SystemStatus` 或 `Osk`；OSK、OSD、通知中心、电源对话框、
+  Banner 先借用判断 `visible/open/progress`，不可见时零克隆。时钟文本在
+  `UiRuntime::clock_text` 按分钟桶与格式缓存，测试
+  `cached_clock_only_reformats_when_the_minute_or_format_changes` 覆盖
+  分钟切换与格式变化。
+- `prepare_frame` 每帧只计算一次 `window_intersects_output`，标题栏、抓手
+  和场景窗口复用结果；`UiRuntime::prune` 去掉数量判断的误跳过，改为直接
+  就地 `retain`，测试 `prune_keeps_live_surfaces_and_drops_dead_entities`
+  覆盖活/死实体。
+- `wallpaper_color` 在 `UiRuntime` 按配置字符串缓存，顶栏、VirtualPad 等
+  热路径不再每帧解析 hex。
+- 顶栏、控制中心、通知中心、菜单、切换器与窗口列表先按借用字段算
+  view hash；命中且无输入时不构造 `TopBarState`/`ControlCenterState`/
+  `NotificationCenterState`/`MenuModel`/`SwitcherView`/`WindowListView`。
+  通知中心日历只在真正重画时调用 `jiff::Zoned::now()`；窗口列表缩略图
+  条目只为热区合成收集，不再为构造已命中的 View 重复克隆标题。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets --
+  -D warnings`、`cargo test --workspace -- --test-threads=1` 全绿，
+  `virtual_pad_renders_without_atlas_rebuild_or_idle_damage` 连续 5 次
+  单独复跑通过；`virtual-pad-idle.png` 与
+  `shared-painter-control-center.png` 实际截图核对，四个 pad、指针箭头、
+  顶栏和控制中心布局正常。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
