@@ -2048,3 +2048,31 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 真机 Xwayland 调查 — 2026-12-09
+
+- 初始状态：`10.2.0.9`（yunluo，Debian 13，aarch64）的 nekoland
+  session 正在运行，但 `xwayland` 为 `null`、`/tmp/.X11-unix` 为空、
+  没有 satellite/Xwayland 进程。根因是设备没有 `xwayland-satellite`，
+  启动探测失败；配置里也没有显式 `[xwayland]` 段。
+- 交叉编译：从 `xwayland-satellite` v0.8.3 源码用
+  `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc`、
+  `PKG_CONFIG_ALLOW_CROSS=1`、
+  `PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig`
+  构建 aarch64 release，stripped 4.9 MB；依赖
+  `libxcb-{composite,randr,res}-dev:arm64`、`libxcb-util-dev:arm64`、
+  `libxcb-cursor-dev:arm64`。装到 `/usr/local/bin/xwayland-satellite`，
+  `--test-listenfd-support` 返回 0。
+- 按需启动：配置启用后重启 session，先出现 `X0` 监听
+  （`running=false`）；启动 `DISPLAY=:0 xterm` 后才出现
+  satellite/Xwayland，dump 变 `running=true`，xterm 作为普通
+  `XTerm` toplevel，截图 `/tmp/xwayland-xterm.png`（2000×1200）。
+- 触摸：注入 touch down/motion/up 后，X11 `xev` 记录到
+  `ButtonPress`、`MotionNotify`、`ButtonRelease`。
+- 真机 bug 与修复：杀掉 satellite/Xwayland 后，原实现的重新监听
+  日志报 `failed to re-listen for X11 clients error=Address already in
+  use (os error 98)`，因为 abstract socket 名字仍被旧监听 fd 占用。
+  改为保留原监听 fd、只清积压连接并重新挂回事件源；修复后重新连接
+  会复用同一 fd 并重新拉起 satellite，`running` 回到 true。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets
+  -- -D warnings` 通过；M6 三个 Xwayland 测试通过。

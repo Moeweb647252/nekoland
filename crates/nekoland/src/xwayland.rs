@@ -216,6 +216,7 @@ fn launch_satellite(state: &mut Nekoland) {
         }
         Err(error) => {
             tracing::warn!(%error, "failed to start xwayland-satellite");
+            discard_pending(&xwayland.listen_fds);
             install_listeners(state);
         }
     }
@@ -266,12 +267,7 @@ fn watch_satellite(state: &mut Nekoland, child: Child) {
                 if let Some(mut child) = xwayland.child.take() {
                     let _ = child.wait();
                 }
-                xwayland.listen_fds.clear();
-            }
-            if let Some(xwayland) = state.session.xwayland.as_mut()
-                && let Err(error) = bind_listeners(xwayland)
-            {
-                tracing::warn!(%error, "failed to re-listen for X11 clients");
+                discard_pending(&xwayland.listen_fds);
             }
             install_listeners(state);
             Ok(PostAction::Remove)
@@ -281,6 +277,18 @@ fn watch_satellite(state: &mut Nekoland, child: Child) {
         && let Some(xwayland) = state.session.xwayland.as_mut()
     {
         xwayland.child_pidfd = Some(token);
+    }
+}
+
+fn discard_pending(listeners: &[OwnedFd]) {
+    use std::os::unix::net::UnixListener;
+    for fd in listeners {
+        let Ok(cloned) = fd.try_clone() else {
+            continue;
+        };
+        let listener = UnixListener::from(cloned);
+        let _ = listener.set_nonblocking(true);
+        while listener.accept().is_ok() {}
     }
 }
 
