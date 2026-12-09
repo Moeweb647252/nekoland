@@ -37,8 +37,8 @@ fn bench_shell() -> (Shell, UpdateOutput) {
         shell.sync_window(
             window,
             Some(output),
-            &format!("bench.{index}"),
-            &format!("Window {index}"),
+            Some(&format!("bench.{index}")),
+            Some(&format!("Window {index}")),
             None,
             Some(Size::new(320.0, 200.0)),
             Some(SizeHints::default()),

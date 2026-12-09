@@ -339,8 +339,8 @@ impl Shell {
         &mut self,
         entity: Entity,
         output: Option<Entity>,
-        app_id: &str,
-        title: &str,
+        app_id: Option<&str>,
+        title: Option<&str>,
         icon: Option<Option<String>>,
         size: Option<Size>,
         hints: Option<SizeHints>,
@@ -360,11 +360,21 @@ impl Shell {
             world.entity_mut(entity).insert(OnOutput(output));
         }
         if let Some(mut info) = world.get_mut::<AppInfo>(entity) {
-            let next_icon = icon.unwrap_or_else(|| info.icon.clone());
-            if info.app_id != app_id || info.title != title || info.icon != next_icon {
-                info.app_id = app_id.to_owned();
-                info.title = title.to_owned();
-                info.icon = next_icon;
+            let icon_changed = icon
+                .as_ref()
+                .is_some_and(|next_icon| info.icon != *next_icon);
+            let app_id_changed = app_id.is_some_and(|app_id| info.app_id != app_id);
+            let title_changed = title.is_some_and(|title| info.title != title);
+            if app_id_changed || title_changed || icon_changed {
+                if let Some(app_id) = app_id {
+                    info.app_id = app_id.to_owned();
+                }
+                if let Some(title) = title {
+                    info.title = title.to_owned();
+                }
+                if let Some(next_icon) = icon {
+                    info.icon = next_icon;
+                }
             }
         }
         if commit && let Some(mut count) = world.get_mut::<CommitCount>(entity) {
@@ -4084,8 +4094,8 @@ mod tests {
         shell.sync_window(
             window,
             Some(output),
-            "app",
-            "title",
+            Some("app"),
+            Some("title"),
             None,
             None,
             None,
@@ -4102,8 +4112,8 @@ mod tests {
         shell.sync_window(
             window,
             None,
-            "app",
-            "title",
+            Some("app"),
+            Some("title"),
             Some(Some("app-icon".to_owned())),
             None,
             None,
@@ -4122,8 +4132,8 @@ mod tests {
         shell.sync_window(
             window,
             None,
-            "app",
-            "title",
+            Some("app"),
+            Some("title"),
             Some(None),
             None,
             None,
@@ -4138,6 +4148,42 @@ mod tests {
                 .and_then(|info| info.icon.as_deref()),
             None
         );
+    }
+
+    #[test]
+    fn sync_window_without_icon_keeps_metadata_change_tracking_exact() {
+        let mut shell = shell();
+        let window = shell.spawn_window();
+        shell.sync_window(
+            window,
+            None,
+            Some("app"),
+            Some("title"),
+            Some(Some("app-icon".to_owned())),
+            None,
+            None,
+            ParentChange::Keep,
+            None,
+            false,
+        );
+        let before = shell
+            .world()
+            .get::<AppInfo>(window)
+            .cloned()
+            .expect("window has AppInfo");
+        shell.sync_window(
+            window,
+            None,
+            Some("app"),
+            Some("title"),
+            None,
+            None,
+            None,
+            ParentChange::Keep,
+            None,
+            false,
+        );
+        assert_eq!(shell.world().get::<AppInfo>(window), Some(&before));
     }
 
     #[test]
@@ -4171,8 +4217,8 @@ mod tests {
         shell.sync_window(
             window,
             Some(left),
-            "",
-            "",
+            Some(""),
+            Some(""),
             None,
             None,
             None,
@@ -4531,8 +4577,8 @@ mod tests {
         shell.sync_window(
             window,
             Some(output),
-            "test",
-            "test",
+            Some("test"),
+            Some("test"),
             None,
             Some(Size::new(400.0, 300.0)),
             None,
@@ -4561,8 +4607,8 @@ mod tests {
         shell.sync_window(
             window,
             Some(output),
-            "test",
-            "test",
+            Some("test"),
+            Some("test"),
             None,
             Some(Size::new(400.0, 300.0)),
             None,
@@ -4945,8 +4991,8 @@ mod tests {
         shell.sync_window(
             child,
             Some(output),
-            "",
-            "",
+            Some(""),
+            Some(""),
             None,
             None,
             None,

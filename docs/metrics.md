@@ -2298,3 +2298,24 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-19 — 2026-12-10
+
+- `runtime::after_commit` 接收 `commit()` 已求出的根 surface，只做一次
+  根实体查找；`sync_window` 从两次合并为一次，`app_id`/`title` 只在
+  与 `AppInfo` 不同时才从 `XdgToplevelSurfaceData` 克隆并写成 patch，
+  `update_foreign_toplevel` 只在这次写入后检查一次。
+- `Shell::sync_window` 的 `app_id`/`title` 改为可选 patch：`None` 表示
+  保持现值，元数据未变与装饰模式重写都不再克隆字符串；新增
+  `sync_window_without_icon_keeps_metadata_change_tracking_exact` 覆盖
+  装饰等其他调用路径不误改 `AppInfo`。
+- `CompositorHandler::commit` 先求根 surface；根实体是已知 toplevel 时
+  跳过 `ensure_layer_configured` 的输出/图层扫描；重画输出从根 surface
+  解析，修复 subsurface commit 回退首输出；移除每帧重复的
+  `sync_keyboard_focus`，映射/解映射和焦点 operation 仍各自调用。
+- `protocols` 里装饰模式与 xdg-toplevel-icon 的 `sync_window` 只写发生
+  变化的字段，不再先从 `AppInfo` 克隆 `app_id`/`title`。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets --
+  -D warnings` 通过；`cargo test -p nekoland-shell` 267 项 + 2 项锁屏
+  回归通过；`cargo test -p nekoland --test m0 --test m2 --test m3 --
+  --test-threads=1` 全绿（含 decoration、subsurface、映射与焦点路径）。

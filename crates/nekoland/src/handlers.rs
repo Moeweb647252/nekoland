@@ -325,26 +325,30 @@ impl CompositorHandler for Nekoland {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
-        ensure_layer_configured(self, surface);
+        let root = std::iter::successors(Some(surface.clone()), |surface| {
+            smithay::wayland::compositor::get_parent(surface)
+        })
+        .last()
+        .unwrap_or_else(|| surface.clone());
+        let root_toplevel = runtime::surface_entity(&root)
+            .is_some_and(|entity| self.handles.toplevels.contains_key(&entity));
+        if !root_toplevel {
+            ensure_layer_configured(self, surface);
+        }
         self.popups.commit(surface);
         if let Some(smithay::desktop::PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
             && !popup.is_initial_configure_sent()
         {
             let _ = popup.send_configure();
         }
-        runtime::after_commit(self, surface);
-        let root = std::iter::successors(Some(surface.clone()), |surface| {
-            smithay::wayland::compositor::get_parent(surface)
-        })
-        .last()
-        .unwrap_or_else(|| surface.clone());
+        runtime::after_commit(self, &root);
         if let Some(entity) = runtime::surface_entity(&root)
             && let Some(toplevel) = self.handles.toplevels.get(&entity).cloned()
             && !toplevel.is_initial_configure_sent()
         {
             toplevel_initial_configure(self, &toplevel);
         }
-        if let Some(output) = runtime::surface_entity(surface)
+        if let Some(output) = runtime::surface_entity(&root)
             .and_then(|entity| {
                 self.shell
                     .world()
@@ -355,7 +359,6 @@ impl CompositorHandler for Nekoland {
         {
             self.queue_redraw(output);
         }
-        runtime::sync_keyboard_focus(self);
     }
 }
 
@@ -379,8 +382,8 @@ impl XdgShellHandler for Nekoland {
         self.shell.sync_window(
             entity,
             Some(output),
-            "",
-            "",
+            Some(""),
+            Some(""),
             None,
             None,
             None,

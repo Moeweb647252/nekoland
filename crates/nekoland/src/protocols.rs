@@ -776,17 +776,11 @@ fn sync_decoration(
     entity: Entity,
     wants: nekoland_shell::components::WantsDecoration,
 ) {
-    let (app_id, title) = state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::AppInfo>(entity)
-        .map(|info| (info.app_id.clone(), info.title.clone()))
-        .unwrap_or_default();
     state.shell.sync_window(
         entity,
         None,
-        &app_id,
-        &title,
+        None,
+        None,
         None,
         None,
         None,
@@ -1236,17 +1230,11 @@ pub(crate) fn sync_toplevel_icon(state: &mut Nekoland, surface: &WlSurface) {
         );
         state.handles.window_icons.remove(&entity);
     }
-    let (app_id, title) = state
-        .shell
-        .world()
-        .get::<nekoland_shell::components::AppInfo>(entity)
-        .map(|info| (info.app_id.clone(), info.title.clone()))
-        .unwrap_or_default();
     state.shell.sync_window(
         entity,
         None,
-        &app_id,
-        &title,
+        None,
+        None,
         Some(icon_name),
         None,
         None,

@@ -48,11 +48,7 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
             .unwrap()
             .lock()
             .unwrap();
-        (
-            data.app_id.clone().unwrap_or_default(),
-            data.title.clone().unwrap_or_default(),
-            data.parent.clone(),
-        )
+        (data.app_id.clone(), data.title.clone(), data.parent.clone())
     });
     let parent_entity = parent
         .and_then(|surface| surface_entity(&surface))
@@ -61,8 +57,8 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
     state.shell.sync_window(
         entity,
         Some(output_of(state, entity)),
-        &app_id,
-        &title,
+        app_id.as_deref(),
+        title.as_deref(),
         None,
         None,
         None,
@@ -73,42 +69,44 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
     crate::bridge::update_foreign_toplevel(state, entity);
 }
 
-pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
-    let root = std::iter::successors(Some(surface.clone()), |surface| {
-        smithay::wayland::compositor::get_parent(surface)
-    })
-    .last()
-    .unwrap_or_else(|| surface.clone());
-    if let Some(window) = state
-        .handles
-        .windows
-        .get(&surface_entity(&root).unwrap_or(Entity::PLACEHOLDER))
-    {
-        window.on_commit();
-    }
-    let Some(entity) = surface_entity(&root) else {
+pub fn after_commit(state: &mut Nekoland, root: &WlSurface) {
+    let Some(entity) = surface_entity(root) else {
         return;
     };
+    if let Some(window) = state.handles.windows.get(&entity) {
+        window.on_commit();
+    }
     let Some(_toplevel) = state.handles.toplevels.get(&entity).cloned() else {
         return;
     };
     if state.handles.pending_window_icons.remove(&entity) {
-        crate::protocols::sync_toplevel_icon(state, &root);
+        crate::protocols::sync_toplevel_icon(state, root);
     }
-    let (app_id, title, hints) = with_states(&root, |states| {
+    let (app_id, title, hints) = with_states(root, |states| {
         let data = states
             .data_map
             .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-            .unwrap()
+            .expect("toplevel surface has XdgToplevelSurfaceData")
             .lock()
-            .unwrap();
+            .expect("XdgToplevelSurfaceData lock poisoned");
+        let current = state.shell.world().get::<AppInfo>(entity);
+        let app_id = data
+            .app_id
+            .as_ref()
+            .filter(|app_id| current.is_none_or(|info| info.app_id != **app_id))
+            .cloned();
+        let title = data
+            .title
+            .as_ref()
+            .filter(|title| current.is_none_or(|info| info.title != **title))
+            .cloned();
         let mut cached = states
             .cached_state
             .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
         let cached = cached.current();
         (
-            data.app_id.clone().unwrap_or_default(),
-            data.title.clone().unwrap_or_default(),
+            app_id,
+            title,
             Some(SizeHints {
                 min: nekoland_shell::geometry::Size::new(
                     cached.min_size.w.max(0) as f64,
@@ -121,26 +119,13 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
             }),
         )
     });
-    state.shell.sync_window(
-        entity,
-        Some(output_of(state, entity)),
-        &app_id,
-        &title,
-        None,
-        None,
-        hints,
-        ParentChange::Keep,
-        None,
-        false,
-    );
-    crate::bridge::update_foreign_toplevel(state, entity);
     let has_buffer =
-        smithay::backend::renderer::utils::with_renderer_surface_state(&root, |state| {
+        smithay::backend::renderer::utils::with_renderer_surface_state(root, |state| {
             state.buffer().is_some()
         })
         .unwrap_or(false);
     let client_size =
-        smithay::backend::renderer::utils::with_renderer_surface_state(&root, |state| {
+        smithay::backend::renderer::utils::with_renderer_surface_state(root, |state| {
             state.surface_size()
         })
         .flatten();
@@ -154,18 +139,11 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
 
     let size =
         client_size.map(|size| nekoland_shell::geometry::Size::new(size.w as f64, size.h as f64));
-    let size_changed = size.is_some_and(|size| {
-        state
-            .shell
-            .world()
-            .get::<ClientSize>(entity)
-            .is_none_or(|current| current.0 != size)
-    });
     state.shell.sync_window(
         entity,
         Some(output_of(state, entity)),
-        &app_id,
-        &title,
+        app_id.as_deref(),
+        title.as_deref(),
         None,
         size,
         hints,
@@ -173,7 +151,7 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         None,
         true,
     );
-    let _ = size_changed;
+    crate::bridge::update_foreign_toplevel(state, entity);
 }
 
 fn enter_mapped_window(state: &mut Nekoland, entity: Entity) -> bool {
