@@ -24,7 +24,7 @@ pub mod system;
 pub mod time;
 pub mod ui;
 pub mod virtual_pad;
-pub(crate) mod window_tree;
+pub mod window_tree;
 
 pub use bevy_app;
 pub use bevy_ecs;
@@ -110,6 +110,7 @@ fn initialize_resources(app: &mut App) {
         .init_resource::<system::SystemStatus>()
         .init_resource::<system::Power>()
         .init_resource::<system::LastActivity>()
+        .init_resource::<window_tree::VisibleWindowOrderCache>()
         .init_resource::<system::SessionLock>()
         .init_resource::<system::NotificationCenter>()
         .init_resource::<system::NotificationPanel>()
@@ -227,6 +228,7 @@ fn add_core_update_systems(app: &mut App) {
                 policy::sync_layout_rects.run_if(policy::layout_rect_inputs_changed),
                 policy::layout_thumbnails,
                 policy::derive_window_states.run_if(policy::window_state_inputs_changed),
+                window_tree::rebuild_visible_window_orders,
             )
                 .chain()
                 .in_set(PolicySet::Layout),

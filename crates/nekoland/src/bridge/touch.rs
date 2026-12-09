@@ -461,7 +461,6 @@ fn touch_motion(
                         time: input_time,
                     },
                 );
-                handle.frame(state);
             }
         }
         nekoland_shell::TouchOwner::Ui(entity) => {

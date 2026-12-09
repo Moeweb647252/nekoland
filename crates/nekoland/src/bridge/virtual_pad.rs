@@ -328,9 +328,18 @@ fn inject_motion(state: &mut Nekoland, output: Entity, dx: f64, dy: f64) {
     state.pointer_visible = true;
     let next_x = (state.pointer_location.x + dx).clamp(0.0, (screen.width - 1.0).max(0.0));
     let next_y = (state.pointer_location.y + dy).clamp(0.0, (screen.height - 1.0).max(0.0));
-    super::input::inject_pointer_motion(state, &pointer, output, next_x, next_y);
-
-    let focus = focus_under(state, output, next_x, next_y);
+    let point = ShellPoint::new(next_x, next_y);
+    let owner = state
+        .pointer_owner_down
+        .unwrap_or_else(|| state.shell.pointer_owner(output, point));
+    let client = matches!(owner, nekoland_shell::TouchOwner::Client);
+    let focus = if client {
+        super::input::pointer_motion_without_frame(state, &pointer, output, point);
+        focus_under(state, output, next_x, next_y)
+    } else {
+        super::input::inject_pointer_motion(state, &pointer, output, next_x, next_y);
+        None
+    };
     if focus.is_some() {
         let time = InputTime::from_millis(millis_u32(state.clock_now()));
         pointer.relative_motion(

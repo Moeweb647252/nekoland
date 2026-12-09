@@ -601,6 +601,16 @@ fn pointer_client_motion(
     output: Entity,
     point: ShellPoint,
 ) {
+    pointer_motion_without_frame(state, pointer, output, point);
+    pointer.frame(state);
+}
+
+pub(crate) fn pointer_motion_without_frame(
+    state: &mut Nekoland,
+    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
+    output: Entity,
+    point: ShellPoint,
+) {
     let focus = focus_under(state, output, point.x, point.y);
     pointer.motion(
         state,
@@ -613,7 +623,6 @@ fn pointer_client_motion(
     );
     state.last_input_serial = Some(Serial::from(state.next_serial));
     state.next_serial += 1;
-    pointer.frame(state);
 }
 
 fn send_owned_pointer(state: &mut Nekoland, pointer: nekoland_shell::policy::OwnedPointer) {

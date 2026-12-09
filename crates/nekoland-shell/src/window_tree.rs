@@ -5,7 +5,116 @@ use std::collections::{HashMap, HashSet};
 
 use bevy_ecs::prelude::*;
 
-use crate::components::{LayoutRect, OnOutput, ParentWindow, Stacking, Unmapped, Window};
+use crate::components::{
+    LayoutRect, OnOutput, OutputMode, OutputStage, ParentWindow, Stacking, Unmapped, Window,
+};
+
+#[derive(Debug, Default, Clone)]
+pub struct VisibleWindowOrder {
+    #[allow(dead_code)]
+    pub(crate) tree: WindowTree,
+    #[allow(dead_code)]
+    pub roots: Vec<Entity>,
+    pub ordered: Vec<Entity>,
+}
+
+#[derive(Resource, Debug, Default, Clone)]
+pub struct VisibleWindowOrderCache {
+    pub by_output: HashMap<Entity, VisibleWindowOrder>,
+    pub rebuilds: u64,
+}
+
+impl VisibleWindowOrderCache {
+    pub fn order(&self, output: Entity) -> Option<&VisibleWindowOrder> {
+        self.by_output.get(&output)
+    }
+}
+
+pub fn rebuild_visible_window_orders(
+    mut cache: ResMut<VisibleWindowOrderCache>,
+    stages: Query<(Entity, &OutputStage)>,
+    windows: Query<(
+        Entity,
+        &OnOutput,
+        Option<&ParentWindow>,
+        Option<&Stacking>,
+        Option<&Unmapped>,
+        Option<&Window>,
+        Option<&LayoutRect>,
+    )>,
+    changed_stages: Query<Entity, Or<(Added<OutputStage>, Changed<OutputStage>)>>,
+    changed_modes: Query<Entity, Or<(Added<OutputMode>, Changed<OutputMode>)>>,
+    changed_windows: Query<
+        Entity,
+        Or<(
+            Added<OnOutput>,
+            Changed<OnOutput>,
+            Added<ParentWindow>,
+            Changed<ParentWindow>,
+            Added<Stacking>,
+            Changed<Stacking>,
+            Added<Unmapped>,
+            Changed<Unmapped>,
+        )>,
+    >,
+    added_layouts: Query<Entity, Added<LayoutRect>>,
+    changed_rects: Query<Entity, Changed<LayoutRect>>,
+    mut removed_stages: RemovedComponents<OutputStage>,
+    mut removed_modes: RemovedComponents<OutputMode>,
+    mut removed_windows: RemovedComponents<Window>,
+    mut removed_layouts: RemovedComponents<LayoutRect>,
+    mut removed_unmapped: RemovedComponents<Unmapped>,
+) {
+    let changed = !changed_stages.is_empty()
+        || !changed_modes.is_empty()
+        || !changed_windows.is_empty()
+        || !added_layouts.is_empty()
+        || !changed_rects.is_empty()
+        || removed_stages.read().next().is_some()
+        || removed_modes.read().next().is_some()
+        || removed_windows.read().next().is_some()
+        || removed_layouts.read().next().is_some()
+        || removed_unmapped.read().next().is_some();
+    if !changed {
+        return;
+    }
+    cache.rebuilds = cache.rebuilds.saturating_add(1);
+    cache.by_output.clear();
+    for (output, stage) in &stages {
+        let tree = WindowTree::build_cached(&windows, output);
+        let roots = match &stage.0.mode {
+            crate::stage::StageMode::Canvas => {
+                let mut roots = windows
+                    .iter()
+                    .filter(|(_, on, parent, _, unmapped, window, layout)| {
+                        on.0 == output
+                            && parent.is_none()
+                            && unmapped.is_none()
+                            && window.is_some()
+                            && layout.is_some()
+                    })
+                    .map(|(entity, _, _, stacking, _, _, _)| {
+                        (entity, stacking.map_or(0, |stacking| stacking.0))
+                    })
+                    .collect::<Vec<_>>();
+                roots.sort_by_key(|(entity, stacking)| (*stacking, *entity));
+                roots.into_iter().map(|(entity, _)| entity).collect()
+            }
+            crate::stage::StageMode::Single(window) => vec![*window],
+            crate::stage::StageMode::Split { first, second, .. } => vec![*first, *second],
+            crate::stage::StageMode::Overview { .. } => Vec::new(),
+        };
+        let ordered = tree.ordered(&roots);
+        cache.by_output.insert(
+            output,
+            VisibleWindowOrder {
+                tree,
+                roots,
+                ordered,
+            },
+        );
+    }
+}
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct WindowTree {
@@ -48,6 +157,29 @@ impl WindowTree {
                     && world.get::<LayoutRect>(*entity).is_some()
             })
             .map(|(entity, _, parent, _)| (entity, parent.map(|parent| parent.0)))
+            .collect();
+        Self::from_candidates(candidates)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn build_cached(
+        windows: &Query<(
+            Entity,
+            &OnOutput,
+            Option<&ParentWindow>,
+            Option<&Stacking>,
+            Option<&Unmapped>,
+            Option<&Window>,
+            Option<&LayoutRect>,
+        )>,
+        output: Entity,
+    ) -> Self {
+        let candidates = windows
+            .iter()
+            .filter(|(_, on, _, _, unmapped, window, layout)| {
+                on.0 == output && unmapped.is_none() && window.is_some() && layout.is_some()
+            })
+            .map(|(entity, _, parent, _, _, _, _)| (entity, parent.map(|parent| parent.0)))
             .collect();
         Self::from_candidates(candidates)
     }

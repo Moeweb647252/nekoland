@@ -698,6 +698,12 @@ impl Shell {
     /// another output or still `Unmapped` are omitted, and cycles are cut.
     pub fn visible_window_order(&self, output: Entity) -> Vec<Entity> {
         let world = self.app.world();
+        if let Some(entry) = world
+            .get_resource::<crate::window_tree::VisibleWindowOrderCache>()
+            .and_then(|cache| cache.order(output))
+        {
+            return entry.ordered.clone();
+        }
         let Some(stage) = world.get::<OutputStage>(output) else {
             return Vec::new();
         };
@@ -903,13 +909,13 @@ fn touch_is_shell_busy(world: &World, output: Entity) -> bool {
 }
 
 fn touch_in_shell_zone(world: &World, display: Size, point: Point) -> bool {
-    let config = world
-        .get_resource::<crate::ShellConfig>()
-        .map(|config| config.0.gestures.clone())
-        .unwrap_or_default();
-    point.y < config.top_edge as f64
-        || point.y >= display.height - config.bottom_edge as f64
-        || point.x >= display.width - config.right_edge as f64
+    let Some(config) = world.get_resource::<crate::ShellConfig>() else {
+        return false;
+    };
+    let gestures = &config.0.gestures;
+    point.y < gestures.top_edge as f64
+        || point.y >= display.height - gestures.bottom_edge as f64
+        || point.x >= display.width - gestures.right_edge as f64
 }
 
 fn touch_on_osk(world: &World, display: Size, point: Point) -> bool {
@@ -973,10 +979,10 @@ fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<En
         )
         .contains(point)
     };
-    let mut surfaces: Vec<(u32, Entity)> = world
+    world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
-        .map(|mut query| {
-            let surfaces = query
+        .and_then(|mut query| {
+            query
                 .iter(world)
                 .filter(|(entity, surface)| surface.output == output && present(*entity))
                 .filter(|(_, surface)| {
@@ -986,13 +992,9 @@ fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<En
                     )
                 })
                 .map(|(entity, surface)| (surface_layer(surface.kind), entity))
-                .collect::<Vec<_>>();
-            let mut surfaces = surfaces;
-            surfaces.sort_by_key(|(layer, entity)| (*layer, *entity));
-            surfaces
+                .max()
+                .map(|(_, entity)| entity)
         })
-        .unwrap_or_default();
-    surfaces.pop().map(|(_, entity)| entity)
 }
 
 fn touch_on_window_list(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
@@ -1184,8 +1186,14 @@ fn surface_layer(kind: crate::ui::SurfaceKind) -> u32 {
 
 fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
     let stage = world.get::<OutputStage>(output)?;
-    let roots = stage_root_windows(world, output, &stage.0.mode);
-    let windows = WindowTree::build(world, output).ordered(&roots);
+    let windows = world
+        .get_resource::<crate::window_tree::VisibleWindowOrderCache>()
+        .and_then(|cache| cache.order(output))
+        .map(|entry| entry.ordered.clone())
+        .unwrap_or_else(|| {
+            let roots = stage_root_windows(world, output, &stage.0.mode);
+            WindowTree::build(world, output).ordered(&roots)
+        });
     let title_bars: Vec<(Entity, Rect, Entity)> = world
         .try_query::<(Entity, &crate::ui::UiSurface)>()
         .map(|mut query| {
@@ -1876,6 +1884,67 @@ mod tests {
         let descendants = tree.descendants(&[parent]);
         assert_eq!(descendants.len(), 100);
         assert_eq!(descendants.last(), Some(&chain[100]));
+    }
+
+    #[test]
+    fn pointer_owner_reads_the_cached_window_order_without_rebuilding_it() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 200.0, 200.0));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        let before = shell
+            .world()
+            .resource::<crate::window_tree::VisibleWindowOrderCache>()
+            .rebuilds;
+        for _ in 0..100 {
+            assert_eq!(
+                shell.pointer_owner(output, Point::new(200.0, 200.0)),
+                TouchOwner::Client
+            );
+        }
+        let after = shell
+            .world()
+            .resource::<crate::window_tree::VisibleWindowOrderCache>()
+            .rebuilds;
+        assert_eq!(
+            after, before,
+            "pointer_owner must not rebuild WindowTree between updates"
+        );
+        assert_eq!(
+            shell.visible_window_order(output),
+            vec![window],
+            "cached order must still match the live tree"
+        );
+    }
+
+    #[test]
+    fn cache_rebuilds_when_a_window_unmaps_or_a_parent_changes() {
+        let (mut shell, output) = output_shell();
+        let parent = canvas_window(&mut shell, output, Rect::new(10.0, 10.0, 700.0, 500.0));
+        let child = canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 200.0, 150.0));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.visible_window_order(output),
+            vec![child, parent],
+            "canvas roots sort by (Stacking, Entity)"
+        );
+        shell
+            .app
+            .world_mut()
+            .entity_mut(child)
+            .insert(ParentWindow(parent));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.visible_window_order(output),
+            vec![parent, child],
+            "attaching the child under the earlier root keeps the root order"
+        );
+        shell.app.world_mut().entity_mut(child).insert(Unmapped);
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.visible_window_order(output),
+            vec![parent],
+            "unmapping a child must remove it from the cached order"
+        );
     }
 
     #[test]

@@ -2218,3 +2218,25 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-07 — 2026-12-10
+
+- 新增 `VisibleWindowOrderCache`：按输出保存 `WindowTree`、根窗口和
+  排序后的可见窗口；由 `rebuild_visible_window_orders` 在
+  `OutputStage`/`OutputMode`/`OnOutput`/`ParentWindow`/`Stacking`/
+  `Unmapped`/`LayoutRect` 增删时重建，静态时不再重建。
+- `Shell::visible_window_order`、`pointer_owner`/`touch_owner` 的窗口命中
+  都先读缓存；`touch_on_ui_surface`、`touch_on_popup` 改为单趟取最上层，
+  `touch_in_shell_zone` 不再克隆整份 `gestures`。
+- VirtualPad 客户端指针移动复用 `pointer_motion_without_frame` 的结果，
+  同一帧最多一次 `focus_under`；libinput `TouchMotion` 不再逐 slot
+  发 `wl_touch.frame()`，统一由 `InputEvent::TouchFrame` 提交。
+- 回归测试：`pointer_owner_reads_the_cached_window_order_without_rebuilding_it`
+  连续 100 次命中后 `rebuilds` 不变；`cache_rebuilds_when_a_window_unmaps_or_a_parent_changes`
+  验证 `ParentWindow` 与 `Unmapped` 会触发重建并更新顺序。
+- 验证：`cargo test -p nekoland-shell` 264 项通过；`virtual_pad` 10 项、
+  `bridge::touch` 单测通过；`cargo clippy -p nekoland-shell -p nekoland
+  --all-targets -- -D warnings` 通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
