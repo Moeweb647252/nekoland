@@ -868,14 +868,38 @@ fn closing_menu_stays_rendered_during_its_fade() {
             pixels[offset + 3],
         ]
     };
+    let menu_paints = |dump: &serde_json::Value| -> u64 {
+        dump["ui_stats"]["egui_paints"]
+            .as_array()
+            .and_then(|entries| {
+                entries.iter().find(|entry| {
+                    entry["kind"]
+                        .as_str()
+                        .is_some_and(|kind| kind.starts_with("Menu"))
+                })
+            })
+            .and_then(|entry| entry["paints"].as_u64())
+            .unwrap_or(0)
+    };
     let open = screenshot(&compositor, "menu-open.png");
     let open_pixel = pixel(&open);
 
     compositor.inject_key("Escape").unwrap();
     compositor.clock_advance(16).unwrap();
-    compositor.clock_advance(40).unwrap();
+    let fade_start_dump = compositor.dump().unwrap();
+    assert!(fade_start_dump["top_bar_menu"]["open"].is_null());
+    let fade_start_paints = menu_paints(&fade_start_dump);
+
+    compositor.clock_advance(16).unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor.clock_advance(16).unwrap();
     let dump = compositor.dump().unwrap();
     assert!(dump["top_bar_menu"]["open"].is_null());
+    assert_eq!(
+        menu_paints(&dump),
+        fade_start_paints,
+        "menu fade-out must reuse its cached texture without repainting egui"
+    );
     assert!(
         dump["ui_stats"]["surfaces"]
             .as_array()

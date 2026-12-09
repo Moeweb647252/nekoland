@@ -34,6 +34,18 @@ pub(super) fn build_menu(
         .copied()
         .unwrap_or_default();
     let kind = menu.open.or(menu.closing)?;
+    if menu.open.is_none()
+        && let Some((entity, rect)) = state
+            .ui
+            .surface_for(output, SurfaceKind::Menu(kind))
+            .filter(|surface| surface.texture().is_some())
+            .map(|surface| (surface.entity, surface.rect))
+    {
+        if let Some(surface) = state.ui.surface_mut(entity) {
+            surface.rendered.widgets.clear();
+        }
+        return menu_elements(state, entity, rect, scale);
+    }
     let config = state
         .shell
         .world()
