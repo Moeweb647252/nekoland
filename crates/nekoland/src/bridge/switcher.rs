@@ -176,6 +176,7 @@ fn switcher_icons(
             elements.push(super::icon::texture_element(
                 state,
                 &window_icon,
+                Some((entry.window, crate::ui_runtime::InstanceSlot::SwitcherIcon)),
                 dest,
                 scale,
                 composite.opacity.0,
@@ -185,9 +186,15 @@ fn switcher_icons(
         let Some(path) = &entry.icon_path else {
             continue;
         };
-        if let Some(element) =
-            super::icon_element(state, path, target_size, dest, scale, composite.opacity.0)
-        {
+        if let Some(element) = super::icon_element(
+            state,
+            path,
+            target_size,
+            dest,
+            scale,
+            composite.opacity.0,
+            Some((entry.window, crate::ui_runtime::InstanceSlot::SwitcherIcon)),
+        ) {
             elements.push(element);
         }
     }

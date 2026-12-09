@@ -2059,6 +2059,26 @@ fn dragging_to_the_left_edge_shows_a_snap_preview() {
         accent_pixels > 400,
         "left-edge snap preview did not render ({accent_pixels} accent pixels)"
     );
+    let rendered = |compositor: &Compositor| {
+        compositor
+            .stats()
+            .unwrap()
+            .frames
+            .values()
+            .map(|frame| frame.rendered)
+            .sum::<u64>()
+    };
+    let before = rendered(&compositor);
+    for _ in 0..6 {
+        compositor.clock_advance(16).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    let after = rendered(&compositor);
+    assert_eq!(
+        after, before,
+        "a stationary snap preview kept producing damage ({} -> {})",
+        before, after
+    );
     let dragged_id = dump["snap_previews"]
         .as_array()
         .and_then(|previews| previews.first())

@@ -8,7 +8,7 @@ use smithay::backend::renderer::buffer_y_inverted;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::gles::{
-    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform,
+    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform, UniformValue,
 };
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::utils::user_data::UserDataMap;
@@ -21,6 +21,7 @@ pub(crate) struct ClippedSurfaceRenderElement {
     corner_radius: [f32; 4],
     geometry: Rectangle<f64, Logical>,
     scale: f32,
+    uniforms: Vec<Uniform<'static>>,
 }
 
 impl ClippedSurfaceRenderElement {
@@ -31,16 +32,37 @@ impl ClippedSurfaceRenderElement {
         program: GlesTexProgram,
         corner_radius: [f32; 4],
     ) -> Self {
-        Self {
+        let mut element = Self {
             inner,
             program,
             corner_radius,
             geometry,
             scale: scale.x as f32,
-        }
+            uniforms: Vec::new(),
+        };
+        element.uniforms = element.compute_uniforms();
+        element
     }
 
     fn compute_uniforms(&self) -> Vec<Uniform<'static>> {
+        vec![
+            Uniform::new("render_scale", self.scale),
+            Uniform::new(
+                "geo_size",
+                (self.geometry.size.w as f32, self.geometry.size.h as f32),
+            ),
+            Uniform::new("corner_radius", self.corner_radius),
+            Uniform::new(
+                "input_to_geo",
+                UniformValue::Matrix3x3 {
+                    matrices: vec![self.input_to_geo().to_cols_array()],
+                    transpose: false,
+                },
+            ),
+        ]
+    }
+
+    fn input_to_geo(&self) -> Mat3 {
         let scale = Scale::from(f64::from(self.scale));
         let elem_geo = self.inner.geometry(scale);
 
@@ -76,28 +98,12 @@ impl ClippedSurfaceRenderElement {
             Mat3::IDENTITY
         };
 
-        let input_to_geo = transform
+        transform
             * Mat3::from_scale(elem_geo_size / geo_size)
             * Mat3::from_translation((elem_geo_loc - geo_loc) / elem_geo_size)
             * Mat3::from_scale(buf_size / src_size)
             * Mat3::from_translation(-src_loc / buf_size)
-            * y_invert;
-
-        vec![
-            Uniform::new("render_scale", self.scale),
-            Uniform::new(
-                "geo_size",
-                (self.geometry.size.w as f32, self.geometry.size.h as f32),
-            ),
-            Uniform::new("corner_radius", self.corner_radius),
-            Uniform::new(
-                "input_to_geo",
-                smithay::backend::renderer::gles::UniformValue::Matrix3x3 {
-                    matrices: vec![input_to_geo.to_cols_array()],
-                    transpose: false,
-                },
-            ),
-        ]
+            * y_invert
     }
 
     fn rounded_corners(
@@ -216,7 +222,7 @@ impl RenderElement<GlesRenderer> for ClippedSurfaceRenderElement {
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
-        frame.override_default_tex_program(self.program.clone(), self.compute_uniforms());
+        frame.override_default_tex_program(self.program.clone(), self.uniforms.clone());
         let result = RenderElement::<GlesRenderer>::draw(
             &self.inner,
             frame,

@@ -64,16 +64,17 @@ float rounding_alpha(vec2 coords, vec2 size, vec4 radius) {
 void main() {
     vec3 coords_geo = input_to_geo * vec3(v_coords, 1.0);
 
+    if (coords_geo.x < 0.0 || 1.0 < coords_geo.x || coords_geo.y < 0.0 || 1.0 < coords_geo.y) {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
+
     vec4 color = texture2D(tex, v_coords);
 #if defined(NO_ALPHA)
     color = vec4(color.rgb, 1.0);
 #endif
 
-    if (coords_geo.x < 0.0 || 1.0 < coords_geo.x || coords_geo.y < 0.0 || 1.0 < coords_geo.y) {
-        color = vec4(0.0);
-    } else {
-        color = color * rounding_alpha(coords_geo.xy * geo_size, geo_size, corner_radius);
-    }
+    color = color * rounding_alpha(coords_geo.xy * geo_size, geo_size, corner_radius);
 
     color = color * alpha;
 

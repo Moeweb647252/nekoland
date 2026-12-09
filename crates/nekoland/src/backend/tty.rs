@@ -60,7 +60,7 @@ pub struct TtyOutput {
     pub transform: Transform,
     pub refresh_mhz: u32,
     pub compositor: TtyCompositor,
-    pub capture: GlesTexture,
+    pub capture: Option<GlesTexture>,
     pub capture_damage: OutputDamageTracker,
     pub capture_age: usize,
     pub frames_rendered: u64,
@@ -110,8 +110,26 @@ impl TtyOutput {
         Ok((true, states))
     }
 
-    pub fn capture_texture(&self) -> &GlesTexture {
-        &self.capture
+    pub fn capture_texture(&self) -> Option<&GlesTexture> {
+        self.capture.as_ref()
+    }
+
+    fn ensure_capture_texture(&mut self, renderer: &mut GlesRenderer) -> anyhow::Result<()> {
+        if self.capture.is_none() {
+            let size = self.capture_render_size();
+            self.capture = Some(renderer.create_buffer(
+                Fourcc::Xrgb8888,
+                smithay::utils::Size::<i32, smithay::utils::Buffer>::from((size.w, size.h)),
+            )?);
+            self.capture_damage = OutputDamageTracker::new(size, self.scale, Transform::Normal);
+            self.capture_age = 0;
+        }
+        Ok(())
+    }
+
+    pub fn release_capture_texture(&mut self) {
+        self.capture = None;
+        self.capture_age = 0;
     }
 
     pub fn capture_frame(
@@ -120,7 +138,12 @@ impl TtyOutput {
         elements: &[NekoElement],
         clear_color: smithay::backend::renderer::Color32F,
     ) -> anyhow::Result<()> {
-        let mut framebuffer = renderer.bind(&mut self.capture)?;
+        self.ensure_capture_texture(renderer)?;
+        let mut framebuffer = renderer.bind(
+            self.capture
+                .as_mut()
+                .expect("capture texture created above"),
+        )?;
         let age = self.capture_age.min(1);
         self.capture_age = 1;
         let _ = self.capture_damage.render_output(
@@ -136,7 +159,7 @@ impl TtyOutput {
 
     pub fn set_transform(
         &mut self,
-        renderer: &mut GlesRenderer,
+        _renderer: &mut GlesRenderer,
         transform: Transform,
     ) -> anyhow::Result<()> {
         if self.transform == transform {
@@ -144,10 +167,7 @@ impl TtyOutput {
         }
         self.transform = transform;
         let size = self.capture_render_size();
-        self.capture = renderer.create_buffer(
-            Fourcc::Xrgb8888,
-            smithay::utils::Size::<i32, smithay::utils::Buffer>::from((size.w, size.h)),
-        )?;
+        self.capture = None;
         // The capture texture follows the same logical orientation as the UI
         // scene. The scanout compositor still applies `transform` to the DRM
         // buffer; applying it again here would clip a rotated scene against a
@@ -159,20 +179,14 @@ impl TtyOutput {
 
     pub fn set_mode(
         &mut self,
-        renderer: &mut GlesRenderer,
+        _renderer: &mut GlesRenderer,
         size: Size<i32, smithay::utils::Physical>,
         refresh_mhz: u32,
     ) -> anyhow::Result<()> {
         self.size = size;
         self.refresh_mhz = refresh_mhz;
         let render_size = self.capture_render_size();
-        self.capture = renderer.create_buffer(
-            Fourcc::Xrgb8888,
-            smithay::utils::Size::<i32, smithay::utils::Buffer>::from((
-                render_size.w,
-                render_size.h,
-            )),
-        )?;
+        self.capture = None;
         self.capture_damage = OutputDamageTracker::new(render_size, self.scale, Transform::Normal);
         self.capture_age = 0;
         Ok(())
@@ -180,6 +194,7 @@ impl TtyOutput {
 
     pub fn set_scale(&mut self, scale: f64) {
         self.scale = scale;
+        self.capture = None;
         self.capture_damage =
             OutputDamageTracker::new(self.capture_render_size(), scale, Transform::Normal);
         self.capture_age = 0;
@@ -588,10 +603,6 @@ fn create_output(
     .map_err(|error| anyhow::anyhow!("failed to create DRM compositor for {name}: {error}"))?;
     let size = Size::<i32, smithay::utils::Physical>::from((wl_mode.size.w, wl_mode.size.h));
     let capture_size = Transform::Normal.transform_size(size);
-    let capture = renderer.create_buffer(
-        Fourcc::Xrgb8888,
-        smithay::utils::Size::<i32, smithay::utils::Buffer>::from((capture_size.w, capture_size.h)),
-    )?;
     Ok(Some(TtyOutput {
         name,
         output,
@@ -604,7 +615,7 @@ fn create_output(
         transform: Transform::Normal,
         refresh_mhz: wl_mode.refresh as u32,
         compositor,
-        capture,
+        capture: None,
         capture_damage: OutputDamageTracker::new(capture_size, 1.0, Transform::Normal),
         capture_age: 0,
         frames_rendered: 0,

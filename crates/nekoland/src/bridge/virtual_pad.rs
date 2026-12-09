@@ -56,24 +56,10 @@ pub(super) fn build_virtual_pad(
     scale: f64,
     locked: bool,
 ) -> Option<VirtualPadFrame> {
-    if locked || !state.ui.fonts_loaded {
+    if !virtual_pad_active(state, locked) {
         return None;
     }
-    let power_off = state
-        .shell
-        .world()
-        .get_resource::<Power>()
-        .is_some_and(|power| matches!(power.state, PowerState::Off | PowerState::Suspending));
-    let osk_visible = state
-        .shell
-        .world()
-        .get_resource::<Osk>()
-        .is_some_and(|osk| osk.visible);
     let pad = state.shell.world().get_resource::<VirtualPad>()?;
-    if !pad.is_active(locked, power_off, osk_visible) {
-        state.was_virtual_pad_active = false;
-        return None;
-    }
     let config = state
         .shell
         .world()
@@ -91,11 +77,9 @@ pub(super) fn build_virtual_pad(
                 .any(|mapped| *mapped == output)
         });
     let bar_h = f64::from(UiMetrics::of(Density::resolve(&config, touchscreen, false)).bar_height);
-    let now = state.clock_now();
-    let visuals = pad.visuals(display_size, bar_h, now);
+    let visuals = pad.visuals(display_size, bar_h, state.clock_now());
     let pad_size_dp = pad.config.pad_size;
     activate_virtual_pad_cursor(state, output, display_size);
-    let program = state.ui.effects.as_ref()?.virtual_pad().clone();
 
     let (theme, dark_bar) = resolve_theme(state, &config);
     let spec = nekoland_ui::VirtualPadAtlasSpec::new(pad_size_dp, scale as f32);
@@ -116,34 +100,53 @@ pub(super) fn build_virtual_pad(
         theme.surface_1.b(),
     ];
     let accent_rgb = [theme.accent.r(), theme.accent.g(), theme.accent.b()];
+    let idle_atlas_baked = ensure_idle_atlas_baked(state, output, spec, theme).is_some();
+    if !idle_atlas_baked {
+        return None;
+    }
+    let program = state.ui.effects.as_ref()?.virtual_pad().clone();
     let context_id = state.backend.renderer_ref().context_id();
     let cache = state.ui.virtual_pad_mut(output);
     let atlas_tex = cache.atlas_texture()?.clone();
+    let idle_atlas_tex = cache.idle_atlas_texture()?.clone();
     let mut elements = Vec::with_capacity(8);
 
     for slot in PadSlot::ALL {
         let idx = slot.index();
         let visual = visuals[idx];
-        let shader = cache.shader_element(idx, &program, &visual, scale, base_rgb, accent_rgb);
         let location = Point::<i32, Physical>::from((
             (visual.rect.x * scale).round() as i32,
             (visual.rect.y * scale).round() as i32,
         ));
-        elements.push(NekoElement::Shader(RelocateRenderElement::from_element(
-            shader,
-            location,
-            Relocate::Absolute,
-        )));
+        if !visual.is_idle() {
+            let shader = cache.shader_element(idx, &program, &visual, scale, base_rgb, accent_rgb);
+            elements.push(NekoElement::Shader(RelocateRenderElement::from_element(
+                shader,
+                location,
+                Relocate::Absolute,
+            )));
+        }
 
-        let src_rect = nekoland_ui::atlas_cell_src_rect(visual.atlas_cell, spec.cell_px);
         let text_alpha = (visual.alpha + 0.42).clamp(0.55, 1.0);
-        let overlay_id =
-            cache.overlay_element_id(idx, visual.atlas_cell, visual.rect, scale, text_alpha);
+        let (texture, atlas_gen) = if visual.is_idle() {
+            (idle_atlas_tex.clone(), cache.idle_atlas_gen)
+        } else {
+            (atlas_tex.clone(), cache.atlas_gen)
+        };
+        let src_rect = nekoland_ui::atlas_cell_src_rect(visual.atlas_cell, spec.cell_px);
+        let overlay_id = cache.overlay_element_id(
+            idx,
+            visual.atlas_cell,
+            visual.rect,
+            scale,
+            text_alpha,
+            atlas_gen,
+        );
         elements.push(NekoElement::UiTexture(
             super::ui_texture::ui_texture_subrect_element(
                 overlay_id,
                 context_id.clone(),
-                atlas_tex.clone(),
+                texture,
                 src_rect,
                 visual.rect,
                 scale,
@@ -154,6 +157,30 @@ pub(super) fn build_virtual_pad(
     }
 
     Some(VirtualPadFrame { elements })
+}
+
+fn virtual_pad_active(state: &mut Nekoland, locked: bool) -> bool {
+    if locked || !state.ui.fonts_loaded {
+        return false;
+    }
+    let power_off = state
+        .shell
+        .world()
+        .get_resource::<Power>()
+        .is_some_and(|power| matches!(power.state, PowerState::Off | PowerState::Suspending));
+    let osk_visible = state
+        .shell
+        .world()
+        .get_resource::<Osk>()
+        .is_some_and(|osk| osk.visible);
+    let Some(pad) = state.shell.world().get_resource::<VirtualPad>() else {
+        return false;
+    };
+    if !pad.is_active(locked, power_off, osk_visible) {
+        state.was_virtual_pad_active = false;
+        return false;
+    }
+    true
 }
 
 fn resolve_theme(state: &Nekoland, config: &nekoland_config::Config) -> (nekoland_ui::Theme, bool) {
@@ -194,7 +221,7 @@ fn ensure_atlas_baked(
     }
     let ui_output = runtime.ui.output_ui_mut(output)?;
     ui_output.set_time(now);
-    let mut paint = ui_output.virtual_pad_atlas(output, spec, theme);
+    let mut paint = ui_output.virtual_pad_atlas(output, spec, theme, false);
     let mut cache = runtime
         .ui
         .take_virtual_pad(output)
@@ -215,6 +242,59 @@ fn ensure_atlas_baked(
         }
         Err(error) => {
             tracing::warn!(%error, "failed to bake virtual pad atlas");
+            runtime.ui.put_virtual_pad(output, cache);
+            None
+        }
+    }
+}
+
+fn ensure_idle_atlas_baked(
+    state: &mut Nekoland,
+    output: Entity,
+    spec: nekoland_ui::VirtualPadAtlasSpec,
+    theme: nekoland_ui::Theme,
+) -> Option<()> {
+    let needs_bake = state
+        .ui
+        .virtual_pad(output)
+        .is_none_or(VirtualPadOutputRenderState::idle_atlas_needs_bake);
+    if !needs_bake {
+        return Some(());
+    }
+    let now = state.clock_now();
+    let Nekoland {
+        backend, runtime, ..
+    } = state;
+    let renderer = backend.renderer();
+    if runtime.ui.output_ui(output).is_none() {
+        let painter = UiPainter::new(renderer).ok()?;
+        let mut ui = OutputUi::new(painter, runtime.ui.text_cache_limit_mb());
+        ui.set_fonts(runtime.ui.fonts.clone());
+        runtime.ui.insert_output_ui(output, ui);
+    }
+    let ui_output = runtime.ui.output_ui_mut(output)?;
+    ui_output.set_time(now);
+    let mut paint = ui_output.virtual_pad_atlas(output, spec, theme, true);
+    let mut cache = runtime
+        .ui
+        .take_virtual_pad(output)
+        .unwrap_or_else(VirtualPadOutputRenderState::default);
+    let bake_result = runtime.ui.output_ui_mut(output)?.painter_mut().paint(
+        renderer,
+        &mut cache.idle_atlas_texture,
+        spec.atlas_pixel_size(),
+        paint.pixels_per_point,
+        &paint.primitives,
+        &mut paint.textures_delta,
+    );
+    match bake_result {
+        Ok(()) => {
+            cache.mark_idle_atlas_baked();
+            runtime.ui.put_virtual_pad(output, cache);
+            Some(())
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to bake virtual pad idle atlas");
             runtime.ui.put_virtual_pad(output, cache);
             None
         }

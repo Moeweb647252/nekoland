@@ -28,6 +28,17 @@ pub struct SurfaceKey {
     pub kind: SurfaceKind,
 }
 
+/// Stable per-window/surface element slots. Sharing one texture across several
+/// windows must not share one `ElementId`, or moving one instance drags damage
+/// for all of them (13 R-PERF-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InstanceSlot {
+    Grip,
+    TitleBarIcon,
+    SwitcherIcon,
+    LaunchpadIcon(u64),
+}
+
 #[derive(Clone)]
 pub struct UiTouch {
     pub entity: Entity,
@@ -238,6 +249,7 @@ fn paint_fingerprint(
 pub struct UiRuntime {
     pub cache: UiRenderCache,
     pub effects: Option<crate::ui_effects::UiEffects>,
+    pub snap_previews: HashMap<Entity, SnapPreviewElement>,
     pub fonts: nekoland_ui::FontSet,
     pub font_selection: nekoland_ui::FontSelection,
     pub fonts_loaded: bool,
@@ -252,7 +264,16 @@ pub struct UiRuntime {
     surfaces: HashMap<Entity, SurfaceRuntime>,
     ui_touches: HashMap<Entity, HashMap<TouchSlot, UiTouch>>,
     surface_by_kind: HashMap<(Entity, SurfaceKind), Entity>,
+    instance_ids: HashMap<(Entity, InstanceSlot), ElementId>,
     pending_actions: Vec<(Entity, Entity, UiAction)>,
+}
+
+pub struct SnapPreviewElement {
+    pub area: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    pub location: smithay::utils::Point<i32, smithay::utils::Physical>,
+    pub inset: (f64, f64, f64, f64),
+    pub accent: [u8; 3],
+    pub element: smithay::backend::renderer::gles::element::PixelShaderElement,
 }
 
 impl Default for UiRuntime {
@@ -260,6 +281,7 @@ impl Default for UiRuntime {
         Self {
             cache: UiRenderCache::default(),
             effects: None,
+            snap_previews: HashMap::new(),
             fonts: nekoland_ui::FontSet::default(),
             font_selection: nekoland_ui::FontSelection::default(),
             fonts_loaded: false,
@@ -277,6 +299,7 @@ impl Default for UiRuntime {
             surfaces: HashMap::new(),
             ui_touches: HashMap::new(),
             surface_by_kind: HashMap::new(),
+            instance_ids: HashMap::new(),
             pending_actions: Vec::new(),
         }
     }
@@ -376,6 +399,7 @@ impl UiRuntime {
             surfaces,
             ui_touches,
             surface_by_kind,
+            instance_ids,
             outputs,
             ..
         } = self;
@@ -388,6 +412,12 @@ impl UiRuntime {
                 output_ui.release_title_bar(window);
             }
             keep
+        });
+        instance_ids.retain(|(entity, _), _| {
+            world.get::<UiSurface>(*entity).is_some()
+                || world
+                    .get::<nekoland_shell::components::OnOutput>(*entity)
+                    .is_some()
         });
         ui_touches.retain(|entity, _| surfaces.contains_key(entity));
         surface_by_kind.retain(|_, entity| surfaces.contains_key(entity));
@@ -570,6 +600,15 @@ impl UiRuntime {
         if let Some(surface) = self.surfaces.get_mut(&entity) {
             surface.pending_redraw = true;
         }
+    }
+
+    /// Stable `ElementId` for one instance of a shared texture, created on
+    /// first use and reused for the lifetime of the entity.
+    pub fn instance_element_id(&mut self, entity: Entity, slot: InstanceSlot) -> ElementId {
+        self.instance_ids
+            .entry((entity, slot))
+            .or_insert_with(ElementId::new)
+            .clone()
     }
 
     /// Zero-delay egui repaints are animation frames: rerun egui next round.
@@ -966,6 +1005,26 @@ mod tests {
 
         ui.clear_ui_touches();
         assert_eq!(ui.ui_touch_entity(TouchSlot(2)), None);
+    }
+
+    #[test]
+    fn instance_element_ids_are_stable_per_window_and_slot() {
+        let mut ui = UiRuntime::default();
+        let mut world = World::new();
+        let first = world.spawn_empty().id();
+        let second = world.spawn_empty().id();
+        let grip = ui.instance_element_id(first, InstanceSlot::Grip);
+        assert_eq!(grip, ui.instance_element_id(first, InstanceSlot::Grip));
+        assert_ne!(
+            grip,
+            ui.instance_element_id(second, InstanceSlot::Grip),
+            "two windows must not share one grip ElementId"
+        );
+        assert_ne!(
+            grip,
+            ui.instance_element_id(first, InstanceSlot::TitleBarIcon),
+            "the same window's icon and grip are distinct elements"
+        );
     }
 
     #[test]

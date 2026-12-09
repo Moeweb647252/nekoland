@@ -238,16 +238,20 @@ fn launchpad_icons(
         .widgets
         .iter()
         .filter_map(|widget| match &widget.action {
-            nekoland_shell::UiAction::LaunchApp(id) => apps
-                .iter()
-                .find(|app| &app.id == id)
-                .and_then(|app| app.icon_path.clone())
-                .map(|path| (path, widget.icon_rect.unwrap_or(widget.rect))),
+            nekoland_shell::UiAction::LaunchApp(id) => {
+                apps.iter().find(|app| &app.id == id).map(|app| {
+                    (
+                        app.id.clone(),
+                        app.icon_path.clone(),
+                        widget.icon_rect.unwrap_or(widget.rect),
+                    )
+                })
+            }
             _ => None,
         })
         .collect();
     let mut elements = Vec::new();
-    for (path, rect) in visible {
+    for (id, path, rect) in visible {
         let composite_scale = f64::from(composite.scale.0).max(1e-4);
         let target_size = ShellSize::new(f64::from(rect.width()), f64::from(rect.height()));
         let dest = ShellRect::new(
@@ -256,9 +260,21 @@ fn launchpad_icons(
             target_size.width * composite_scale,
             target_size.height * composite_scale,
         );
-        if let Some(element) =
-            super::icon_element(state, &path, target_size, dest, scale, composite.opacity.0)
-        {
+        let Some(path) = path else {
+            continue;
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut hasher);
+        let slot = crate::ui_runtime::InstanceSlot::LaunchpadIcon(hasher.finish());
+        if let Some(element) = super::icon_element(
+            state,
+            &path,
+            target_size,
+            dest,
+            scale,
+            composite.opacity.0,
+            Some((entity, slot)),
+        ) {
             elements.push(element);
         }
     }

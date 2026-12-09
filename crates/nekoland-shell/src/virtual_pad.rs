@@ -153,6 +153,19 @@ pub struct PadVisualState {
     pub atlas_cell: AtlasCell,
 }
 
+impl PadVisualState {
+    /// A pad with no touch, highlight, or progress can be drawn from the pre-
+    /// baked atlas alone; no SDF shader pass is needed (13 R-PERF-4).
+    pub fn is_idle(&self) -> bool {
+        self.touch_pos.is_none()
+            && self.active_sector.is_none()
+            && self.latched_sectors == 0
+            && self.locked_sectors == 0
+            && !self.center_accent
+            && self.ring_progress <= 0.005
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VirtualPadStep {
     pub events: Vec<VirtualPadEvent>,

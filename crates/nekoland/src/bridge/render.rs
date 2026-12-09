@@ -363,7 +363,7 @@ fn grip_elements(
     if state.ui.cache.request_image(path, physical, physical) {
         crate::loader::request_image(state, path, physical, physical);
     }
-    let Some((texture, element_id)) = cached_image_texture(state, path, physical, physical) else {
+    let Some((texture, _element_id)) = cached_image_texture(state, path, physical, physical) else {
         return Vec::new();
     };
     let mut elements = Vec::new();
@@ -386,9 +386,12 @@ fn grip_elements(
         }
         let x = rect.x + offset.x + visual.offset.x + rect.width - size - 6.0;
         let y = rect.y + offset.y + visual.offset.y + rect.height - size - 6.0;
+        let element_id = state
+            .ui
+            .instance_element_id(*window, crate::ui_runtime::InstanceSlot::Grip);
         elements.push(NekoElement::UiTexture(
             super::ui_texture::ui_surface_element(
-                element_id.clone(),
+                element_id,
                 state.backend.renderer_ref().context_id(),
                 texture.clone(),
                 ShellRect::new(x, y, size, size),
@@ -724,8 +727,14 @@ fn title_bar_icons(
         let dest = title_bar_icon_dest(*window_rect, *offset, visual, icon.rect);
         let alpha = visual.alpha.clamp(0.0, 1.0) as f32;
         if let Some(window_icon) = super::icon::window_icon(state, frame.window) {
-            let element =
-                super::icon::texture_element(state, &window_icon, dest, visuals.scale, alpha);
+            let element = super::icon::texture_element(
+                state,
+                &window_icon,
+                Some((frame.window, crate::ui_runtime::InstanceSlot::TitleBarIcon)),
+                dest,
+                visuals.scale,
+                alpha,
+            );
             icons.insert(frame.window, element);
             continue;
         }
@@ -733,9 +742,15 @@ fn title_bar_icons(
             continue;
         };
         let target_size = ShellSize::new(icon.rect.width, icon.rect.height);
-        if let Some(element) =
-            super::icon_element(state, path, target_size, dest, visuals.scale, alpha)
-        {
+        if let Some(element) = super::icon_element(
+            state,
+            path,
+            target_size,
+            dest,
+            visuals.scale,
+            alpha,
+            Some((frame.window, crate::ui_runtime::InstanceSlot::TitleBarIcon)),
+        ) {
             icons.insert(frame.window, element);
         }
     }
@@ -874,9 +889,41 @@ fn push_snap_preview(
     visuals: &FrameVisuals,
 ) {
     let previews = snap_previews_for(state, visuals);
+    state
+        .ui
+        .snap_previews
+        .retain(|entity, _| previews.iter().any(|(window, _)| window == entity));
     if previews.is_empty() {
         return;
     }
+    let accent = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .and_then(|config| nekoland_ui::parse_hex_color(&config.0.ui.accent))
+        .unwrap_or(egui::Color32::from_rgb(0x2f, 0x6f, 0xe0));
+    let accent_rgb = [accent.r(), accent.g(), accent.b()];
+    let series: Vec<(Entity, ShellRect, nekoland_shell::components::SnapPreview)> = previews
+        .into_iter()
+        .filter_map(|(window, preview)| {
+            let output = state
+                .shell
+                .world()
+                .get::<nekoland_shell::components::OnOutput>(preview.window)
+                .map(|on| on.0)?;
+            let area = state
+                .shell
+                .world()
+                .try_query::<(Entity, &WorkArea, &OutputMode)>()
+                .and_then(|mut query| {
+                    query
+                        .iter(state.shell.world())
+                        .find(|(entity, _, _)| *entity == output)
+                        .map(|(_, area, _)| area.0)
+                })?;
+            Some((window, area, preview))
+        })
+        .collect();
     let Some(program) = state
         .ui
         .effects
@@ -885,76 +932,109 @@ fn push_snap_preview(
     else {
         return;
     };
-    let accent = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .and_then(|config| nekoland_ui::parse_hex_color(&config.0.ui.accent))
-        .unwrap_or(egui::Color32::from_rgb(0x2f, 0x6f, 0xe0));
     let accent = smithay::backend::renderer::Color32F::new(
-        accent.r() as f32 / 255.0,
-        accent.g() as f32 / 255.0,
-        accent.b() as f32 / 255.0,
+        f32::from(accent_rgb[0]) / 255.0,
+        f32::from(accent_rgb[1]) / 255.0,
+        f32::from(accent_rgb[2]) / 255.0,
         1.0,
     );
-    let workflows: Vec<(Entity, ShellRect)> = state
-        .shell
-        .world()
-        .try_query::<(Entity, &WorkArea, &OutputMode)>()
-        .map(|mut query| {
-            query
-                .iter(state.shell.world())
-                .map(|(output, area, _)| (output, area.0))
-                .collect()
-        })
-        .unwrap_or_default();
-    for (_window, preview) in previews {
-        let output = state
-            .shell
-            .world()
-            .get::<nekoland_shell::components::OnOutput>(preview.window)
-            .map(|on| on.0)
-            .unwrap_or(Entity::PLACEHOLDER);
-        let Some((_, area)) = workflows.iter().find(|(entity, _)| *entity == output) else {
-            continue;
-        };
-        let rect = snap_preview_rect(*area, preview);
-        let inset = ShellRect::new(
-            rect.x + 8.0,
-            rect.y + 8.0,
-            (rect.width - 16.0).max(1.0),
-            (rect.height - 16.0).max(1.0),
-        );
-        let location = smithay::utils::Point::<i32, smithay::utils::Physical>::from((
-            (inset.x * visuals.scale).round() as i32,
-            (inset.y * visuals.scale).round() as i32,
-        ));
-        let area = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::new(
-            smithay::utils::Point::from((0, 0)),
-            smithay::utils::Size::from((inset.width as i32, inset.height as i32)),
-        );
-        let uniforms = crate::ui_effects::UiEffects::preview_uniforms(
-            accent,
-            12.0,
-            2.0,
-            (location.x as f32, location.y as f32),
-        );
-        let element = smithay::backend::renderer::gles::element::PixelShaderElement::new(
-            program.clone(),
+    let scale = visuals.scale;
+    for (window, area, preview) in series {
+        push_one_snap_preview(
+            elements,
+            &mut state.ui.snap_previews,
+            &program,
+            window,
             area,
-            None,
-            1.0,
-            uniforms,
-            smithay::backend::renderer::element::Kind::Unspecified,
+            preview,
+            scale,
+            accent,
+            accent_rgb,
         );
-        let element =
-            smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
-                element,
-                location,
-                smithay::backend::renderer::element::utils::Relocate::Absolute,
-            );
-        elements.push(NekoElement::Shader(element));
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_one_snap_preview(
+    elements: &mut Vec<NekoElement>,
+    cache: &mut HashMap<Entity, crate::ui_runtime::SnapPreviewElement>,
+    program: &smithay::backend::renderer::gles::GlesPixelProgram,
+    window: Entity,
+    workflow: ShellRect,
+    preview: nekoland_shell::components::SnapPreview,
+    scale: f64,
+    accent: smithay::backend::renderer::Color32F,
+    accent_rgb: [u8; 3],
+) {
+    let rect = snap_preview_rect(workflow, preview);
+    let inset_rect = ShellRect::new(
+        rect.x + 8.0,
+        rect.y + 8.0,
+        (rect.width - 16.0).max(1.0),
+        (rect.height - 16.0).max(1.0),
+    );
+    let inset = (
+        inset_rect.x,
+        inset_rect.y,
+        inset_rect.width,
+        inset_rect.height,
+    );
+    let location = smithay::utils::Point::<i32, smithay::utils::Physical>::from((
+        (inset.0 * scale).round() as i32,
+        (inset.1 * scale).round() as i32,
+    ));
+    let area = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::new(
+        smithay::utils::Point::from((0, 0)),
+        smithay::utils::Size::from((inset.2 as i32, inset.3 as i32)),
+    );
+    let uniforms = crate::ui_effects::UiEffects::preview_uniforms(
+        accent,
+        12.0,
+        2.0,
+        (location.x as f32, location.y as f32),
+    );
+    let element = match cache.get_mut(&window) {
+        Some(cached) => {
+            if cached.area != area {
+                cached.element.resize(area, None);
+                cached.area = area;
+            }
+            if cached.location != location || cached.accent != accent_rgb || cached.inset != inset {
+                cached.element.update_uniforms(uniforms);
+                cached.location = location;
+                cached.accent = accent_rgb;
+                cached.inset = inset;
+            }
+            cached.element.clone()
+        }
+        None => {
+            let element = smithay::backend::renderer::gles::element::PixelShaderElement::new(
+                program.clone(),
+                area,
+                None,
+                1.0,
+                uniforms,
+                smithay::backend::renderer::element::Kind::Unspecified,
+            );
+            cache.insert(
+                window,
+                crate::ui_runtime::SnapPreviewElement {
+                    area,
+                    location,
+                    inset,
+                    accent: accent_rgb,
+                    element: element.clone(),
+                },
+            );
+            element
+        }
+    };
+    let element = smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
+        element,
+        location,
+        smithay::backend::renderer::element::utils::Relocate::Absolute,
+    );
+    elements.push(NekoElement::Shader(element));
 }
 
 fn snap_preview_rect(
@@ -1074,6 +1154,12 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
         return Ok(None);
     }
     let capture_needed = output_capture_needed(state, &output_name);
+    if !capture_needed
+        && let Some(tty) = state.backend.tty_mut()
+        && let Some(output) = tty.output_mut(&output_name)
+    {
+        output.release_capture_texture();
+    }
     let windows = visible_windows(state, entity);
     let layers = visible_layers(state, entity);
     let display_size = output_display_size(state, entity);
@@ -1856,6 +1942,53 @@ pub(crate) fn screenshot(
     let bytes = state.backend.renderer().map_texture(&mapping)?;
     write_png(path, size.w as u32, size.h as u32, bytes)?;
     Ok(())
+}
+
+pub(crate) fn copy_texture_to_dmabuf(
+    state: &mut Nekoland,
+    buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+    texture: &GlesTexture,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+) -> bool {
+    use smithay::backend::renderer::{Bind, Frame};
+    let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(buffer) else {
+        return false;
+    };
+    let mut dmabuf = dmabuf.clone();
+    let dmabuf_size = smithay::backend::allocator::Buffer::size(&dmabuf);
+    if dmabuf_size.w < size.w || dmabuf_size.h < size.h {
+        return false;
+    }
+    let renderer = state.backend.renderer();
+    let Ok(mut target) = renderer.bind(&mut dmabuf) else {
+        return false;
+    };
+    let Ok(mut frame) = renderer.render(
+        &mut target,
+        smithay::utils::Size::<i32, smithay::utils::Physical>::from((dmabuf_size.w, dmabuf_size.h)),
+        Transform::Normal,
+    ) else {
+        return false;
+    };
+    let dst = smithay::utils::Rectangle::<i32, smithay::utils::Physical>::from_size(
+        smithay::utils::Size::from((size.w, size.h)),
+    );
+    let src = smithay::utils::Rectangle::<f64, smithay::utils::Buffer>::from_size(
+        smithay::utils::Size::from((f64::from(size.w), f64::from(size.h))),
+    );
+    let damage = [dst];
+    <_ as smithay::backend::renderer::Frame>::render_texture_from_to(
+        &mut frame,
+        texture,
+        src,
+        dst,
+        &damage,
+        &damage,
+        Transform::Normal,
+        1.0,
+    )
+    .is_ok()
+        && frame.finish().is_ok()
 }
 
 fn write_png(path: &str, width: u32, height: u32, bgra: &[u8]) -> anyhow::Result<()> {

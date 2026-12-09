@@ -73,7 +73,7 @@ impl Backend {
                 .map(|output| output.current_texture().clone()),
             Self::Tty(backend) => backend
                 .output(name)
-                .map(|output| output.capture_texture().clone()),
+                .and_then(|output| output.capture_texture().cloned()),
         }
     }
 

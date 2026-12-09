@@ -71,6 +71,7 @@ pub(super) fn icon_element(
     dest: ShellRect,
     scale: f64,
     alpha: f32,
+    instance: Option<(Entity, crate::ui_runtime::InstanceSlot)>,
 ) -> Option<NekoElement> {
     let (width, height) = icon_cache_size(target_size, scale);
     if state.ui.cache.request_image(path, width, height) {
@@ -116,7 +117,7 @@ pub(super) fn icon_element(
     if newly_imported {
         state.ui.cache.trim_to_limit();
     }
-    Some(texture_element(state, &icon, dest, scale, alpha))
+    Some(texture_element(state, &icon, instance, dest, scale, alpha))
 }
 
 /// Window-specific xdg-toplevel-icon pixels. These are decoded from a SHM
@@ -152,6 +153,7 @@ pub(super) fn window_icon(state: &mut Nekoland, window: Entity) -> Option<IconTe
 pub(super) fn texture_element(
     state: &mut Nekoland,
     icon: &IconTexture,
+    instance: Option<(Entity, crate::ui_runtime::InstanceSlot)>,
     dest: ShellRect,
     scale: f64,
     alpha: f32,
@@ -163,8 +165,12 @@ pub(super) fn texture_element(
     } else {
         (dest.height * source_aspect, dest.height)
     };
+    let id = instance.map_or_else(
+        || icon.id.clone(),
+        |(entity, slot)| state.ui.instance_element_id(entity, slot),
+    );
     NekoElement::UiTexture(super::ui_texture::ui_surface_element(
-        icon.id.clone(),
+        id,
         state.backend.renderer_ref().context_id(),
         icon.texture.clone(),
         ShellRect::new(

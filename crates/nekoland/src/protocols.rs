@@ -30,8 +30,8 @@ use smithay::{
             OutputCaptureSourceHandler, OutputCaptureSourceState,
         },
         image_copy_capture::{
-            BufferConstraints, CaptureFailureReason, Frame, ImageCopyCaptureHandler,
-            ImageCopyCaptureState, Session, SessionRef,
+            BufferConstraints, CaptureFailureReason, DmabufConstraints, Frame,
+            ImageCopyCaptureHandler, ImageCopyCaptureState, Session, SessionRef,
         },
         input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface},
         keyboard_shortcuts_inhibit::{
@@ -200,7 +200,27 @@ impl ImageCopyCaptureHandler for Nekoland {
                 smithay::reexports::wayland_server::protocol::wl_shm::Format::Argb8888,
                 smithay::reexports::wayland_server::protocol::wl_shm::Format::Xrgb8888,
             ],
-            dma: None,
+            dma: self.backend.tty().and_then(|tty| {
+                let node = tty
+                    .render_node
+                    .or_else(|| smithay::backend::drm::DrmNode::from_path(&tty.node_path).ok())?;
+                let formats = tty
+                    .outputs
+                    .iter()
+                    .find(|output| output.name == output_name)
+                    .map(|output| {
+                        output
+                            .compositor
+                            .surface()
+                            .plane_info()
+                            .formats
+                            .iter()
+                            .map(|format| (format.code, vec![format.modifier]))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                (!formats.is_empty()).then_some(DmabufConstraints { node, formats })
+            }),
         })
     }
 
@@ -233,6 +253,18 @@ impl ImageCopyCaptureHandler for Nekoland {
             frame.fail(CaptureFailureReason::Unknown);
             return;
         };
+        if crate::protocols::is_dmabuf_buffer(&buffer) {
+            let Some(texture) = self.backend.output_texture(&output_name) else {
+                frame.fail(CaptureFailureReason::Unknown);
+                return;
+            };
+            if !crate::bridge::copy_texture_to_dmabuf(self, &buffer, &texture, size) {
+                frame.fail(CaptureFailureReason::Unknown);
+                return;
+            }
+            frame.success(smithay::utils::Transform::Normal, None, self.clock_now());
+            return;
+        }
         let Some(texture) = self.backend.output_texture(&output_name) else {
             frame.fail(CaptureFailureReason::Unknown);
             return;
@@ -284,6 +316,12 @@ impl ImageCopyCaptureHandler for Nekoland {
         }
         frame.success(smithay::utils::Transform::Normal, None, self.clock_now());
     }
+}
+
+fn is_dmabuf_buffer(
+    buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+) -> bool {
+    smithay::wayland::dmabuf::get_dmabuf(buffer).is_ok()
 }
 
 pub(crate) fn capture_source_output_name(source: &ImageCaptureSource) -> Option<String> {

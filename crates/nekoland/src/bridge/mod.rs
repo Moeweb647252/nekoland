@@ -139,8 +139,8 @@ use power_dialog::build_power_dialog;
 pub(crate) use power_state::{LockRuntime, PowerState};
 use render::render_output;
 pub(crate) use render::{
-    complete_estimated_vblank, present_drm_vblank, present_headless_vblank, reset_redraw,
-    screenshot,
+    complete_estimated_vblank, copy_texture_to_dmabuf, present_drm_vblank, present_headless_vblank,
+    reset_redraw, screenshot,
 };
 pub(crate) use runtime_bridge::{
     arm_clock_timer, log_keyboard_focus, process_activity, update_idle_inhibition,

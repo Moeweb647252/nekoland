@@ -44,6 +44,7 @@ pub use theme::{
 pub use title_bar::{TitleBarView, paint_title_bar};
 pub use virtual_pad::{
     ATLAS_COLS, ATLAS_ROWS, VirtualPadAtlasSpec, atlas_cell_src_rect, paint_virtual_pad_atlas,
+    paint_virtual_pad_idle_atlas,
 };
 pub use wifi_password::{paint_wifi_password, paint_wifi_password_in};
 pub use window_list::{WindowListEntry, WindowListView, paint_window_list};

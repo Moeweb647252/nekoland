@@ -9,7 +9,9 @@ use std::f32::consts::FRAC_PI_4;
 use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Stroke, Ui, Vec2};
 use nekoland_shell::{
     geometry::Rect as ShellRect,
-    virtual_pad::{AtlasCell, GROUP_LABELS, SECTOR_LABELS_LOWER, SECTOR_LABELS_UPPER},
+    virtual_pad::{
+        AtlasCell, CHORD_DEADZONE_DP, GROUP_LABELS, SECTOR_LABELS_LOWER, SECTOR_LABELS_UPPER,
+    },
 };
 
 use crate::Theme;
@@ -58,6 +60,17 @@ pub fn atlas_cell_src_rect(cell: AtlasCell, cell_px: u32) -> ShellRect {
 }
 
 pub fn paint_virtual_pad_atlas(ui: &mut Ui, spec: VirtualPadAtlasSpec, theme: Theme) {
+    paint_virtual_pad_atlas_for(ui, spec, theme, false);
+}
+
+/// Paint the idle pad atlas: the same labels as [`paint_virtual_pad_atlas`]
+/// over the baked rounded frame, outline, deadzone ring, and spokes. Idle pads
+/// composite only this texture, so no SDF shader is needed (13 R-PERF-4).
+pub fn paint_virtual_pad_idle_atlas(ui: &mut Ui, spec: VirtualPadAtlasSpec, theme: Theme) {
+    paint_virtual_pad_atlas_for(ui, spec, theme, true);
+}
+
+fn paint_virtual_pad_atlas_for(ui: &mut Ui, spec: VirtualPadAtlasSpec, theme: Theme, idle: bool) {
     let cell = spec.cell_logical_size();
     for idx in 0..AtlasCell::CELL_COUNT {
         let Some(atlas_cell) = AtlasCell::from_index(idx as u8) else {
@@ -69,6 +82,9 @@ pub fn paint_virtual_pad_atlas(ui: &mut Ui, spec: VirtualPadAtlasSpec, theme: Th
             Pos2::new(col as f32 * cell, row as f32 * cell),
             Vec2::splat(cell),
         );
+        if idle {
+            paint_pad_frame(ui, rect, atlas_cell, theme);
+        }
         match atlas_cell {
             AtlasCell::LeftOverview => {
                 paint_radial_labels(ui, rect, &GROUP_LABELS, "⇧", theme.text, theme.text_2);
@@ -96,6 +112,49 @@ pub fn paint_virtual_pad_atlas(ui: &mut Ui, spec: VirtualPadAtlasSpec, theme: Th
             AtlasCell::Touchpad => {
                 paint_touchpad_hint(ui, rect, theme);
             }
+        }
+    }
+}
+
+fn paint_pad_frame(ui: &Ui, rect: Rect, cell: AtlasCell, theme: Theme) {
+    let painter = ui.painter();
+    let radius = (16.0_f32 / 128.0 * rect.width()).min(rect.width() * 0.5);
+    let border = Stroke::new(
+        (1.15_f32 / 128.0 * rect.width()).max(1.0),
+        theme.text_2.gamma_multiply(0.45),
+    );
+    painter.rect_filled(rect, radius, theme.surface_1);
+    painter.rect_stroke(rect, radius, border, egui::StrokeKind::Inside);
+
+    if cell != AtlasCell::Touchpad {
+        let center = rect.center();
+        let pad_dist = rect.width() * 0.5;
+        let deadzone = (CHORD_DEADZONE_DP as f32 / 128.0 * rect.width()).min(pad_dist);
+        painter.circle_stroke(
+            center,
+            deadzone,
+            Stroke::new(
+                (1.25_f32 / 128.0 * rect.width()).max(1.0),
+                theme.text_2.gamma_multiply(0.45),
+            ),
+        );
+        for sector in 0..8 {
+            let angle = sector as f32 * FRAC_PI_4;
+            let inner = Pos2::new(
+                center.x + deadzone * angle.sin(),
+                center.y - deadzone * angle.cos(),
+            );
+            let outer = Pos2::new(
+                center.x + pad_dist * 0.97 * angle.sin(),
+                center.y - pad_dist * 0.97 * angle.cos(),
+            );
+            painter.line_segment(
+                [inner, outer],
+                Stroke::new(
+                    (0.9_f32 / 128.0 * rect.width()).max(1.0),
+                    theme.text_2.gamma_multiply(0.4),
+                ),
+            );
         }
     }
 }

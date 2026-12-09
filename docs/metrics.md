@@ -2133,6 +2133,35 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-17 — 2026-12-10
+
+- 贴边预览框：`UiRuntime` 按窗口持久化 `PixelShaderElement`，仅在 inset、
+  位置或强调色变化时 `resize` / `update_uniforms`；静止预览不再新建
+  `ElementId`，也不再产生 damage。集成测试在预览出现后推进 6 帧 + 120 ms，
+  `frames.rendered` 不增长。
+- 实例级 `ElementId`：缩放抓手、标题栏图标、切换器图标和 Launchpad 图标
+  不再共用纹理缓存的那一个 ID；每个窗口/槽位用 `instance_ids` 稳定复用，
+  窗口销毁后随 `prune` 回收。单测断言同一窗口同槽稳定、不同窗口不同、
+  同窗口的抓手与图标不同。
+- VirtualPad：空闲 pad 只合成预烘焙的 idle atlas（含底框、描边、死区环、
+  8 向辐线），0 次 SDF shader 绘制；激活态才回到 `VIRTUAL_PAD_SHADER`，
+  `exp2`/掩码除法只在 latched/locked 掩码非零时执行。`virtual_pad` 10 项
+  集成测试与截图（`virtual-pad-idle.png`、`virtual-pad-offcenter-touch.png`、
+  `virtual-pad-latched-mods.png`）通过。
+- `ClippedSurfaceRenderElement` 在构造时预计算 uniforms，不再每次 `draw()`
+  分配 `Vec`/`Matrix3x3`；圆角 shader 先裁边界再采样。窗口圆角截图与 M3
+  33 项测试通过。
+- Tty 捕获纹理改为 `capture_needed`（截图或 capture session）时按需分配，
+  没有请求时释放；`ext-image-copy-capture` 在 tty 上声明 primary plane 的
+  `DmabufConstraints`，客户端给 dmabuf 时直接 bind 并 `render_texture_from_to`
+  写入，跳过 `glReadPixels`/`glMapBufferRange`。headless shm 捕获测试通过；
+  tty dmabuf 路径需要在真机 KMS 上复测。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets
+  -- -D warnings` 通过；`m3`、`virtual_pad`、`m6` 捕获测试通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 - 新增：`stale_xdg_session_id_falls_back_to_the_active_local_session`
   （集成）和 `logout_uses_a_concrete_local_session_id`（单元）。
 - 真机（`10.2.0.9`，yunluo）：`/run/greetd.run` 让 greetd 只在本机首次

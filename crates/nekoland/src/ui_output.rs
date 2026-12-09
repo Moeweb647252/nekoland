@@ -607,10 +607,11 @@ impl OutputUi {
         output: nekoland_shell::bevy_ecs::prelude::Entity,
         spec: nekoland_ui::VirtualPadAtlasSpec,
         theme: nekoland_ui::Theme,
+        idle: bool,
     ) -> PaintResult {
         let mut events = Vec::new();
         let (paint, _) = self.run_at(
-            ViewportId::from_hash_of(("virtual-pad-atlas", output)),
+            ViewportId::from_hash_of(("virtual-pad-atlas", output, idle)),
             spec.atlas_logical_size(),
             self.density,
             theme,
@@ -618,7 +619,11 @@ impl OutputUi {
             &mut events,
             false,
             |ui, _density, theme, _widgets, _clicked, _icons, _track_hover| {
-                nekoland_ui::paint_virtual_pad_atlas(ui, spec, theme);
+                if idle {
+                    nekoland_ui::paint_virtual_pad_idle_atlas(ui, spec, theme);
+                } else {
+                    nekoland_ui::paint_virtual_pad_atlas(ui, spec, theme);
+                }
             },
         );
         paint

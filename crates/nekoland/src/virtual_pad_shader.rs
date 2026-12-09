@@ -103,13 +103,19 @@ void main() {
             out_a = max(out_a, spoke * (u_base_color.a + 0.08));
 
             float sec_idx = mod(floor(mod(pad_theta + EIGHTH_PI, TWO_PI) / QUARTER_PI), 8.0);
-            float bit_div = exp2(sec_idx);
-            float is_latched = mod(floor(u_latched_mask / bit_div + 0.001), 2.0);
-            float is_locked = mod(floor(u_locked_mask / bit_div + 0.001), 2.0);
             float is_active =
                 (u_active_sector >= -0.5 && abs(sec_idx - u_active_sector) < 0.5) ? 1.0 : 0.0;
+            float highlight = is_active;
+            float is_locked = 0.0;
+            float is_latched = 0.0;
+            if (u_latched_mask + u_locked_mask > 0.5) {
+                float bit_div = exp2(sec_idx);
+                is_latched = mod(floor(u_latched_mask / bit_div + 0.001), 2.0);
+                is_locked = mod(floor(u_locked_mask / bit_div + 0.001), 2.0);
+                highlight = is_locked > 0.5 || is_latched > 0.5 ? 1.0 : highlight;
+            }
 
-            if (is_locked > 0.5 || is_latched > 0.5 || is_active > 0.5) {
+            if (highlight > 0.5) {
                 float sec_center = sec_idx * QUARTER_PI;
                 float sec_diff = abs(mod(pad_theta - sec_center + PI, TWO_PI) - PI);
                 float sec_edge_px = (EIGHTH_PI - sec_diff) * pad_dist;
@@ -332,6 +338,8 @@ pub struct VirtualPadOutputRenderState {
     pub atlas_key: Option<AtlasKey>,
     pub atlas_texture: UiTexture,
     pub atlas_gen: u64,
+    pub idle_atlas_texture: UiTexture,
+    pub idle_atlas_gen: u64,
 }
 
 impl Default for VirtualPadOutputRenderState {
@@ -349,6 +357,8 @@ impl Default for VirtualPadOutputRenderState {
             atlas_key: None,
             atlas_texture: UiTexture::default(),
             atlas_gen: 0,
+            idle_atlas_texture: UiTexture::default(),
+            idle_atlas_gen: 0,
         }
     }
 }
@@ -365,6 +375,18 @@ impl VirtualPadOutputRenderState {
 
     pub fn atlas_texture(&self) -> Option<&GlesTexture> {
         self.atlas_texture.texture()
+    }
+
+    pub fn idle_atlas_needs_bake(&self) -> bool {
+        self.idle_atlas_texture.texture().is_none()
+    }
+
+    pub fn mark_idle_atlas_baked(&mut self) {
+        self.idle_atlas_gen = self.idle_atlas_gen.saturating_add(1);
+    }
+
+    pub fn idle_atlas_texture(&self) -> Option<&GlesTexture> {
+        self.idle_atlas_texture.texture()
     }
 
     /// Return a persistent `PixelShaderElement` for `slot_idx`, updating its
@@ -412,6 +434,7 @@ impl VirtualPadOutputRenderState {
         dest: ShellRect,
         scale: f64,
         text_alpha: f32,
+        atlas_gen: u64,
     ) -> ElementId {
         let snap = OverlaySnapshot {
             cell,
@@ -422,7 +445,7 @@ impl VirtualPadOutputRenderState {
                 (dest.height * scale).round().max(1.0) as i32,
             ),
             alpha_q: (text_alpha.clamp(0.0, 1.0) * 100.0).round() as u16,
-            atlas_gen: self.atlas_gen,
+            atlas_gen,
         };
         if self.overlay_snapshots[slot_idx] != Some(snap) {
             self.overlay_ids[slot_idx] = ElementId::new();
@@ -468,11 +491,11 @@ mod tests {
     fn overlay_id_stays_stable_when_unchanged_and_bumps_only_on_cell_change() {
         let mut cache = VirtualPadOutputRenderState::default();
         let rect = ShellRect::new(1140.0, 502.0, 128.0, 128.0);
-        let id1 = cache.overlay_element_id(2, AtlasCell::RightLower(0), rect, 1.5, 0.7);
-        let id2 = cache.overlay_element_id(2, AtlasCell::RightLower(0), rect, 1.5, 0.7);
+        let id1 = cache.overlay_element_id(2, AtlasCell::RightLower(0), rect, 1.5, 0.7, 1);
+        let id2 = cache.overlay_element_id(2, AtlasCell::RightLower(0), rect, 1.5, 0.7, 1);
         assert_eq!(id1, id2);
 
-        let id3 = cache.overlay_element_id(2, AtlasCell::RightLower(3), rect, 1.5, 0.7);
+        let id3 = cache.overlay_element_id(2, AtlasCell::RightLower(3), rect, 1.5, 0.7, 1);
         assert_ne!(id2, id3);
     }
 }
