@@ -165,11 +165,12 @@ fn switcher_icons(
     let mut elements = Vec::new();
     for (index, entry) in view.entries.iter().enumerate() {
         let icon = layout.icon(index);
+        let target_size = ShellSize::new(f64::from(icon.width()), f64::from(icon.height()));
         let dest = ShellRect::new(
             origin.x + f64::from(icon.min.x) * composite_scale,
             origin.y + f64::from(icon.min.y) * composite_scale,
-            f64::from(icon.width()) * composite_scale,
-            f64::from(icon.height()) * composite_scale,
+            target_size.width * composite_scale,
+            target_size.height * composite_scale,
         );
         if let Some(window_icon) = super::icon::window_icon(state, entry.window) {
             elements.push(super::icon::texture_element(
@@ -184,7 +185,9 @@ fn switcher_icons(
         let Some(path) = &entry.icon_path else {
             continue;
         };
-        if let Some(element) = super::icon_element(state, path, dest, scale, composite.opacity.0) {
+        if let Some(element) =
+            super::icon_element(state, path, target_size, dest, scale, composite.opacity.0)
+        {
             elements.push(element);
         }
     }

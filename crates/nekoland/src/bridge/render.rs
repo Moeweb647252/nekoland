@@ -654,7 +654,10 @@ fn title_bar_icons(
         let Some(path) = &icon.path else {
             continue;
         };
-        if let Some(element) = super::icon_element(state, path, dest, visuals.scale, alpha) {
+        let target_size = ShellSize::new(icon.rect.width, icon.rect.height);
+        if let Some(element) =
+            super::icon_element(state, path, target_size, dest, visuals.scale, alpha)
+        {
             icons.insert(frame.window, element);
         }
     }

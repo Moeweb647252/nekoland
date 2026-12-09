@@ -57,63 +57,65 @@ pub(super) fn window_icon_path(state: &mut Nekoland, window: Entity) -> Option<P
     }
 }
 
+pub(super) fn icon_cache_size(target_size: ShellSize, scale: f64) -> (u32, u32) {
+    (
+        (target_size.width * scale).ceil().max(1.0) as u32,
+        (target_size.height * scale).ceil().max(1.0) as u32,
+    )
+}
+
 pub(super) fn icon_element(
     state: &mut Nekoland,
     path: &Path,
+    target_size: ShellSize,
     dest: ShellRect,
     scale: f64,
     alpha: f32,
 ) -> Option<NekoElement> {
-    let width = (dest.width * scale).ceil().max(1.0) as u32;
-    let height = (dest.height * scale).ceil().max(1.0) as u32;
+    let (width, height) = icon_cache_size(target_size, scale);
     if state.ui.cache.request_image(path, width, height) {
         crate::loader::request_image(state, path, width, height);
     }
     let use_count = state.ui.cache.next_use();
-    let mut image = state
-        .ui
-        .cache
-        .images
-        .remove(&(path.to_owned(), width, height))?;
-    image.last_used = use_count;
-    if image.texture.is_none()
-        && let Some(rgba) = image.rgba.as_deref()
-    {
-        let (image_width, image_height) = (image.width, image.height);
-        image.texture = state
-            .backend
-            .renderer()
-            .import_memory(
-                rgba,
-                Fourcc::Abgr8888,
-                Size::<i32, smithay::utils::Buffer>::from((
-                    image_width as i32,
-                    image_height as i32,
-                )),
-                false,
-            )
-            .ok();
-        if image.texture.is_some() {
-            image.rgba = None;
+    let key = (path.to_owned(), width, height);
+    let mut newly_imported = false;
+    let icon = {
+        let Nekoland {
+            backend, runtime, ..
+        } = state;
+        let image = runtime.ui.cache.images.get_mut(&key)?;
+        image.last_used = use_count;
+        if image.texture.is_none()
+            && let Some(rgba) = image.rgba.as_deref()
+        {
+            let (image_width, image_height) = (image.width, image.height);
+            image.texture = backend
+                .renderer()
+                .import_memory(
+                    rgba,
+                    Fourcc::Abgr8888,
+                    Size::<i32, smithay::utils::Buffer>::from((
+                        image_width as i32,
+                        image_height as i32,
+                    )),
+                    false,
+                )
+                .ok();
+            if image.texture.is_some() {
+                image.rgba = None;
+                newly_imported = true;
+            }
         }
-    }
-    state
-        .ui
-        .cache
-        .images
-        .insert((path.to_owned(), width, height), image);
-    state.ui.cache.trim_to_limit();
-    let image = state
-        .ui
-        .cache
-        .images
-        .get(&(path.to_owned(), width, height))?;
-    let icon = IconTexture {
-        texture: image.texture.as_ref().cloned()?,
-        id: image.element_id.clone(),
-        width: image.width,
-        height: image.height,
+        IconTexture {
+            texture: image.texture.as_ref()?.clone(),
+            id: image.element_id.clone(),
+            width: image.width,
+            height: image.height,
+        }
     };
+    if newly_imported {
+        state.ui.cache.trim_to_limit();
+    }
     Some(texture_element(state, &icon, dest, scale, alpha))
 }
 
@@ -175,4 +177,27 @@ pub(super) fn texture_element(
         alpha.clamp(0.0, 1.0),
         Transform::Normal,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn animated_icon_scales_reuse_one_steady_state_cache_request() {
+        let mut cache = UiRenderCache::default();
+        let target = ShellSize::new(56.0, 56.0);
+        let path = Path::new("/usr/share/icons/demo.svg");
+        let mut requests = 0;
+        for _anim_scale in [0.85_f64, 0.90, 0.95, 1.0, 1.03] {
+            let (w, h) = icon_cache_size(target, 1.5);
+            if cache.request_image(path, w, h) {
+                requests += 1;
+            }
+        }
+        assert_eq!(
+            requests, 1,
+            "spring scale animation must not enqueue duplicate icon decodes"
+        );
+    }
 }

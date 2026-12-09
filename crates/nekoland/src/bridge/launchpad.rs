@@ -251,13 +251,16 @@ fn launchpad_icons(
     let mut elements = Vec::new();
     for (path, rect) in visible {
         let composite_scale = f64::from(composite.scale.0).max(1e-4);
+        let target_size = ShellSize::new(f64::from(rect.width()), f64::from(rect.height()));
         let dest = ShellRect::new(
             origin.x + f64::from(rect.min.x) * composite_scale,
             origin.y + f64::from(rect.min.y) * composite_scale,
-            f64::from(rect.width()) * composite_scale,
-            f64::from(rect.height()) * composite_scale,
+            target_size.width * composite_scale,
+            target_size.height * composite_scale,
         );
-        if let Some(element) = super::icon_element(state, &path, dest, scale, composite.opacity.0) {
+        if let Some(element) =
+            super::icon_element(state, &path, target_size, dest, scale, composite.opacity.0)
+        {
             elements.push(element);
         }
     }
