@@ -16,16 +16,22 @@ struct LaunchpadFile {
     hidden: Vec<String>,
 }
 
-pub fn scan() -> Vec<AppEntry> {
-    scan_with_icon_theme("")
-}
-
-pub fn scan_with_icon_theme(icon_theme: &str) -> Vec<AppEntry> {
+/// Scan `.desktop` files using prepared environment and a per-scan icon
+/// directory index. This is the entry point used by the loader thread.
+pub fn scan_prepared(icon_theme: &str) -> Vec<AppEntry> {
+    let roots = application_roots();
+    let state_path = state_path();
+    let locale = current_locale();
+    let desktops = current_desktops();
+    let icons = IconIndex::build(icon_theme);
+    let path_dirs = exec_path_dirs();
     scan_roots(
-        &application_roots(),
-        state_path().as_deref(),
-        &current_locale(),
-        icon_theme,
+        &roots,
+        state_path.as_deref(),
+        &locale,
+        &desktops,
+        &icons,
+        &path_dirs,
     )
 }
 
@@ -75,7 +81,9 @@ fn scan_roots(
     roots: &[PathBuf],
     state_path: Option<&Path>,
     locale: &str,
-    icon_theme: &str,
+    desktops: &BTreeSet<String>,
+    icons: &IconIndex,
+    path_dirs: &[PathBuf],
 ) -> Vec<AppEntry> {
     let state = state_path
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -84,13 +92,22 @@ fn scan_roots(
     let hidden: BTreeSet<&str> = state.hidden.iter().map(String::as_str).collect();
     let mut candidates: BTreeMap<String, Option<AppEntry>> = BTreeMap::new();
     for root in roots {
-        visit_desktop_files(root, root, &mut candidates, locale, icon_theme);
+        visit_desktop_files(
+            root,
+            root,
+            &mut candidates,
+            locale,
+            desktops,
+            icons,
+            path_dirs,
+        );
     }
     let mut entries: Vec<AppEntry> = candidates
         .into_values()
         .flatten()
         .map(|mut entry| {
             entry.hidden = hidden.contains(entry.id.as_str());
+            entry.refresh_search_haystack();
             entry
         })
         .collect();
@@ -117,7 +134,9 @@ fn visit_desktop_files(
     directory: &Path,
     candidates: &mut BTreeMap<String, Option<AppEntry>>,
     locale: &str,
-    icon_theme: &str,
+    desktops: &BTreeSet<String>,
+    icons: &IconIndex,
+    path_dirs: &[PathBuf],
 ) {
     let Ok(read_dir) = std::fs::read_dir(directory) else {
         return;
@@ -130,7 +149,7 @@ fn visit_desktop_files(
             continue;
         };
         if file_type.is_dir() {
-            visit_desktop_files(root, &path, candidates, locale, icon_theme);
+            visit_desktop_files(root, &path, candidates, locale, desktops, icons, path_dirs);
             continue;
         }
         if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
@@ -147,11 +166,18 @@ fn visit_desktop_files(
             .join("-");
         candidates
             .entry(id.clone())
-            .or_insert_with(|| parse_desktop(&path, &id, locale, icon_theme));
+            .or_insert_with(|| parse_desktop(&path, &id, locale, desktops, icons, path_dirs));
     }
 }
 
-fn parse_desktop(path: &Path, id: &str, locale: &str, icon_theme: &str) -> Option<AppEntry> {
+fn parse_desktop(
+    path: &Path,
+    id: &str,
+    locale: &str,
+    desktops: &BTreeSet<String>,
+    icons: &IconIndex,
+    path_dirs: &[PathBuf],
+) -> Option<AppEntry> {
     let text = std::fs::read_to_string(path).ok()?;
     let fields = desktop_fields(&text)?;
     if fields.get("Type").is_some_and(|kind| kind != "Application")
@@ -160,23 +186,22 @@ fn parse_desktop(path: &Path, id: &str, locale: &str, icon_theme: &str) -> Optio
     {
         return None;
     }
-    let desktop = current_desktops();
     if fields.get("OnlyShowIn").is_some_and(|value| {
         !value
             .split(';')
             .filter(|entry| !entry.is_empty())
-            .any(|entry| desktop.contains(entry))
+            .any(|entry| desktops.contains(entry))
     }) || fields.get("NotShowIn").is_some_and(|value| {
         value
             .split(';')
             .filter(|entry| !entry.is_empty())
-            .any(|entry| desktop.contains(entry))
+            .any(|entry| desktops.contains(entry))
     }) {
         return None;
     }
     if let Some(try_exec) = fields.get("TryExec")
         && !try_exec.is_empty()
-        && !command_exists(try_exec)
+        && !command_exists_in(try_exec, path_dirs)
     {
         return None;
     }
@@ -186,7 +211,7 @@ fn parse_desktop(path: &Path, id: &str, locale: &str, icon_theme: &str) -> Optio
     }
     let name = localized(&fields, "Name", locale).unwrap_or_else(|| id.to_owned());
     let icon = fields.get("Icon").cloned();
-    let icon_path = icon.as_deref().and_then(|name| find_icon(name, icon_theme));
+    let icon_path = icon.as_deref().and_then(|name| icons.find(name));
     let mut keywords: Vec<String> = fields
         .get("Keywords")
         .map(|value| {
@@ -201,7 +226,7 @@ fn parse_desktop(path: &Path, id: &str, locale: &str, icon_theme: &str) -> Optio
     keywords.extend(pinyin_keywords(&name));
     keywords.sort();
     keywords.dedup();
-    Some(AppEntry {
+    let mut entry = AppEntry {
         id: id.to_owned(),
         name,
         exec,
@@ -210,7 +235,10 @@ fn parse_desktop(path: &Path, id: &str, locale: &str, icon_theme: &str) -> Optio
         desktop_path: Some(path.to_owned()),
         keywords,
         hidden: false,
-    })
+        ..AppEntry::default()
+    };
+    entry.refresh_search_haystack();
+    Some(entry)
 }
 
 fn desktop_fields(text: &str) -> Option<BTreeMap<String, String>> {
@@ -300,19 +328,23 @@ fn pinyin_keywords(name: &str) -> Vec<String> {
     result
 }
 
-fn command_exists(command: &str) -> bool {
+fn exec_path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default()
+}
+
+fn command_exists_in(command: &str, path_dirs: &[PathBuf]) -> bool {
     if command.contains('/') {
         return Path::new(command).is_file();
     }
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|root| {
-            let candidate = root.join(command);
-            candidate.is_file()
-                && std::fs::metadata(&candidate).is_ok_and(|metadata| {
-                    use std::os::unix::fs::PermissionsExt;
-                    metadata.permissions().mode() & 0o111 != 0
-                })
-        })
+    path_dirs.iter().any(|root| {
+        let candidate = root.join(command);
+        candidate.is_file()
+            && std::fs::metadata(&candidate).is_ok_and(|metadata| {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode() & 0o111 != 0
+            })
     })
 }
 
@@ -402,6 +434,62 @@ fn push_exec_argument(arguments: &mut Vec<String>, current: &mut String) {
 }
 
 pub fn find_icon(name: &str, theme: &str) -> Option<PathBuf> {
+    let icons = IconIndex::build(theme);
+    icons.find(name)
+}
+
+/// One-shot directory index for icon-theme lookups. Every theme/size/category
+/// directory is read once; pixmaps is scanned separately instead of being
+/// re-probed inside every theme/size/category iteration.
+#[derive(Debug, Default)]
+pub struct IconIndex {
+    files: HashMap<String, PathBuf>,
+}
+
+impl IconIndex {
+    pub fn build(theme: &str) -> Self {
+        let roots = icon_roots();
+        build_index_roots(&roots, theme)
+    }
+
+    pub fn find(&self, name: &str) -> Option<PathBuf> {
+        if Path::new(name).is_absolute() {
+            let direct = PathBuf::from(name);
+            return direct.is_file().then_some(direct);
+        }
+        ["svg", "png", "xpm"].into_iter().find_map(|extension| {
+            let file_name = if name.ends_with(&format!(".{extension}")) {
+                name.to_owned()
+            } else {
+                format!("{name}.{extension}")
+            };
+            self.files.get(&file_name).cloned()
+        })
+    }
+}
+
+fn insert_extensions(index: &mut IconIndex, dir: &Path, extensions: &[&str]) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if extensions
+            .iter()
+            .any(|extension| file_name.ends_with(&format!(".{extension}")))
+        {
+            index.files.entry(file_name).or_insert_with(|| entry.path());
+        }
+    }
+}
+
+fn icon_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(data_home) = std::env::var_os("XDG_DATA_HOME") {
         roots.push(PathBuf::from(data_home).join("icons"));
@@ -416,56 +504,44 @@ pub fn find_icon(name: &str, theme: &str) -> Option<PathBuf> {
         roots.push(PathBuf::from("/usr/share/icons"));
     }
     roots.push(PathBuf::from("/usr/share/pixmaps"));
-    if Path::new(name).is_absolute() {
-        let direct = PathBuf::from(name);
-        return direct.is_file().then_some(direct);
-    }
-    find_icon_in_roots(&roots, name, theme)
+    roots
 }
 
+#[cfg(test)]
 fn find_icon_in_roots(roots: &[PathBuf], name: &str, theme: &str) -> Option<PathBuf> {
+    let index = build_index_roots(roots, theme);
+    index.find(name)
+}
+
+fn build_index_roots(roots: &[PathBuf], theme: &str) -> IconIndex {
+    let mut index = IconIndex::default();
     let themes = if theme.is_empty() {
         vec!["hicolor"]
     } else {
         vec![theme, "hicolor"]
     };
-    let sizes = [
+    const SIZE_PRIORITY: &[&str] = &[
         "scalable", "512x512", "256x256", "192x192", "128x128", "96x96", "64x64", "48x48", "32x32",
     ];
-    let categories = ["apps", "applications"];
-    let extensions = ["svg", "png", "xpm"];
+    const CATEGORIES: &[&str] = &["apps", "applications"];
+    const EXTENSIONS: &[&str] = &["svg", "png", "xpm"];
     for root in roots {
-        for theme in &themes {
-            for size in sizes {
-                for category in categories {
-                    for extension in extensions {
-                        let file_name = if name.ends_with(&format!(".{extension}")) {
-                            name.to_owned()
-                        } else {
-                            format!("{name}.{extension}")
-                        };
-                        let candidate = if root.ends_with("pixmaps") {
-                            root.join(&file_name)
-                        } else {
-                            root.join(theme).join(size).join(category).join(&file_name)
-                        };
-                        if candidate.is_file() {
-                            return Some(candidate);
-                        }
-                    }
+        if root.ends_with("pixmaps") {
+            insert_extensions(&mut index, root, EXTENSIONS);
+            continue;
+        }
+        for theme_name in &themes {
+            for size in SIZE_PRIORITY {
+                for category in CATEGORIES {
+                    let dir = root.join(theme_name).join(size).join(category);
+                    insert_extensions(&mut index, &dir, EXTENSIONS);
                 }
             }
         }
-        for extension in extensions {
-            let candidate = root.join(format!("{name}.{extension}"));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
+        insert_extensions(&mut index, root, EXTENSIONS);
     }
-    None
+    index
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,7 +573,14 @@ mod tests {
             &root.join("missing.desktop"),
             "[Desktop Entry]\nType=Application\nName=Missing\nExec=missing\nTryExec=definitely-not-a-real-program\n",
         );
-        let entries = scan_roots(&[root], None, "zh_CN.UTF-8", "");
+        let entries = scan_roots(
+            &[root],
+            None,
+            "zh_CN.UTF-8",
+            &BTreeSet::new(),
+            &IconIndex::default(),
+            &[],
+        );
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "可见");
         assert_eq!(entries[0].exec, vec!["visible"]);
@@ -517,7 +600,14 @@ mod tests {
             &low.join("masked.desktop"),
             "[Desktop Entry]\nType=Application\nName=Fallback\nExec=fallback\n",
         );
-        let entries = scan_roots(&[high, low], None, "en_US.UTF-8", "");
+        let entries = scan_roots(
+            &[high, low],
+            None,
+            "en_US.UTF-8",
+            &BTreeSet::new(),
+            &IconIndex::default(),
+            &[],
+        );
         assert!(entries.is_empty());
     }
 
@@ -543,5 +633,22 @@ mod tests {
         let icon = root.join("Paper/64x64/apps/demo.svg");
         write(&icon, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
         assert_eq!(find_icon_in_roots(&[root], "demo", "Paper"), Some(icon));
+    }
+
+    #[test]
+    fn icon_index_respects_theme_size_pixmaps_and_extension_priority() {
+        let temp = tempfile::tempdir().unwrap();
+        let icons = temp.path().join("icons");
+        let pixmaps = temp.path().join("pixmaps");
+        write(&icons.join("Paper/64x64/apps/demo.png"), "<png>");
+        let svg = icons.join("Paper/64x64/apps/demo.svg");
+        write(&svg, "<svg/>");
+        write(&icons.join("hicolor/512x512/apps/demo.xpm"), "<xpm>");
+        let fallback = pixmaps.join("legacy.png");
+        write(&fallback, "<png>");
+        let roots = vec![icons, pixmaps];
+        let index = build_index_roots(&roots, "Paper");
+        assert_eq!(index.find("demo"), Some(svg));
+        assert_eq!(index.find("legacy"), Some(fallback));
     }
 }

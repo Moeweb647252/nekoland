@@ -124,15 +124,14 @@ pub fn spawn_tracked(
     command.spawn()
 }
 
-/// Run a helper to completion with the same environment rules as
-/// [`spawn_detached_with_unset`]. Only for startup, before the event loop
-/// runs, when later work depends on the helper having finished (09 §9).
-pub fn run_to_completion(
+/// Spawn a one-shot helper without reaping it immediately, so independent
+/// startup helpers can run concurrently and be waited for before `READY=1`.
+pub fn spawn_waitable(
     program: &str,
     args: &[String],
     env: &[(&str, &str)],
     unset: &[&str],
-) -> std::io::Result<std::process::ExitStatus> {
+) -> std::io::Result<std::process::Child> {
     let mut command = Command::new(resolve_program(program)?);
     command
         .args(args)
@@ -143,7 +142,7 @@ pub fn run_to_completion(
         command.env_remove(name);
     }
     command.envs(env.iter().copied());
-    command.status()
+    command.spawn()
 }
 
 /// Run an auxiliary command synchronously enough to collect output. This is

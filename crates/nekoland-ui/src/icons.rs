@@ -29,6 +29,8 @@ pub fn svg(name: &str) -> Option<&'static str> {
         "escape" => include_str!("../../nekoland/assets/icons/escape.svg"),
         "text_fields" => include_str!("../../nekoland/assets/icons/text_fields.svg"),
         "numbers" => include_str!("../../nekoland/assets/icons/numbers.svg"),
+        "grip" => include_str!("../../nekoland/assets/icons/grip.svg"),
+        "wallpaper" => include_str!("../../nekoland/assets/wallpaper.svg"),
         _ => return None,
     })
 }

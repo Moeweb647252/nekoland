@@ -15,22 +15,29 @@ pub struct AppEntry {
     pub icon_path: Option<PathBuf>,
     pub desktop_path: Option<PathBuf>,
     pub keywords: Vec<String>,
+    /// Lower-cased `name`, `id` and keywords, joined with `\n`. Produced by
+    /// the loader scan so Launchpad search does no per-frame allocations
+    /// (spec 13 R-PERF-11).
+    pub search_haystack: String,
     pub hidden: bool,
 }
 
 impl AppEntry {
-    pub fn matches_query(&self, query: &str) -> bool {
-        let query = query.trim();
-        if query.is_empty() {
-            return true;
+    /// Match against an already-trimmed, lower-cased query. Callers normalize
+    /// once per frame instead of once per application and keyword.
+    pub fn matches_query(&self, normalized_query: &str) -> bool {
+        normalized_query.is_empty() || self.search_haystack.contains(normalized_query)
+    }
+
+    /// Rebuild `search_haystack` after a caller mutates name/id/keywords.
+    pub fn refresh_search_haystack(&mut self) {
+        self.search_haystack = self.id.to_lowercase();
+        self.search_haystack.push('\n');
+        self.search_haystack.push_str(&self.name.to_lowercase());
+        for keyword in &self.keywords {
+            self.search_haystack.push('\n');
+            self.search_haystack.push_str(&keyword.to_lowercase());
         }
-        let query = query.to_lowercase();
-        if self.name.to_lowercase().contains(&query) || self.id.to_lowercase().contains(&query) {
-            return true;
-        }
-        self.keywords
-            .iter()
-            .any(|keyword| keyword.to_lowercase().contains(&query))
     }
 }
 
@@ -147,8 +154,9 @@ impl Launchpad {
     }
 
     pub fn filtered_entries<'a>(&self, list: &'a AppList) -> Vec<&'a AppEntry> {
+        let query = self.query.trim().to_lowercase();
         self.visible_entries(list)
-            .filter(|entry| entry.matches_query(&self.query))
+            .filter(|entry| entry.matches_query(&query))
             .collect()
     }
 
@@ -192,7 +200,7 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, name: &str, keywords: &[&str]) -> AppEntry {
-        AppEntry {
+        let mut entry = AppEntry {
             id: id.to_owned(),
             name: name.to_owned(),
             exec: vec![id.to_owned()],
@@ -201,7 +209,9 @@ mod tests {
                 .map(|keyword| (*keyword).to_owned())
                 .collect(),
             ..AppEntry::default()
-        }
+        };
+        entry.refresh_search_haystack();
+        entry
     }
 
     #[test]
@@ -210,7 +220,21 @@ mod tests {
         assert!(entry.matches_query("微信"));
         assert!(entry.matches_query("wx"));
         assert!(entry.matches_query("weixin"));
+        assert!(entry.matches_query("wechat"));
         assert!(!entry.matches_query("mail"));
+    }
+
+    #[test]
+    fn filtered_entries_lowercase_the_query_once() {
+        let list = AppList {
+            entries: vec![entry("wechat", "微信", &["weixin", "wx"])],
+            ..AppList::default()
+        };
+        let launchpad = Launchpad {
+            query: "  WECHAT ".to_owned(),
+            ..Launchpad::default()
+        };
+        assert_eq!(launchpad.filtered_entries(&list).len(), 1);
     }
 
     #[test]

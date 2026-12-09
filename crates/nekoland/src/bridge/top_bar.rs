@@ -404,14 +404,21 @@ mod tests {
     }
 }
 
-pub(super) fn top_bar_app_name(state: &mut Nekoland, output: Entity) -> Option<String> {
+pub(super) fn top_bar_app_name(state: &Nekoland, output: Entity) -> Option<String> {
     let window = state.shell.front_window(output)?;
-    let info = state
+    let (app_id, fallback) = {
+        let world = state.shell.world();
+        let info = world.get::<AppInfo>(window)?;
+        (info.app_id.clone(), info.title.clone())
+    };
+    let scanned = state
         .shell
         .world()
-        .get::<AppInfo>(window)
-        .map(|info| (info.app_id.clone(), info.title.clone()))?;
-    Some(state.ui.app_display_name(&info.0, &info.1)).filter(|name| !name.is_empty())
+        .get_resource::<nekoland_shell::apps::AppList>()
+        .and_then(|list| list.entry(&app_id))
+        .map(|entry| entry.name.clone());
+    let name = scanned.unwrap_or_else(|| state.ui.app_display_name(&app_id, &fallback));
+    Some(name).filter(|name| !name.is_empty())
 }
 
 #[derive(Hash)]

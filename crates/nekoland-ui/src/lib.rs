@@ -137,6 +137,12 @@ pub struct IconCache {
     textures: HashMap<(&'static str, u32), egui::TextureHandle>,
 }
 
+/// Quantize icon raster sizes to a 4 px grid so fractional DPI differences
+/// reuse one texture (spec 13 R-PERF-11).
+pub fn quantize_icon_size(size: u32) -> u32 {
+    size.max(8).div_ceil(4).saturating_mul(4)
+}
+
 impl IconCache {
     pub fn texture(
         &mut self,
@@ -144,7 +150,7 @@ impl IconCache {
         name: &'static str,
         size: u32,
     ) -> Option<egui::TextureId> {
-        let size = size.max(8);
+        let size = quantize_icon_size(size);
         if let Some(texture) = self.textures.get(&(name, size)) {
             return Some(texture.id());
         }
@@ -153,6 +159,15 @@ impl IconCache {
         let id = texture.id();
         self.textures.insert((name, size), texture);
         Some(id)
+    }
+
+    /// Rasterize icons before the first panel opens. The textures still
+    /// belong to this output's `egui::Context`; this only moves `resvg`
+    /// work out of the first visible frame.
+    pub fn prewarm(&mut self, ctx: &egui::Context, names: &[&'static str], size: u32) {
+        for name in names {
+            let _ = self.texture(ctx, name, size);
+        }
     }
 }
 

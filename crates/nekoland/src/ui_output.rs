@@ -120,6 +120,35 @@ impl OutputUi {
         self.painter.as_mut().expect("output has an egui painter")
     }
 
+    /// Rasterize common status/panel icons ahead of the first visible frame.
+    /// `resvg` then never runs inside a composited frame for these glyphs.
+    pub fn prewarm_icons(&mut self) {
+        if !self.fonts.any() {
+            return;
+        }
+        const PREWARM: &[&str] = &[
+            "wifi",
+            "wifi_off",
+            "bluetooth",
+            "bluetooth_disabled",
+            "volume_up",
+            "volume_off",
+            "battery_full",
+            "keyboard",
+            "keyboard_hide",
+            "backspace",
+            "keyboard_return",
+            "shift",
+            "tab",
+            "escape",
+            "numbers",
+            "text_fields",
+            "chevron_left",
+            "more_horiz",
+        ];
+        self.icons.prewarm(&self.ctx, PREWARM, 32);
+    }
+
     #[cfg(test)]
     pub(crate) fn new_without_painter() -> Self {
         Self {
@@ -150,6 +179,7 @@ impl OutputUi {
         if self.fonts.any() {
             self.ctx.set_fonts(self.fonts.definitions());
         }
+        self.prewarm_icons();
     }
 
     pub fn mutation(&self) -> u64 {

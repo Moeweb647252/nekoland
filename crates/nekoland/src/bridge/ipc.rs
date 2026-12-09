@@ -367,6 +367,7 @@ impl Nekoland {
                 config.clone(),
             ));
         crate::loader::reload_fonts(self, config.ui.font.clone(), config.ui.font_cjk.clone());
+        crate::loader::request_app_scan(self, &config.ui.icon_theme);
         self.ui.cache.clear_icon_paths();
         self.ui.cache.set_limit_mb(config.debug.icon_cache_mb);
         self.ui.set_text_cache_limit_mb(config.debug.text_cache_mb);

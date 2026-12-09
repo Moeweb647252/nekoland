@@ -133,34 +133,51 @@ pub(crate) fn run_startup_services(state: &mut Nekoland) {
     // and the units behind it start, so the environment must be published
     // before that rather than racing it (09 §9).
     let notify_socket = crate::systemd::notify_socket();
-    let publish = |program: &str, args: &[String], env: &[(&str, &str)]| {
-        if notify_socket.is_some() {
-            let status = crate::spawn::run_to_completion(program, args, env, &["DISPLAY"])?;
-            if !status.success() {
-                tracing::warn!(program, %status, "session environment helper failed");
-            }
-            Ok(())
-        } else {
-            crate::spawn::spawn_detached_with_unset(program, args, env, &["DISPLAY"])
-        }
-    };
     let mut systemctl = vec!["--user".to_owned(), "import-environment".to_owned()];
     systemctl.extend(names.iter().map(|name| (*name).to_owned()));
-    if let Err(error) = publish("systemctl", &systemctl, &refs) {
-        tracing::debug!(%error, "systemctl user import-environment unavailable");
-    }
+    let mut dbus_update = vec!["--systemd".to_owned(), "DISPLAY=".to_owned()];
+    dbus_update.extend(names.iter().map(|name| (*name).to_owned()));
     let clear_systemd_display = vec![
         "--user".to_owned(),
         "unset-environment".to_owned(),
         "DISPLAY".to_owned(),
     ];
-    if let Err(error) = publish("systemctl", &clear_systemd_display, &[]) {
+    if let Err(error) = crate::spawn::spawn_detached_with_unset(
+        "systemctl",
+        &clear_systemd_display,
+        &[],
+        &["DISPLAY"],
+    ) {
         tracing::debug!(%error, "systemctl user unset-environment unavailable");
     }
-    let mut dbus_update = vec!["--systemd".to_owned(), "DISPLAY=".to_owned()];
-    dbus_update.extend(names.iter().map(|name| (*name).to_owned()));
-    if let Err(error) = publish("dbus-update-activation-environment", &dbus_update, &refs) {
-        tracing::debug!(%error, "dbus-update-activation-environment unavailable");
+    let helpers = [
+        ("systemctl", systemctl),
+        ("dbus-update-activation-environment", dbus_update),
+    ];
+    // The helpers are independent; start them together, then wait once before
+    // READY=1 so the serialized startup path only blocks for the slowest.
+    let mut children = Vec::new();
+    for (program, args) in helpers {
+        match if notify_socket.is_some() {
+            crate::spawn::spawn_waitable(program, &args, &refs, &["DISPLAY"]).map(Some)
+        } else {
+            crate::spawn::spawn_detached_with_unset(program, &args, &refs, &["DISPLAY"])
+                .map(|()| None)
+        } {
+            Ok(child) => children.extend(child),
+            Err(error) => {
+                tracing::debug!(%error, program, "session environment helper unavailable")
+            }
+        }
+    }
+    for mut child in children {
+        match child.wait() {
+            Ok(status) if !status.success() => {
+                tracing::warn!(%status, "session environment helper failed");
+            }
+            Err(error) => tracing::debug!(%error, "failed to wait for session environment helper"),
+            Ok(_) => {}
+        }
     }
     if let Some(socket) = &notify_socket
         && let Err(error) = crate::systemd::notify_ready(socket)

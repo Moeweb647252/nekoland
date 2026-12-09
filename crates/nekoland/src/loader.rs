@@ -44,6 +44,7 @@ pub enum LoaderEvent {
         ui_fonts: nekoland_ui::FontSet,
         font_selection: nekoland_ui::FontSelection,
     },
+    Apps(Vec<nekoland_shell::apps::AppEntry>),
     Fonts {
         ui_fonts: nekoland_ui::FontSet,
         font_selection: nekoland_ui::FontSelection,
@@ -64,6 +65,9 @@ pub enum LoaderEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoaderRequest {
+    ScanApps {
+        icon_theme: String,
+    },
     ReloadFonts {
         font: String,
         font_cjk: String,
@@ -103,9 +107,15 @@ struct FontConfig {
     test_font: bool,
 }
 
-pub fn start(state: &mut Nekoland, font: String, font_cjk: String) -> anyhow::Result<()> {
+pub fn start(
+    state: &mut Nekoland,
+    font: String,
+    font_cjk: String,
+    icon_theme: String,
+) -> anyhow::Result<()> {
     let (result_tx, result_channel) = smithay::reexports::calloop::channel::channel();
     let (request_tx, request_rx) = mpsc::channel::<LoaderRequest>();
+    let initial_icon_theme = icon_theme;
     let initial_fonts = FontConfig {
         font,
         font_cjk,
@@ -123,6 +133,11 @@ pub fn start(state: &mut Nekoland, font: String, font_cjk: String) -> anyhow::Re
                 })
                 .is_err()
             {
+                return;
+            }
+            trim_allocator();
+            let apps = crate::apps::scan_prepared(&initial_icon_theme);
+            if result_tx.send(LoaderEvent::Apps(apps)).is_err() {
                 return;
             }
             for request in request_rx {
@@ -148,7 +163,10 @@ pub fn start(state: &mut Nekoland, font: String, font_cjk: String) -> anyhow::Re
 }
 
 fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<LoaderEvent> {
-    match request {
+    let event = match request {
+        LoaderRequest::ScanApps { icon_theme } => {
+            Some(LoaderEvent::Apps(crate::apps::scan_prepared(&icon_theme)))
+        }
         LoaderRequest::ReloadFonts { font, font_cjk } => {
             fonts.font = font;
             fonts.font_cjk = font_cjk;
@@ -187,12 +205,53 @@ fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<Load
             width,
             height,
         } => decode_blurred_wallpaper(&path, width, height).map(LoaderEvent::BlurredWallpaper),
+    }?;
+    trim_allocator_after_large_work(&event);
+    Some(event)
+}
+
+/// Multi-arena allocators can keep the freed decode/font buffers resident.
+/// Trim once after the large loader jobs (spec 13 R-PERF-12).
+fn trim_allocator_after_large_work(event: &LoaderEvent) {
+    #[cfg(target_env = "gnu")]
+    {
+        let large = matches!(
+            event,
+            LoaderEvent::Ready { .. }
+                | LoaderEvent::Fonts { .. }
+                | LoaderEvent::Wallpaper(_)
+                | LoaderEvent::BlurredWallpaper(_)
+        );
+        if large {
+            trim_allocator();
+        }
+    }
+    #[cfg(not(target_env = "gnu"))]
+    let _ = event;
+}
+
+fn trim_allocator() {
+    #[cfg(target_env = "gnu")]
+    {
+        // SAFETY: `malloc_trim` is thread-safe and only advises glibc to
+        // release free heap pages back to the OS.
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 }
 
 pub fn reload_fonts(state: &Nekoland, font: String, font_cjk: String) {
     if let Some(sender) = &state.services.loader {
         let _ = sender.send(LoaderRequest::ReloadFonts { font, font_cjk });
+    }
+}
+
+pub fn request_app_scan(state: &Nekoland, icon_theme: &str) {
+    if let Some(sender) = &state.services.loader {
+        let _ = sender.send(LoaderRequest::ScanApps {
+            icon_theme: icon_theme.to_owned(),
+        });
     }
 }
 
@@ -250,6 +309,9 @@ impl Nekoland {
                 font_selection,
             } => {
                 apply_ui_fonts(self, ui_fonts, font_selection);
+            }
+            LoaderEvent::Apps(entries) => {
+                self.shell.send(nekoland_shell::apps::AppListMsg(entries));
             }
             LoaderEvent::Image(image) => {
                 if self.ui.cache.accept_image(image) {

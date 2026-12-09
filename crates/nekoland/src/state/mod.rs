@@ -106,10 +106,10 @@ fn install_app_watcher(state: &mut Nekoland) -> anyhow::Result<()> {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     let inotify = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
     let mut watched = false;
-    for root in crate::apps::application_roots() {
-        if !root.is_dir() {
-            continue;
-        }
+    for root in crate::apps::application_roots()
+        .into_iter()
+        .filter(|root| root.is_dir())
+    {
         inotify::add_watch(
             &inotify,
             &root,
@@ -306,7 +306,12 @@ fn start_services(state: &mut Nekoland, config: &nekoland_config::Config) -> any
     }
     state.ui.cache.set_limit_mb(config.debug.icon_cache_mb);
     state.ui.set_text_cache_limit_mb(config.debug.text_cache_mb);
-    crate::loader::start(state, config.ui.font.clone(), config.ui.font_cjk.clone())?;
+    crate::loader::start(
+        state,
+        config.ui.font.clone(),
+        config.ui.font_cjk.clone(),
+        config.ui.icon_theme.clone(),
+    )?;
     crate::dbus::start(state)?;
     crate::xwayland::start(state);
     state.power.last_activity = state.clock_now();
@@ -417,9 +422,6 @@ impl Nekoland {
 
         initialize_ui(&mut state)?;
         state.input.parsed_bindings = crate::bridge::parse_bindings(&config);
-        state.shell.send(nekoland_shell::apps::AppListMsg(
-            crate::apps::scan_with_icon_theme(&config.ui.icon_theme),
-        ));
         install_signals(&state.lh, &state.loop_signal)?;
         install_config_watcher(&mut state)?;
         install_app_watcher(&mut state)?;
@@ -530,9 +532,7 @@ impl Nekoland {
                     .get_resource::<nekoland_shell::ShellConfig>()
                     .map(|config| config.0.ui.icon_theme.clone())
                     .unwrap_or_default();
-                self.shell.send(nekoland_shell::apps::AppListMsg(
-                    crate::apps::scan_with_icon_theme(&icon_theme),
-                ));
+                crate::loader::request_app_scan(self, &icon_theme);
             }
             other => self.shell.send(nekoland_shell::time::TimerFired(other)),
         }

@@ -337,6 +337,12 @@ impl UiRuntime {
         self.text_cache_limit_mb
     }
 
+    pub fn prewarm_icons(&mut self) {
+        for output in self.outputs.values_mut() {
+            output.prewarm_icons();
+        }
+    }
+
     pub fn ensure_surface(
         &mut self,
         world: &bevy_ecs::prelude::World,
@@ -950,18 +956,17 @@ impl UiRuntime {
         for surface in self.surfaces.values_mut() {
             surface.rendered.dirty = true;
         }
+        self.prewarm_icons();
     }
 
-    pub fn app_display_name(&mut self, app_id: &str, fallback: &str) -> String {
+    pub fn app_display_name(&self, app_id: &str, fallback: &str) -> String {
         if app_id.is_empty() {
             return fallback.to_owned();
         }
         if let Some(name) = self.app_names.get(app_id) {
             return name.clone();
         }
-        let name = desktop_name(app_id).unwrap_or_else(|| app_id.to_owned());
-        self.app_names.insert(app_id.to_owned(), name.clone());
-        name
+        app_id.to_owned()
     }
 
     /// Format the clock only when the minute bucket or format changes
@@ -1018,33 +1023,6 @@ impl UiRuntime {
         self.wallpaper_color_cache = Some((configured, color32));
         color32
     }
-}
-
-fn desktop_name(app_id: &str) -> Option<String> {
-    let mut roots = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(std::path::PathBuf::from(home).join(".local/share/applications"));
-    }
-    if let Some(dirs) = std::env::var_os("XDG_DATA_DIRS") {
-        roots.extend(std::env::split_paths(&dirs).map(|path| path.join("applications")));
-    } else {
-        roots.push(std::path::PathBuf::from("/usr/local/share/applications"));
-        roots.push(std::path::PathBuf::from("/usr/share/applications"));
-    }
-    for root in roots {
-        let path = root.join(format!("{app_id}.desktop"));
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        if let Some(name) = text.lines().find_map(|line| {
-            line.strip_prefix("Name=")
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-        }) {
-            return Some(name.to_owned());
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1112,7 +1090,7 @@ mod tests {
 
     #[test]
     fn app_display_name_falls_back_to_app_id_not_the_window_title() {
-        let mut ui = UiRuntime::default();
+        let ui = UiRuntime::default();
         assert_eq!(
             ui.app_display_name("org.example.tool", "Tool — a document"),
             "org.example.tool"

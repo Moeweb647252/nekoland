@@ -153,7 +153,7 @@ pub fn paint_launchpad(
         .apps
         .iter()
         .filter(|app| !app.hidden)
-        .filter(|app| query.is_empty() || app.matches_query(query))
+        .filter(|app| app.matches_query(query))
         .collect();
 
     if filtered.is_empty() {
@@ -602,6 +602,7 @@ mod tests {
             desktop_path: None,
             keywords: Vec::new(),
             hidden: false,
+            search_haystack: format!("{id}\n{id}"),
         }
     }
 
