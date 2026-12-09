@@ -1912,6 +1912,148 @@ fn status_icons_do_not_spin_when_idle() {
 }
 
 #[test]
+fn unrelated_system_bus_signals_do_not_wake_the_compositor() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor =
+        Compositor::start_with_env(&["--clock", "real"], "640x480@60", &dbus.compositor_env())
+            .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let before = compositor.stats().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    control(&dbus.address, &["EmitNoise", "u", "50"]);
+    std::thread::sleep(Duration::from_secs(1));
+    let after = compositor.stats().unwrap();
+    assert!(
+        after.loop_iterations <= before.loop_iterations + 3,
+        "unrelated signals advanced the main loop: {} -> {}",
+        before.loop_iterations,
+        after.loop_iterations
+    );
+}
+
+#[test]
+fn network_manager_signals_are_debounced() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["connected"].as_str() == Some("Nekoland")
+    });
+    let started = Instant::now();
+    control(&dbus.address, &["SetWifiConnected", "s", "Cafe"]);
+    let updated = wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["connected"].as_str() == Some("Cafe")
+    });
+    assert_eq!(
+        updated["system"]["network"]["networks"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "the debounced refresh keeps the already enumerated networks"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(200),
+        "network refresh ran without the 250 ms debounce: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn slow_system_bus_queries_do_not_block_fcitx() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["osk"]["ime_group"]
+            .as_array()
+            .is_some_and(|entries| entries.len() == 2)
+    });
+    control(&dbus.address, &["SetSlowScan", "t", "5000"]);
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Down {
+                slot: 0,
+                x: 320.0,
+                y: 2.0,
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
+                slot: 0,
+                x: 320.0,
+                y: 222.0,
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Up { slot: 0 }),
+        ))
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+            && dump["system"]["page"].as_str() == Some("Main")
+    });
+    tap_ui_text(&compositor, &dump, "网络列表", 1);
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["page"].as_str() == Some("Network")
+    });
+    let scan_started = Instant::now();
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "ime", 0.5, 2);
+    compositor.clock_advance(16).unwrap();
+    let menu_dump = wait_for_json(&compositor, |dump| {
+        dump["top_bar_menu"]["open"].as_str() == Some("Ime")
+    });
+    assert!(
+        menu_dump["ui"].as_array().is_some_and(|nodes| {
+            nodes.iter().any(|node| {
+                node["text"].as_str() == Some("英语（美国）")
+                    && node["action"].as_str() == Some("menu:ime")
+            })
+        }),
+        "IME menu did not open over the slow system-bus scan: {menu_dump:#?}"
+    );
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes.iter().any(|node| {
+                node["text"].as_str() == Some("英语（美国）")
+                    && node["action"].as_str() == Some("menu:ime")
+            })
+        })
+    });
+    tap_ui_text(&compositor, &dump, "英语（美国）", 3);
+    wait_for_json(&compositor, |dump| {
+        dump["osk"]["current_ime"].as_str() == Some("keyboard-us")
+            && dump["ui"].as_array().is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .all(|node| node["text"].as_str() != Some("英语（美国）"))
+            })
+    });
+    assert!(
+        scan_started.elapsed() < Duration::from_secs(3),
+        "Fcitx input method switch waited behind the slow system-bus scan: {:?}",
+        scan_started.elapsed()
+    );
+}
+
+#[test]
 fn switcher_shows_only_after_the_show_timer_and_then_stays_quiet() {
     let compositor = Compositor::start(&[]).unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();

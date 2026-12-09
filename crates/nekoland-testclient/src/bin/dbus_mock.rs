@@ -50,6 +50,7 @@ struct MockState {
     last_wifi_password: Option<String>,
     current_ime: String,
     last_set_ime: Option<String>,
+    slow_scan_ms: u64,
 }
 
 impl Default for MockState {
@@ -73,6 +74,7 @@ impl Default for MockState {
             last_wifi_password: None,
             current_ime: "pinyin".to_owned(),
             last_set_ime: None,
+            slow_scan_ms: 0,
         }
     }
 }
@@ -198,11 +200,18 @@ impl NetworkDevice {
     }
 }
 
-struct NetworkWireless;
+struct NetworkWireless(Shared);
 
 #[interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
 impl NetworkWireless {
-    async fn request_scan(&self, _options: HashMap<String, OwnedVariant>) {}
+    async fn request_scan(&self, _options: HashMap<String, OwnedVariant>) {
+        let delay = self.0.0.lock().unwrap().slow_scan_ms;
+        if delay > 0
+            && let Some(runtime) = zruntime::SharedRuntime::running()
+        {
+            runtime.sleep(std::time::Duration::from_millis(delay)).await;
+        }
+    }
 
     fn get_all_access_points(&self) -> Vec<OwnedObjectPath> {
         vec![
@@ -458,6 +467,31 @@ struct Control(Shared);
 
 #[interface(name = "net.nekoland.TestControl")]
 impl Control {
+    async fn set_slow_scan(&self, milliseconds: u64) {
+        self.0.0.lock().unwrap().slow_scan_ms = milliseconds;
+    }
+
+    async fn emit_noise(&self, count: u32) {
+        let Ok(connection) = Connection::session().await else {
+            return;
+        };
+        for _ in 0..count {
+            let _: zbus::Result<()> = connection
+                .emit_signal(
+                    None::<&str>,
+                    "/net/nekoland/Noise",
+                    "org.freedesktop.DBus.Properties",
+                    "PropertiesChanged",
+                    &(
+                        "org.example.Unrelated",
+                        HashMap::<String, OwnedVariant>::new(),
+                        Vec::<String>::new(),
+                    ),
+                )
+                .await;
+        }
+    }
+
     async fn set_battery(
         &self,
         percent: f64,
@@ -641,7 +675,7 @@ fn main() -> anyhow::Result<()> {
             .serve_at(UPOWER_PATH, UPowerDevice(shared.clone()))
             .serve_at(NM_PATH, NetworkManager(shared.clone()))
             .serve_at(NM_DEVICE_PATH, NetworkDevice)
-            .serve_at(NM_DEVICE_PATH, NetworkWireless)
+            .serve_at(NM_DEVICE_PATH, NetworkWireless(shared.clone()))
             .serve_at(NM_AP_PATH, AccessPoint(shared.clone(), ""))
             .serve_at(
                 "/org/freedesktop/NetworkManager/AccessPoint/2",

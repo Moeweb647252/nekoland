@@ -15,6 +15,7 @@ wayland-protocols.workspace = true
 wayland-protocols-misc.workspace = true
 wayland-protocols-wlr.workspace = true
 zbus.workspace = true
+zruntime.workspace = true
 
 [[bin]]
 name = "toplevel"

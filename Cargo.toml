@@ -52,6 +52,7 @@ wayland-protocols = { version = "0.32.13", features = ["client", "unstable", "st
 wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
+zruntime = { version = "0.2", default-features = false, features = ["runtime"] }
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{OnceLock, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::{StreamExt, stream::BoxStream};
@@ -48,6 +48,7 @@ const SENSOR: &str = "net.hadess.SensorProxy";
 const SENSOR_PATH: &str = "/net/hadess/SensorProxy";
 const SENSOR_IFACE: &str = "net.hadess.SensorProxy";
 const WPCTL_TIMEOUT: Duration = Duration::from_secs(2);
+const NETWORK_DEBOUNCE: Duration = Duration::from_millis(250);
 
 struct WpctlJob {
     args: Vec<String>,
@@ -70,6 +71,11 @@ pub struct StatusCache {
     bluetooth: Option<BluetoothInfo>,
     volume: Option<VolumeInfo>,
     backlight: Option<BacklightInfo>,
+}
+
+#[derive(Default)]
+pub struct SystemSignalState {
+    network_refresh_at: Option<Instant>,
 }
 
 fn send_status(
@@ -150,7 +156,6 @@ fn status_match_rules() -> Vec<zbus::Result<MatchRule<'static>>> {
         .msg_type(Type::Signal)
         .interface("org.freedesktop.DBus.Properties")
         .sender(NM)
-        .arg0ns("org.freedesktop.NetworkManager")
         .build();
     let bluez = zbus::MatchRule::builder()
         .msg_type(Type::Signal)
@@ -208,6 +213,7 @@ pub async fn handle_status_signal(
     message: zbus::Message,
     events: &calloop::channel::Sender<DbusEvent>,
     cache: &mut StatusCache,
+    signals: &mut SystemSignalState,
 ) {
     let header = message.header();
     let member = header.member().map(|member| member.as_str().to_owned());
@@ -226,7 +232,7 @@ pub async fn handle_status_signal(
             if iface == UPOWER_IFACE {
                 refresh_battery(connection, events, cache).await;
             } else if iface.starts_with("org.freedesktop.NetworkManager") {
-                refresh_network(connection, events, cache).await;
+                signals.network_refresh_at = Some(Instant::now() + NETWORK_DEBOUNCE);
             } else if iface.starts_with("org.bluez") {
                 refresh_bluetooth(connection, events, cache).await;
             } else if iface == SENSOR_IFACE {
@@ -240,11 +246,26 @@ pub async fn handle_status_signal(
     }
 }
 
+pub fn network_refresh_deadline(signals: &SystemSignalState) -> Option<Instant> {
+    signals.network_refresh_at
+}
+
+pub async fn flush_network_refresh(
+    connection: &zbus::Connection,
+    events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
+    signals: &mut SystemSignalState,
+) {
+    signals.network_refresh_at = None;
+    refresh_network(connection, events, cache).await;
+}
+
 pub async fn handle_system_request(
     connection: &zbus::Connection,
     request: SystemRequest,
     events: &calloop::channel::Sender<DbusEvent>,
     cache: &mut StatusCache,
+    signals: &mut SystemSignalState,
 ) -> zbus::Result<()> {
     match request {
         SystemRequest::SetWifi(enabled) => {
@@ -257,6 +278,7 @@ pub async fn handle_system_request(
                 enabled,
             )
             .await?;
+            signals.network_refresh_at = None;
             refresh_network(connection, events, cache).await;
         }
         SystemRequest::SetBluetooth(enabled) => {
@@ -286,6 +308,7 @@ pub async fn handle_system_request(
                 let proxy = Proxy::new(connection, NM, device.as_str(), NM_WIRELESS).await?;
                 let options: HashMap<String, OwnedVariant> = HashMap::new();
                 let _: () = proxy.call("RequestScan", &(options,)).await?;
+                signals.network_refresh_at = None;
                 let networks = network_access_points(connection).await;
                 let mut info = network_summary(connection).await;
                 info.networks = networks;
@@ -294,6 +317,7 @@ pub async fn handle_system_request(
         }
         SystemRequest::SetWifiListVisible(visible) => {
             if visible {
+                signals.network_refresh_at = None;
                 let networks = network_access_points(connection).await;
                 let mut info = network_summary(connection).await;
                 info.networks = networks;
@@ -320,7 +344,10 @@ pub async fn handle_system_request(
             call_logind(connection, "Reboot", &(false,)).await?;
         }
         SystemRequest::RefreshVolume => refresh_volume(events, cache).await,
-        SystemRequest::RefreshNetwork => refresh_network(connection, events, cache).await,
+        SystemRequest::RefreshNetwork => {
+            signals.network_refresh_at = None;
+            refresh_network(connection, events, cache).await;
+        }
         SystemRequest::ClaimAccelerometer(claim) => {
             let proxy = Proxy::new(connection, SENSOR, SENSOR_PATH, SENSOR_IFACE).await?;
             let method = if claim {
@@ -442,27 +469,32 @@ async fn network_access_points(connection: &zbus::Connection) -> Vec<WifiNetwork
     )
     .await
     {
-        for ap_path in aps {
-            if let Ok(ap) = get_all(connection, NM, ap_path.as_str(), NM_AP).await {
-                let Some(ssid) = ap
-                    .get("Ssid")
-                    .and_then(owned::<Vec<u8>>)
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                    .filter(|ssid| !ssid.is_empty())
-                else {
-                    continue;
-                };
-                if networks.iter().any(|network| network.ssid == ssid) {
-                    continue;
-                }
-                let flags = ap.get("Flags").and_then(owned::<u32>).unwrap_or(0);
-                networks.push(WifiNetwork {
-                    ssid,
-                    strength: ap.get("Strength").and_then(owned::<u8>).unwrap_or(0),
-                    secured: flags & 0x1 != 0,
-                    saved: false,
-                });
+        let properties = futures_util::future::join_all(aps.into_iter().map(|path| async move {
+            get_all(connection, NM, path.as_str(), NM_AP)
+                .await
+                .ok()
+                .map(|values| (path, values))
+        }))
+        .await;
+        for (_, ap) in properties.into_iter().flatten() {
+            let Some(ssid) = ap
+                .get("Ssid")
+                .and_then(owned::<Vec<u8>>)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .filter(|ssid| !ssid.is_empty())
+            else {
+                continue;
+            };
+            if networks.iter().any(|network| network.ssid == ssid) {
+                continue;
             }
+            let flags = ap.get("Flags").and_then(owned::<u32>).unwrap_or(0);
+            networks.push(WifiNetwork {
+                ssid,
+                strength: ap.get("Strength").and_then(owned::<u8>).unwrap_or(0),
+                secured: flags & 0x1 != 0,
+                saved: false,
+            });
         }
         networks.sort_by(|a, b| {
             b.strength

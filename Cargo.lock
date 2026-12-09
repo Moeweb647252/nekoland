@@ -1577,6 +1577,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zbus",
+ "zruntime",
 ]
 
 [[package]]
@@ -1623,6 +1624,7 @@ dependencies = [
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "zbus",
+ "zruntime",
 ]
 
 [[package]]

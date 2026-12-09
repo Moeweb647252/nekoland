@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicU32, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::StreamExt;
@@ -410,6 +410,7 @@ async fn run_system(
     events: calloop::channel::Sender<DbusEvent>,
 ) {
     let mut cache = crate::dbus_system::StatusCache::default();
+    let mut signal_state = crate::dbus_system::SystemSignalState::default();
     let system = match build_system(&events).await {
         Ok(connection) => Some(connection),
         Err(error) => {
@@ -425,18 +426,34 @@ async fn run_system(
         crate::dbus_system::refresh_status_services(connection, &events, &mut cache).await;
     }
     loop {
-        let incoming = next_system_incoming(&requests, &mut status_stream).await;
+        let deadline = crate::dbus_system::network_refresh_deadline(&signal_state);
+        let incoming = next_system_incoming(&requests, &mut status_stream, deadline).await;
         let SystemIncoming::Request(request) = &incoming else {
             match incoming {
                 SystemIncoming::Signal(message) => {
                     if let Some(connection) = &system {
                         crate::dbus_system::handle_status_signal(
-                            connection, message, &events, &mut cache,
+                            connection,
+                            message,
+                            &events,
+                            &mut cache,
+                            &mut signal_state,
                         )
                         .await;
                     }
                 }
                 SystemIncoming::SignalClosed => status_stream = None,
+                SystemIncoming::NetworkRefresh => {
+                    if let Some(connection) = &system {
+                        crate::dbus_system::flush_network_refresh(
+                            connection,
+                            &events,
+                            &mut cache,
+                            &mut signal_state,
+                        )
+                        .await;
+                    }
+                }
                 SystemIncoming::RequestClosed => break,
                 SystemIncoming::Request(_) => unreachable!(),
             }
@@ -459,9 +476,14 @@ async fn run_system(
             continue;
         }
         if let Some(connection) = &system
-            && let Err(error) =
-                crate::dbus_system::handle_system_request(connection, request, &events, &mut cache)
-                    .await
+            && let Err(error) = crate::dbus_system::handle_system_request(
+                connection,
+                request,
+                &events,
+                &mut cache,
+                &mut signal_state,
+            )
+            .await
         {
             tracing::debug!(%error, "system D-Bus request failed");
         }
@@ -472,38 +494,52 @@ enum SystemIncoming {
     Request(DbusRequest),
     Signal(zbus::Message),
     SignalClosed,
+    NetworkRefresh,
     RequestClosed,
 }
 
 async fn next_system_incoming(
     requests: &async_channel::Receiver<DbusRequest>,
     status_stream: &mut Option<futures_util::stream::BoxStream<'static, zbus::Message>>,
+    network_refresh_at: Option<Instant>,
 ) -> SystemIncoming {
-    if let Some(stream) = status_stream.as_mut() {
-        use futures_util::{
-            future::{Either, select},
-            pin_mut,
-        };
-        let request = requests.recv();
-        let signal = stream.next();
-        pin_mut!(request);
-        pin_mut!(signal);
-        match select(request, signal).await {
-            Either::Left((request, _)) => match request {
+    use futures_util::future::{BoxFuture, FutureExt, select_all};
+
+    let mut incoming: Vec<BoxFuture<'_, SystemIncoming>> = Vec::new();
+    incoming.push(
+        async {
+            match requests.recv().await {
                 Ok(request) => SystemIncoming::Request(request),
                 Err(_) => SystemIncoming::RequestClosed,
-            },
-            Either::Right((message, _)) => match message {
-                Some(message) => SystemIncoming::Signal(message),
-                _ => SystemIncoming::SignalClosed,
-            },
+            }
         }
-    } else {
-        match requests.recv().await {
-            Ok(request) => SystemIncoming::Request(request),
-            Err(_) => SystemIncoming::RequestClosed,
-        }
+        .boxed(),
+    );
+    if let Some(stream) = status_stream.as_mut() {
+        incoming.push(
+            async {
+                match stream.next().await {
+                    Some(message) => SystemIncoming::Signal(message),
+                    None => SystemIncoming::SignalClosed,
+                }
+            }
+            .boxed(),
+        );
     }
+    if let Some(deadline) = network_refresh_at {
+        incoming.push(
+            async move {
+                let runtime =
+                    zruntime::SharedRuntime::running().expect("system D-Bus task runs on zruntime");
+                runtime
+                    .sleep(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                SystemIncoming::NetworkRefresh
+            }
+            .boxed(),
+        );
+    }
+    select_all(incoming).await.0
 }
 
 async fn build_system(

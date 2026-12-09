@@ -1165,6 +1165,30 @@ accept/read/flush 轮次不算空闲唤醒。
   aarch64-unknown-linux-gnu` 通过。`dist` 产物为 `14,110,824` bytes
   （约 `13.5 MiB`，`file` 报告 stripped），未剥离的 release 为 `92 MiB`。
 
+### P-12 收尾：NM 防抖与 AP 属性并发
+
+- NM `PropertiesChanged` 不再立即 `refresh_network`，只在系统任务里记一个
+  250 ms 截止时间；这段时间内的连续 NM 信号合并为一次摘要刷新，摘要沿用
+  上次枚举的 AP 列表，不再触发 `GetAllAccessPoints`。
+- `ScanWifi`、打开 Wi-Fi 列表或显式刷新会取消防抖并立即刷新；
+  `GetAllAccessPoints` 返回的所有 AP 属性改由
+  `futures_util::future::join_all` 并发查询，不再逐 AP 串行等待。
+- NM match rule 去掉 `arg0namespace` 限制，按 `sender = NetworkManager`
+  匹配其 `PropertiesChanged`；AccessPoint 的属性信号同样会进入防抖路径。
+- 定时等待使用 zbus 所用的 `zruntime`（新增直接依赖，同一线程、同一
+  runtime），没有新增 OS 线程，符合 R-THREAD-1。
+- 回归测试：`unrelated_system_bus_signals_do_not_wake_the_compositor`
+  在私有总线连发 50 条无关 `PropertiesChanged`，断言主循环轮次不增长；
+  `network_manager_signals_are_debounced` 断言状态更新至少延迟 200 ms 且
+  保留已枚举的 2 个 AP，不重新枚举。
+- `slow_system_bus_queries_do_not_block_fcitx`：mock 的
+  `RequestScan` 延迟 5 秒，在同一时间窗内打开 IME 菜单并切到
+  `keyboard-us`，断言 3 秒内完成；修前系统任务串行，Fcitx 请求会排在
+  慢扫描后面而超时。
+- 验证：`cargo fmt --check`、
+  `cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace -- --test-threads=1` 全绿；`m5` 35 项通过。
+
 ### 真机部署 — 2026-12-09 窗口列表 / Launchpad
 
 - 部署方式：沿用 spec 09 §9 的 `greetd` → `/usr/bin/nekoland-session` →
