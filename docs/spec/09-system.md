@@ -48,9 +48,9 @@
 pub enum PowerLevel { On, Dimmed, Off }  // 每个输出一个（OutputPower），由下面的全局状态决定
 pub struct Power {
     pub state: PowerState,               // Active | Dimmed | Off | Suspending
-    pub last_activity: Duration,
     pub inhibited: bool,                 // 有可见的 idle-inhibit
 }
+pub struct LastActivity(pub Duration);   // 独立资源（13 R-PERF-7），高频输入只写它不标脏 Power
 ```
 
 | 当前 | 事件 | 新状态 | 动作 |

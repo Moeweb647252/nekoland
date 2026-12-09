@@ -170,6 +170,7 @@
     能复现失败的测试，修复后全 workspace 串行测试 32 个目标全绿、
     clippy 和 fmt 通过；aarch64 release 产物
     `sha256 4c3c811c…dfcc5` 已构建，真机仍离线未部署。
+  - 2026-12-09 性能专项规划（P 阶段）：新增 [`spec/13-performance.md`](spec/13-performance.md)（R-PERF-1 到 R-PERF-12）与 [`plan-performance.md`](plan-performance.md)（P-01 到 P-22，按 4 波落地），覆盖 DRM 硬件光标/直出、TBDR 离屏 FBO、紧凑 OSK/PowerDialog、不透明壁纸遮挡与 1/8 模糊修复、字形图集与 `TitleBar` viewport 泄漏、90Hz `LastActivity` 拆分与 `VisibleWindowOrderCache`、VirtualPad 零 `timerfd` 抖动、每帧零克隆、D-Bus 精准订阅隔离及 `.desktop` 异步索引扫描。用户已确认并同步 `LastActivity` 拆分（02 §3、09 §4）与 `TitleBar` viewport 槽位池化（07 §2.1），单独作 `spec:` 提交后开始按波次实施。
 
 ## 1. 前提
 

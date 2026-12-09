@@ -144,7 +144,8 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 | `Osk` | shell | 屏幕键盘状态（见 08），包括键盘上的拖动和多点触摸 | 键盘 system |
 | `Ime` | shell | fcitx5 是否可用、候选词、预编辑文字 | D-Bus bridge |
 | `TopBarMenu` | shell | 顶栏菜单的状态：打开的菜单、打开方式、窗口菜单打开时的目标窗口和锚点（07 §5.3） | 内置界面 system |
-| `Power` | shell | 电源状态机（见 09 §4） | 电源 system |
+| `Power` | shell | 电源状态机（见 09 §4）；不含 `last_activity`，只在电源状态真实变化时标脏 | 电源 system |
+| `LastActivity` | shell | 最近一次用户活动单调时间（`Duration`，09 §4、13 R-PERF-7），独立资源以避免高频输入触发 `Power` 变更级联 | `IngestSet`、电源 system |
 | `LockState` | shell | Unlocked / Locking / Locked | 锁屏 bridge |
 | `SystemStatus` | shell | 电量、网络、蓝牙、音量、亮度、时间 | D-Bus bridge、时钟 |
 | `Popups` | shell | 打开着的弹出层（菜单、控制中心、通知中心、对话框）、各自的打开方式和开合进度、控制中心的当前详情页 | 内置界面 system |

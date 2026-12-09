@@ -44,6 +44,8 @@ v1 不做：
 | [09-system.md](09-system.md) | D-Bus 服务、亮度、音量、电源状态机、锁屏、进程启动、XWayland |
 | [10-config-ipc.md](10-config-ipc.md) | 配置文件、热重载、IPC、命令行 |
 | [11-testing.md](11-testing.md) | 测试分层、headless 测试、唤醒与性能度量、CI |
+| [12-virtual-pad.md](12-virtual-pad.md) | 双边触控板与 8×8 和弦虚拟键盘（Virtual Pad） |
+| [13-performance.md](13-performance.md) | 性能与资源预算：DRM 平面直出、TBDR 离屏绘制、内存 RSS 上限、高频输入与 D-Bus 隔离（R-PERF-1 到 R-PERF-12） |
 
 ## 约定
 
