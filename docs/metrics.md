@@ -1119,6 +1119,39 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+### 真机部署 — 2026-12-09 窗口列表 / Launchpad
+
+- 部署方式：沿用 spec 09 §9 的 `greetd` → `/usr/bin/nekoland-session` →
+  用户级 `nekoland.service`。两版产物都用
+  `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc`、
+  `PKG_CONFIG_ALLOW_CROSS=1` 交叉编译，stripped `15,749,936` bytes，
+  zstd 压缩后约 `5.05 MiB`，scp 到 `/tmp`，解压后
+  `sudo install -m 0755` 到 `/usr/bin/nekoland`，再
+  `systemctl --user restart nekoland.service`。
+- 最终产物 sha256：
+  `b88f19c17b205d432931695ed98db5be514ac805498a93f8e5201686be8d6164`
+  （`c469f64`）；`/usr/bin/nekoland` 和运行中 `/proc/1779/exe` 的 sha256
+  都与它一致。服务 `ActiveState=active`、`SubState=running`，
+  `MainPID=1779`。
+- 复测（DSI-1 `1200x2000@90`，scale 1.0，工作区
+  `[0, 36, 2000, 1164]`）：
+  - 打开窗口列表：stage `overview`，`window_list.progress=1.0`，
+    缩略图 `[32, 60, 1936, 1074]`。
+  - 点空白 `(1900, 1100)`：stage 回 `canvas`，`progress=0.0`，
+    缩略图清空，WindowList surface 移除。
+  - 再打开窗口列表后点卡片中心 `(1000, 500)`：同样回 `canvas`、
+    `progress=0.0`、surface 移除；第一次部署暴露的覆盖层滞留已修复。
+  - 窗口列表打开时 `launchpad show`：stage 回 `canvas`，
+    `window_list.progress=0.0`，Launchpad `open=true, progress=1.0`；
+    surface 列表只剩 TopBar、TitleBar 和 Launchpad，没有 WindowList。
+  - artifact：`target/test-artifacts/wl-open-20261209.png`、
+    `wl-closed-20261209.png`、`wl-launchpad-20261209.png`。
+- 静止唤醒：连续三次 `msg stats`，`loop_iterations` 420 → 423 → 426，
+  每次只增加 3；`rendered` 稳定为 212，`armed_timers` 只有 `Clock`，
+  `registered_timers=1`，没有 `UiRepaint`。RSS `139,896 KiB`，
+  `frames.DSI-1.cpu_us_avg` 约 3.8 ms，`cpu_us_max` 142,217 µs
+  （首帧构图）。
+
 ## 真机部署：spec 09 greetd 会话链与 2026-12-09 第七轮产物
 
 - 部署方式：按 spec 09 §9 使用 `greetd` → `/usr/bin/nekoland-session` →
