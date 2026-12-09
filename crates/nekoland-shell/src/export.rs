@@ -399,14 +399,20 @@ fn export_resource_damage(
         queue_kind(all_surfaces, redraw, |kind| {
             matches!(kind, crate::ui::SurfaceKind::Osk)
         });
-        if state.virtual_pad.enabled {
-            for output in all_outputs {
-                redraw.queue(output);
-            }
+        if state.virtual_pad.enabled
+            && let Some(output) = state.virtual_pad.active_output
+        {
+            redraw.queue(output);
         }
     }
     if state.virtual_pad.is_changed() {
-        for output in all_outputs {
+        let outputs = state
+            .virtual_pad
+            .active_output
+            .into_iter()
+            .filter(|output| all_outputs.contains(*output))
+            .collect::<Vec<_>>();
+        for output in outputs {
             redraw.queue(output);
         }
     }

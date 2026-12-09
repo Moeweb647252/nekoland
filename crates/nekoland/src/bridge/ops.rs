@@ -122,6 +122,9 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::ArmTimer(key, duration) => {
                 state.arm_timer_after(key, duration);
             }
+            nekoland_shell::ops::Op::ArmTimerAt(key, deadline) => {
+                state.timers.arm(key, deadline);
+            }
             nekoland_shell::ops::Op::DisarmTimer(key) => state.timers.disarm(&key),
             nekoland_shell::ops::Op::GesturePause(_) => {}
             nekoland_shell::ops::Op::LongPress(slot) => {

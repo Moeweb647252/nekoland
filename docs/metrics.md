@@ -2240,3 +2240,24 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-08 — 2026-12-10
+
+- `VirtualPadTick` 改走 `Op::ArmTimerAt` 的绝对 deadline，bin 不再用
+  `now + delay` 重新计算；`TimerService::arm` 对相同
+  `VirtualPadTick` deadline 去重并记录 `virtual_pad_rearms`。
+- VirtualPad 重画只排到 `active_output`；OSK 影响 VirtualPad 时也只排
+  当前 active output，不再广播所有输出。
+- VirtualPad 渲染只借用 `UiConfig` 的字段，`Density` 新增
+  `resolve_size`，避免每帧构造/克隆整份 `Config`；`Theme` 新增
+  `resolve_ui`。
+- 触摸绝对事件在 `DeviceAdded` 时按 udev syspath 建
+  `touch_device_outputs`，`TouchMotion` 不再生成设备 `id()` 字符串；
+  设备移除时同步删除缓存。
+- 验证：`cargo test -p nekoland-shell` 265 项、`virtual_pad` 10 项、
+  `nekoland` 库 70 项通过；`cargo fmt --check` 与
+  `cargo clippy -p nekoland-shell -p nekoland -p nekoland-ui
+  --all-targets -- -D warnings` 通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

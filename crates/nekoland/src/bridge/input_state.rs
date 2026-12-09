@@ -19,6 +19,9 @@ pub struct InputState {
     /// Output each active contact slot was pressed on. Used to count the
     /// already-pressed contacts on one output for multi-touch takeover.
     pub touch_outputs: HashMap<u32, bevy_ecs::prelude::Entity>,
+    /// Stable libinput device pointer -> output mapping for touch/tablet
+    /// absolute events. Invalidated whenever `InputDevices` changes.
+    pub touch_device_outputs: HashMap<std::path::PathBuf, bevy_ecs::prelude::Entity>,
     pub touch_owners: HashMap<u32, TouchOwner>,
     pub pointer_owner_down: Option<TouchOwner>,
     pub next_serial: u32,
@@ -54,6 +57,7 @@ impl Default for InputState {
             cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
             touch_positions: HashMap::new(),
             touch_outputs: HashMap::new(),
+            touch_device_outputs: HashMap::new(),
             touch_owners: HashMap::new(),
             pointer_owner_down: None,
             next_serial: 1,

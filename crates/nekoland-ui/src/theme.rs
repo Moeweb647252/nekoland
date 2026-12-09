@@ -76,8 +76,12 @@ pub struct Theme {
 
 impl Theme {
     pub fn resolve(config: &nekoland_shell::config::Config, dark_bar: bool) -> Self {
-        let accent = accent(&config.ui.accent);
-        let dark = config.ui.theme == nekoland_shell::config::Theme::Dark;
+        Self::resolve_ui(&config.ui, dark_bar)
+    }
+
+    pub fn resolve_ui(config: &nekoland_shell::config::UiConfig, dark_bar: bool) -> Self {
+        let accent = accent(&config.accent);
+        let dark = config.theme == nekoland_shell::config::Theme::Dark;
         let (surface_1, surface_2, surface_3, outline, text, text_2, text_3) = if dark {
             (
                 Color32::from_rgba_unmultiplied(28, 31, 38, 245),

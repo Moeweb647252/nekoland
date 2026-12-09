@@ -34,7 +34,11 @@ impl Density {
         touchscreen: bool,
         _opened_by_touch: bool,
     ) -> Self {
-        match config.ui.size {
+        Self::resolve_size(config.ui.size, touchscreen)
+    }
+
+    pub fn resolve_size(size: nekoland_config::UiSize, touchscreen: bool) -> Self {
+        match size {
             nekoland_config::UiSize::Auto if touchscreen => Self::Comfortable,
             nekoland_config::UiSize::Auto => Self::Compact,
             nekoland_config::UiSize::Compact => Self::Compact,

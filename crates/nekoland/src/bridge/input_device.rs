@@ -148,6 +148,9 @@ impl Nekoland {
         if device.has_capability(DeviceCapability::Touch)
             && let Some(output) = output
         {
+            if let Some(path) = InputDevice::syspath(&device) {
+                self.touch_device_outputs.insert(path, output);
+            }
             self.shell
                 .send(nekoland_shell::policy::SystemMsg::InputDevice(
                     nekoland_shell::policy::InputDeviceMsg::TouchscreenAdded {
@@ -155,7 +158,6 @@ impl Nekoland {
                         output,
                     },
                 ));
-            let _ = output;
         }
         if device.has_capability(DeviceCapability::TabletTool) {
             self.shell
@@ -188,6 +190,9 @@ impl Nekoland {
             ));
         if let Some(output) = touch_output {
             let _ = output;
+        }
+        if let Some(path) = InputDevice::syspath(&device) {
+            self.touch_device_outputs.remove(&path);
         }
         if device.has_capability(DeviceCapability::TabletTool) {
             use smithay::input::tablet::TabletSeatTrait;
@@ -605,12 +610,8 @@ impl Nekoland {
     {
         use smithay::backend::input::Device as InputDevice;
 
-        let device_id = event.device().id();
-        let output = self
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::components::InputDevices>()
-            .and_then(|devices| devices.touchscreens.get(&device_id).copied())
+        let output = InputDevice::syspath(&event.device())
+            .and_then(|path| self.touch_device_outputs.get(&path).copied())
             .unwrap_or_else(|| self.default_touch_output());
         let (size, transform) = self.output_geometry(output)?;
         let target = transform.invert().transform_size(logical_size_i32(size));

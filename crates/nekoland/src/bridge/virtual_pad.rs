@@ -60,11 +60,11 @@ pub(super) fn build_virtual_pad(
         return None;
     }
     let pad = state.shell.world().get_resource::<VirtualPad>()?;
-    let config = state
+    let ui = state
         .shell
         .world()
         .get_resource::<ShellConfig>()
-        .map(|cfg| cfg.0.clone())
+        .map(|cfg| cfg.0.ui.clone())
         .unwrap_or_default();
     let touchscreen = state
         .shell
@@ -76,21 +76,21 @@ pub(super) fn build_virtual_pad(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let bar_h = f64::from(UiMetrics::of(Density::resolve(&config, touchscreen, false)).bar_height);
+    let bar_h = f64::from(UiMetrics::of(Density::resolve_size(ui.size, touchscreen)).bar_height);
     let visuals = pad.visuals(display_size, bar_h, state.clock_now());
     let pad_size_dp = pad.config.pad_size;
     activate_virtual_pad_cursor(state, output, display_size);
 
-    let (theme, dark_bar) = resolve_theme(state, &config);
+    let (theme, dark_bar) = resolve_theme(state, &ui);
     let spec = nekoland_ui::VirtualPadAtlasSpec::new(pad_size_dp, scale as f32);
     let atlas_key = AtlasKey {
         pad_px: spec.cell_px,
         scale_bits: (scale as f32).to_bits(),
-        theme: config.ui.theme,
+        theme: ui.theme,
         dark_bar,
-        accent: config.ui.accent.clone(),
-        font: config.ui.font.clone(),
-        font_cjk: config.ui.font_cjk.clone(),
+        accent: ui.accent.clone(),
+        font: ui.font.clone(),
+        font_cjk: ui.font_cjk.clone(),
     };
     ensure_atlas_baked(state, output, spec, theme, atlas_key)?;
 
@@ -183,15 +183,18 @@ fn virtual_pad_active(state: &mut Nekoland, locked: bool) -> bool {
     true
 }
 
-fn resolve_theme(state: &Nekoland, config: &nekoland_config::Config) -> (nekoland_ui::Theme, bool) {
-    let color = nekoland_ui::parse_hex_color(&config.ui.wallpaper_color)
+fn resolve_theme(
+    state: &Nekoland,
+    config: &nekoland_config::UiConfig,
+) -> (nekoland_ui::Theme, bool) {
+    let color = nekoland_ui::parse_hex_color(&config.wallpaper_color)
         .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
     let dark_bar = state
         .ui
         .cache
-        .wallpaper_luma(&config.ui.wallpaper)
+        .wallpaper_luma(&config.wallpaper)
         .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140);
-    (nekoland_ui::Theme::resolve(config, dark_bar), dark_bar)
+    (nekoland_ui::Theme::resolve_ui(config, dark_bar), dark_bar)
 }
 
 fn ensure_atlas_baked(

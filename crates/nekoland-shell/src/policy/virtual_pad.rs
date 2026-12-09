@@ -50,7 +50,7 @@ fn output_screen_and_bar(
 fn push_step_ops(
     output: Entity,
     step: VirtualPadStep,
-    now: Duration,
+    _now: Duration,
     ops: &mut PendingOps,
     redraw: &mut RedrawRequest,
 ) {
@@ -58,10 +58,13 @@ fn push_step_ops(
         ops.push(Op::VirtualPad(output, event));
     }
     if let Some(deadline) = step.next_deadline {
-        ops.push(Op::ArmTimer(
-            TimerKey::VirtualPadTick,
-            deadline.saturating_sub(now),
-        ));
+        let current = ops.0.iter().rev().find_map(|op| match op {
+            Op::ArmTimerAt(TimerKey::VirtualPadTick, deadline) => Some(deadline),
+            _ => None,
+        });
+        if current != Some(&deadline) {
+            ops.push(Op::ArmTimerAt(TimerKey::VirtualPadTick, deadline));
+        }
     } else {
         ops.push(Op::DisarmTimer(TimerKey::VirtualPadTick));
     }

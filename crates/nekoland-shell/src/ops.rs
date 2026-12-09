@@ -125,6 +125,8 @@ pub enum Op {
     CloseWindow(Entity),
     Spawn(SpawnRequest),
     ArmTimer(TimerKey, Duration),
+    /// Arm a timer at the absolute monotonic deadline carried by the shell.
+    ArmTimerAt(TimerKey, Duration),
     DisarmTimer(TimerKey),
     GesturePause(u64),
     LongPress(u64),

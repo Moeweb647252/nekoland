@@ -64,10 +64,19 @@ impl Default for FrameClock {
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct TimerService {
     deadlines: BTreeMap<TimerKey, Duration>,
+    /// Number of absolute `VirtualPadTick` deadline changes. Duplicate
+    /// re-arms with the same deadline do not increment this.
+    pub virtual_pad_rearms: u64,
 }
 
 impl TimerService {
     pub fn arm(&mut self, key: TimerKey, at: Duration) {
+        if key == TimerKey::VirtualPadTick {
+            if self.deadlines.get(&key) == Some(&at) {
+                return;
+            }
+            self.virtual_pad_rearms = self.virtual_pad_rearms.saturating_add(1);
+        }
         self.deadlines.insert(key, at);
     }
 
