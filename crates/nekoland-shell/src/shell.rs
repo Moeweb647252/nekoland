@@ -2726,6 +2726,83 @@ mod tests {
     }
 
     #[test]
+    fn window_list_close_animation_clears_the_open_flag() {
+        let (mut shell, output, _first, _second) = overview_with_two_windows();
+        shell.send(crate::policy::StageCmd::ExitOverview { output });
+        let mut out = crate::UpdateOutput::default();
+        for _ in 0..120 {
+            shell.update(&crate::FrameInput::default(), &mut out);
+            if shell
+                .world()
+                .resource::<crate::components::WindowListState>()
+                .progress
+                <= 0.0
+            {
+                break;
+            }
+        }
+        let state = shell
+            .world()
+            .resource::<crate::components::WindowListState>();
+        assert!(
+            !state.open,
+            "window list stayed open after the close animation"
+        );
+        assert_eq!(state.progress, 0.0);
+    }
+
+    #[test]
+    fn opening_the_launchpad_closes_the_window_list_and_leaves_overview() {
+        let (mut shell, output, _first, _second) = overview_with_two_windows();
+        shell.send(crate::policy::KeyAction(
+            nekoland_config::BindingAction::Launchpad,
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(shell.world().resource::<crate::apps::Launchpad>().open);
+        let window_list = shell
+            .world()
+            .resource::<crate::components::WindowListState>();
+        assert!(!window_list.open, "window list stayed open under Launchpad");
+        assert_eq!(window_list.progress, 0.0);
+        assert_eq!(
+            shell
+                .world()
+                .get::<OutputStage>(output)
+                .unwrap()
+                .0
+                .mode
+                .kind(),
+            crate::stage::StageKind::Single
+        );
+    }
+
+    #[test]
+    fn super_tap_closes_the_window_list_without_another_key_binding() {
+        let (mut shell, output, _first, _second) = overview_with_two_windows();
+        shell.send(crate::policy::SystemMsg::SuperPressed);
+        shell.send(crate::policy::SystemMsg::SuperReleased);
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(shell.world().resource::<crate::apps::Launchpad>().open);
+        let window_list = shell
+            .world()
+            .resource::<crate::components::WindowListState>();
+        assert!(!window_list.open, "Super tap left the window list open");
+        assert_eq!(window_list.progress, 0.0);
+        assert_eq!(
+            shell
+                .world()
+                .get::<OutputStage>(output)
+                .unwrap()
+                .0
+                .mode
+                .kind(),
+            crate::stage::StageKind::Single
+        );
+    }
+
+    #[test]
     fn overview_thumbnails_stay_put_between_updates() {
         let (mut shell, output, _first, second) = overview_with_two_windows();
         let mut out = UpdateOutput::default();

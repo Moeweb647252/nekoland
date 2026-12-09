@@ -1964,3 +1964,25 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 窗口列表关闭与 Launchpad 互斥 — 2026-12-09
+
+- 根因：`WindowListState.open` 是弹簧目标，关闭时只 `release(0.0)` 不改
+  `open`，下一轮 `drive_ui_motion` 会把目标拉回 1.0；Launchpad 的键盘、
+  手势和 IPC 入口各自直接改状态，没有统一关闭窗口列表和退出 Overview。
+- 行为：窗口列表空白处（含空列表）点击产出 `CloseWindowList`，缩略图、
+  卡片关闭按钮和“打开 Launchpad”按钮不会同时触发关闭；所有 Launchpad
+  打开入口统一走 `set_launchpad`，关闭窗口列表并写 `ExitOverview`。
+  `drive_ui_motion` 只更新 `progress`，不再从动画位置改写 `open`。
+- 验证：新增 `window_list_close_animation_clears_the_open_flag`、
+  `opening_the_launchpad_closes_the_window_list_and_leaves_overview`、
+  `super_tap_closes_the_window_list_without_another_key_binding`、
+  `clicking_empty_space_closes_the_window_list`、
+  `clicking_a_card_opens_it_without_also_closing_the_list`、
+  `clicking_the_empty_list_launchpad_button_does_not_close_first`、
+  m3 `opening_launchpad_from_overview_closes_the_window_list`。
+  `cargo test --workspace -- --test-threads=1`、`cargo clippy --workspace
+  --all-targets -- -D warnings`、`cargo fmt --all -- --check` 全部通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

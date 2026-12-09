@@ -210,6 +210,7 @@ impl UiActionParams<'_, '_> {
             message.clone(),
             output,
             opened_by,
+            &mut self.stage,
             &mut self.control,
             &mut self.notification_panel,
             &mut self.menu,
@@ -1032,8 +1033,9 @@ fn consume_banner(removed: &[Notification], banner: &mut NotificationBanner, ops
 
 fn handle_launchpad_actions(
     message: ActionRequest,
-    _output: Entity,
+    output: Entity,
     opened_by: InputKind,
+    stage: &mut MessageWriter<StageCmd>,
     control: &mut ResMut<ControlCenter>,
     notification_panel: &mut ResMut<NotificationPanel>,
     menu: &mut ResMut<TopBarMenu>,
@@ -1047,6 +1049,8 @@ fn handle_launchpad_actions(
     if handle_launchpad_toggle(
         &message,
         opened_by,
+        output,
+        stage,
         control,
         notification_panel,
         menu,
@@ -1063,6 +1067,8 @@ fn handle_launchpad_actions(
 fn handle_launchpad_toggle(
     message: &ActionRequest,
     opened_by: InputKind,
+    output: Entity,
+    stage: &mut MessageWriter<StageCmd>,
     control: &mut ResMut<ControlCenter>,
     notification_panel: &mut ResMut<NotificationPanel>,
     menu: &mut ResMut<TopBarMenu>,
@@ -1080,6 +1086,8 @@ fn handle_launchpad_toggle(
                 menu,
                 launchpad,
                 window_list,
+                stage,
+                output,
                 internal_focus,
                 osk,
             );
@@ -1101,11 +1109,14 @@ pub(crate) fn toggle_launchpad(
     menu: &mut TopBarMenu,
     launchpad: &mut Launchpad,
     window_list: &mut WindowListState,
+    stage: &mut MessageWriter<StageCmd>,
+    output: Entity,
     internal_focus: &mut InternalFocus,
     osk: &mut crate::osk::Osk,
 ) {
+    let open = !launchpad.open;
     set_launchpad(
-        !launchpad.open,
+        open,
         opened_by,
         control,
         notification_panel,
@@ -1115,6 +1126,9 @@ pub(crate) fn toggle_launchpad(
         internal_focus,
         osk,
     );
+    if open {
+        stage.write(StageCmd::ExitOverview { output });
+    }
 }
 
 pub(crate) fn set_launchpad(
@@ -1150,9 +1164,7 @@ pub(crate) fn set_launchpad(
             .motion
             .release(0.0, crate::animation::SpringConfig::default());
         menu.close();
-        window_list
-            .motion
-            .release(0.0, crate::animation::SpringConfig::default());
+        window_list.release_progress(0.0);
     } else {
         launchpad
             .motion

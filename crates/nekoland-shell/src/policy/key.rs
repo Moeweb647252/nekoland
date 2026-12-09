@@ -49,6 +49,8 @@ pub fn handle_key_actions(
                     &mut menu,
                     &mut launchpad,
                     &mut window_list,
+                    &mut stage_cmds,
+                    output,
                     &mut internal_focus,
                     &mut osk,
                 );

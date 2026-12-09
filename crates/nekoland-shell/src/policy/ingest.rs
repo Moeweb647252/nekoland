@@ -169,6 +169,10 @@ pub fn ingest_input_messages(
     mut notification: ResMut<NotificationPanel>,
     mut top_bar: ResMut<TopBarMenu>,
     mut window_list: ResMut<crate::components::WindowListState>,
+    mut internal_focus: ResMut<crate::system::InternalFocus>,
+    mut osk: ResMut<crate::osk::Osk>,
+    mut stage_cmds: MessageWriter<StageCmd>,
+    outputs: Query<Entity, With<crate::components::OutputStage>>,
 ) {
     for message in messages.read() {
         match message {
@@ -180,32 +184,20 @@ pub fn ingest_input_messages(
             SystemMsg::SuperReleased => {
                 if input.super_pressed && !input.super_used {
                     input.super_taps = input.super_taps.saturating_add(1);
-                    launchpad
-                        .motion
-                        .release(1.0, crate::animation::SpringConfig::default());
-                    launchpad.open = true;
-                    launchpad.opened_by = InputKind::Keyboard;
-                    launchpad.search_focus = true;
-                    launchpad.page = 0;
-                    launchpad.context_app = None;
-                    control
-                        .motion
-                        .release(0.0, crate::animation::SpringConfig::default());
-                    control.set_if_neq(crate::ControlCenter {
-                        open: false,
-                        ..*control
-                    });
-                    notification
-                        .motion
-                        .release(0.0, crate::animation::SpringConfig::default());
-                    notification.set_if_neq(crate::system::NotificationPanel {
-                        open: false,
-                        ..notification.clone()
-                    });
-                    top_bar.close();
-                    window_list
-                        .motion
-                        .release(0.0, crate::animation::SpringConfig::default());
+                    super::ui_input::set_launchpad(
+                        true,
+                        InputKind::Keyboard,
+                        &mut control,
+                        &mut notification,
+                        &mut top_bar,
+                        &mut launchpad,
+                        &mut window_list,
+                        &mut internal_focus,
+                        &mut osk,
+                    );
+                    for output in &outputs {
+                        stage_cmds.write(StageCmd::ExitOverview { output });
+                    }
                 }
                 input.super_pressed = false;
                 input.super_used = false;

@@ -508,6 +508,76 @@ fn overview_card_tap_restores_floating_window() {
 }
 
 #[test]
+fn opening_launchpad_from_overview_closes_the_window_list() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.launchpad-overview",
+                "--title",
+                "Launchpad Overview",
+                "--color",
+                "60,140,220,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.launchpad-overview")
+        })
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Overview,
+        ))
+        .unwrap();
+    let dump = compositor
+        .wait_for_stage_with("overview", |dump| {
+            dump["window_list"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+        })
+        .unwrap();
+    assert!(
+        dump["window_list"]["thumbnails"]
+            .as_array()
+            .is_some_and(|thumbnails| !thumbnails.is_empty())
+    );
+
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["launchpad"]["open"].as_bool() == Some(true)
+                    && dump["window_list"]["progress"]
+                        .as_f64()
+                        .is_some_and(|progress| progress <= 0.001)
+                    && dump["outputs"].as_array().is_some_and(|outputs| {
+                        outputs
+                            .iter()
+                            .all(|output| output["stage"].as_str() != Some("overview"))
+                    })
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(
+        dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress <= 0.001)
+    );
+}
+
+#[test]
 fn pointer_drags_the_title_bar_and_double_click_maximizes() {
     let compositor = Compositor::start(&[]).unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();

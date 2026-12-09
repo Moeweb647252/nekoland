@@ -63,6 +63,14 @@ pub fn paint_window_list(
         CornerRadius::ZERO,
         egui::Color32::from_black_alpha(115),
     );
+    let backdrop = ui.interact(panel, Id::unique("window-list-backdrop"), Sense::click());
+    widgets.push(Widget {
+        action: UiAction::CloseWindowList,
+        action_label: "window-list.backdrop".to_owned(),
+        text: String::new(),
+        rect: panel,
+        icon_rect: None,
+    });
     if view.entries.is_empty() {
         ui.painter().text(
             panel.center() - Vec2::new(0.0, 20.0),
@@ -94,6 +102,16 @@ pub fn paint_window_list(
         });
         if response.clicked() {
             clicked.push(UiAction::OpenLaunchpad);
+        }
+        if backdrop.clicked()
+            && !ui.input(|input| {
+                input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|position| open.contains(position))
+            })
+        {
+            clicked.push(UiAction::CloseWindowList);
         }
         return;
     }
@@ -160,6 +178,17 @@ pub fn paint_window_list(
         if response.clicked() {
             clicked.push(UiAction::OpenWindow(entry.window));
         }
+    }
+    if backdrop.clicked()
+        && !ui.input(|input| {
+            input.pointer.interact_pos().is_some_and(|position| {
+                view.entries
+                    .iter()
+                    .any(|entry| entry.rect.contains(position))
+            })
+        })
+    {
+        clicked.push(UiAction::CloseWindowList);
     }
 }
 
@@ -243,5 +272,180 @@ mod tests {
                 .all(|widget| widget.rect.max.x <= 800.0 && widget.rect.max.y <= 600.0),
             "window list controls escaped the surface: {widgets:?}"
         );
+    }
+
+    #[test]
+    fn clicking_empty_space_closes_the_window_list() {
+        let view = WindowListView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            entries: vec![WindowListEntry {
+                window: Entity::PLACEHOLDER,
+                rect: Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::new(220.0, 150.0)),
+                title: "Editor".to_owned(),
+            }],
+            touchscreen: true,
+        };
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("window-list-backdrop-test");
+        let point = Pos2::new(700.0, 500.0);
+        let mut clicks = Vec::new();
+        for frame in 0..3 {
+            let events = if frame == 0 {
+                Vec::new()
+            } else if frame == 1 {
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ]
+            } else {
+                vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }]
+            };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(view.width, view.height),
+                )),
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    inner_rect: input.screen_rect,
+                    ..Default::default()
+                },
+            );
+            let mut widgets = Vec::new();
+            let output = ctx.run_ui(input, |ui| {
+                paint_window_list(
+                    ui,
+                    &view,
+                    view.density,
+                    Theme::resolve(&Default::default(), true),
+                    &mut widgets,
+                    &mut clicks,
+                );
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            clicks.contains(&UiAction::CloseWindowList),
+            "empty-space click did not close the window list: {clicks:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_a_card_opens_it_without_also_closing_the_list() {
+        let window = Entity::PLACEHOLDER;
+        let card = Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::new(220.0, 150.0));
+        let view = WindowListView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            entries: vec![WindowListEntry {
+                window,
+                rect: card,
+                title: "Editor".to_owned(),
+            }],
+            touchscreen: true,
+        };
+        let clicks = click_window_list(&view, "window-list-card-test", card.center());
+        assert!(
+            clicks.contains(&UiAction::OpenWindow(window)),
+            "card click did not open the window: {clicks:?}"
+        );
+        assert!(
+            !clicks.contains(&UiAction::CloseWindowList),
+            "card click also closed the window list: {clicks:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_the_empty_list_launchpad_button_does_not_close_first() {
+        let view = WindowListView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            entries: Vec::new(),
+            touchscreen: true,
+        };
+        let button = Rect::from_center_size(Pos2::new(400.0, 328.0), Vec2::new(148.0, 40.0));
+        let clicks = click_window_list(&view, "window-list-launchpad-test", button.center());
+        assert!(
+            clicks.contains(&UiAction::OpenLaunchpad),
+            "Launchpad button did not fire: {clicks:?}"
+        );
+        assert!(
+            !clicks.contains(&UiAction::CloseWindowList),
+            "Launchpad button also closed the window list: {clicks:?}"
+        );
+    }
+
+    fn click_window_list(view: &WindowListView, viewport_name: &str, point: Pos2) -> Vec<UiAction> {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of(viewport_name);
+        let mut clicks = Vec::new();
+        for frame in 0..3 {
+            let events = match frame {
+                0 => Vec::new(),
+                1 => vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                _ => vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(view.width, view.height),
+                )),
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    inner_rect: input.screen_rect,
+                    ..Default::default()
+                },
+            );
+            let mut widgets = Vec::new();
+            let output = ctx.run_ui(input, |ui| {
+                paint_window_list(
+                    ui,
+                    view,
+                    view.density,
+                    Theme::resolve(&Default::default(), true),
+                    &mut widgets,
+                    &mut clicks,
+                );
+            });
+            output.drop_without_applying_deltas();
+        }
+        clicks
     }
 }

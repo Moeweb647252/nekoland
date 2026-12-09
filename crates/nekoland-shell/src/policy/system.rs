@@ -60,6 +60,8 @@ pub fn apply_input_commands(
     mut commands: MessageReader<InputCmd>,
     mut ops: ResMut<PendingOps>,
     mut system: MessageWriter<SystemMsg>,
+    mut stage: MessageWriter<super::StageCmd>,
+    outputs: Query<Entity, With<crate::components::OutputStage>>,
     mut rotation: ResMut<crate::components::Rotation>,
     mut launchpad: ResMut<crate::apps::Launchpad>,
     mut control: ResMut<ControlCenter>,
@@ -100,6 +102,11 @@ pub fn apply_input_commands(
                     &mut internal_focus,
                     &mut osk,
                 );
+                if open {
+                    for output in &outputs {
+                        stage.write(super::StageCmd::ExitOverview { output });
+                    }
+                }
             }
         }
     }
@@ -251,7 +258,8 @@ pub fn drive_ui_motion(
     if let Some(step) = window_list_progress
         && step.changed
     {
-        window_list.bypass_change_detection().progress = step.position;
+        let data = window_list.bypass_change_detection();
+        data.progress = step.position;
         window_list.set_changed();
     }
     if let Some(step) = control_progress

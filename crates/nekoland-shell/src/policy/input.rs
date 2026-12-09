@@ -1775,10 +1775,7 @@ pub fn handle_touchpad_swipes(
                         stage.0.mode.kind() == crate::stage::StageKind::Overview
                     });
                     let window_list_target = if overview { 1.0 } else { 0.0 };
-                    window_list.motion.release(
-                        window_list_target,
-                        crate::animation::SpringConfig::default(),
-                    );
+                    window_list.release_progress(window_list_target);
                 }
             }
         }
@@ -1835,6 +1832,8 @@ fn apply_gesture_kind(
             launchpad
                 .release_progress_with_velocity(if launchpad.open { 1.0 } else { 0.0 }, velocity);
             if launchpad.open {
+                window_list.release_progress_with_velocity(0.0, velocity);
+                stage_cmds.write(StageCmd::ExitOverview { output });
                 launchpad.opened_by = InputKind::Touch;
                 launchpad.search_focus = true;
                 launchpad.page = 0;
