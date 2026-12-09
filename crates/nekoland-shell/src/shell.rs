@@ -74,8 +74,7 @@ impl Shell {
             .unwrap_or_default();
         app.world_mut().insert_resource(active);
         app.world_mut()
-            .resource_mut::<crate::system::Power>()
-            .last_activity = now;
+            .insert_resource(crate::system::LastActivity(now));
         {
             let mut rotation = *app.world().resource::<Rotation>();
             rotation.auto = config.rotation.applies_sensor();

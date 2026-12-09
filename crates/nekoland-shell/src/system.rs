@@ -97,8 +97,10 @@ pub enum PowerState {
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Power {
     pub state: PowerState,
-    pub last_activity: Duration,
 }
+
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LastActivity(pub Duration);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LockState {

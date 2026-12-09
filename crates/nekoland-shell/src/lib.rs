@@ -109,6 +109,7 @@ fn initialize_resources(app: &mut App) {
         .init_resource::<components::Rotation>()
         .init_resource::<system::SystemStatus>()
         .init_resource::<system::Power>()
+        .init_resource::<system::LastActivity>()
         .init_resource::<system::SessionLock>()
         .init_resource::<system::NotificationCenter>()
         .init_resource::<system::NotificationPanel>()

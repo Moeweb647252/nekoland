@@ -2199,3 +2199,22 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-06 — 2026-12-10
+
+- `last_activity: Duration` 从 `Power` 拆到独立资源
+  `LastActivity(Duration)`；`Power` 只剩 `state`，活动路径只在
+  `PowerState::Dimmed` 唤醒回 `Active` 时写 `Power`。
+- `ingest_activity` 只更新 `LastActivity`；`lid`/`PrepareForSleep`/
+  `toggle_power`/`handle_idle` 同步改写 `LastActivity`；bin 的 idle 定时器
+  和启动初始化读同一个资源。
+- 回归测试 `user_activity_at_90hz_does_not_rerun_layout_or_touch_power`：
+  40 窗口稳态后只发一次 `UserActivity`，断言
+  `LayoutStats.last_work_area_updates == 0`、`last_updates == 0` 且
+  `Power` 值不变。修前该测试在 `last_work_area_updates = 2` 处失败。
+- 验证：`cargo test -p nekoland-shell` 263 项通过；
+  `cargo clippy -p nekoland-shell --all-targets -- -D warnings` 通过；
+  `cargo check --workspace --all-targets` 通过。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

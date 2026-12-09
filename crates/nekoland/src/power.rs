@@ -87,8 +87,8 @@ pub fn arm_idle(state: &mut Nekoland) {
     let last_activity = state
         .shell
         .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .map(|power| power.last_activity)
+        .get_resource::<nekoland_shell::system::LastActivity>()
+        .map(|activity| activity.0)
         .filter(|last_activity| !last_activity.is_zero())
         .unwrap_or(state.power.last_activity);
     let idle_for = state.clock_now().saturating_sub(last_activity);

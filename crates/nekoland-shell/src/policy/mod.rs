@@ -760,7 +760,9 @@ mod tests {
             config.0.power.off_after = 50;
             let mut power = app.world_mut().resource_mut::<crate::system::Power>();
             power.state = PowerState::Active;
-            power.last_activity = Duration::ZERO;
+            app.world_mut()
+                .resource_mut::<crate::system::LastActivity>()
+                .0 = Duration::ZERO;
             app.world_mut()
                 .resource_mut::<crate::time::FrameClock>()
                 .now = Duration::from_secs(20);
@@ -785,7 +787,10 @@ mod tests {
         app.update();
         let power = *app.world().resource::<crate::system::Power>();
         assert_eq!(power.state, PowerState::Off);
-        assert_eq!(power.last_activity, Duration::from_secs(70));
+        assert_eq!(
+            app.world().resource::<crate::system::LastActivity>().0,
+            Duration::from_secs(70)
+        );
 
         app.world_mut()
             .write_message(UserActivity(Duration::from_secs(71)));
@@ -804,7 +809,9 @@ mod tests {
         {
             let mut power = app.world_mut().resource_mut::<crate::system::Power>();
             power.state = PowerState::Dimmed;
-            power.last_activity = Duration::from_secs(100);
+            app.world_mut()
+                .resource_mut::<crate::system::LastActivity>()
+                .0 = Duration::from_secs(100);
             app.world_mut()
                 .resource_mut::<crate::time::FrameClock>()
                 .now = Duration::from_secs(101);
@@ -831,6 +838,72 @@ mod tests {
             app.world().resource::<crate::system::Power>().state,
             PowerState::Off
         );
+    }
+
+    #[test]
+    fn user_activity_at_90hz_does_not_rerun_layout_or_touch_power() {
+        let mut app = shell_app();
+        app.finish();
+        app.cleanup();
+        let output = app
+            .world_mut()
+            .spawn(crate::components::OutputMode {
+                size_px: crate::geometry::Size::new(2000.0, 1200.0),
+                refresh_mhz: 90_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            })
+            .id();
+        for index in 0..40 {
+            app.world_mut().spawn((
+                crate::components::Window,
+                crate::components::OnOutput(output),
+                crate::components::LayoutRect(crate::geometry::Rect::new(
+                    20.0 + f64::from(index % 8) * 240.0,
+                    40.0 + f64::from(index / 8) * 160.0,
+                    220.0,
+                    140.0,
+                )),
+                crate::components::TargetStates::default(),
+            ));
+        }
+        app.update();
+        app.cleanup();
+        app.update();
+        app.cleanup();
+        app.world_mut()
+            .resource_mut::<crate::ops::LayoutStats>()
+            .last_work_area_updates = 0;
+        app.world_mut()
+            .resource_mut::<crate::ops::LayoutStats>()
+            .last_updates = 0;
+        let before = *app.world().resource::<crate::system::Power>();
+        let before_last = app.world().resource::<crate::system::LastActivity>().0;
+        app.world_mut()
+            .resource_mut::<crate::time::FrameClock>()
+            .now = Duration::from_millis(11);
+        app.world_mut()
+            .write_message(UserActivity(Duration::from_millis(11)));
+        app.update();
+        let stats = app.world().resource::<crate::ops::LayoutStats>();
+        assert_eq!(
+            stats.last_work_area_updates, 0,
+            "UserActivity must not rerun layout_work_areas"
+        );
+        assert_eq!(
+            stats.last_updates, 0,
+            "UserActivity must not rerun layout_windows via Power changes"
+        );
+        assert_eq!(
+            *app.world().resource::<crate::system::Power>(),
+            before,
+            "UserActivity must not touch Power while active"
+        );
+        assert_eq!(
+            app.world().resource::<crate::system::LastActivity>().0,
+            Duration::from_millis(11)
+        );
+        assert!(app.world().resource::<crate::system::LastActivity>().0 > before_last);
     }
 
     #[test]
