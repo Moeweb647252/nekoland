@@ -2118,3 +2118,22 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 会话/授权链修复 — 2026-12-09
+
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+- 新增：`stale_xdg_session_id_falls_back_to_the_active_local_session`
+  （集成）和 `logout_uses_a_concrete_local_session_id`（单元）。
+- 真机（`10.2.0.9`，yunluo）：`/run/greetd.run` 让 greetd 只在本机首次
+  启动时跑 `initial_session`，之后重启都退回 `_greetd` greeter，这是本次
+  “重启 greetd 没有拉起 nekoland-session”的直接原因。清掉 runfile 后，
+  `nekoland-session` 日志确认会话 291 为 `seat0/tty1`、`Class=user`、
+  `Active=yes`、`Remote=no`；nekoland 进程环境和 cgroup 都是会话 291，
+  SSH 是另一个 remote 会话（293）。在 nekoland 的会话上执行
+  `busctl ... CanSuspend` / `CanPowerOff` 均返回 `"yes"`。
+- 部署：aarch64 release `/usr/bin/nekoland` sha256
+  `6d60268de91e1dc58266e6ee80eab438f47ceb2e40f35186773a5bb8ee086d81`；
+  `/usr/bin/nekoland-session` sha256
+  `cc3c1f62a3d49b9d67fff74af31c6b58e5b5e9f4e832a1846f966edec18de2ec`。

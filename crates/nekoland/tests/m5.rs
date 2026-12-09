@@ -2297,6 +2297,44 @@ fn powered_off_compositor_is_quiet_for_sixty_seconds() {
 }
 
 #[test]
+fn stale_xdg_session_id_falls_back_to_the_active_local_session() {
+    let dbus = DbusMock::start().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let backlight = temp.path().join("backlight");
+    std::fs::create_dir(&backlight).unwrap();
+    std::fs::write(backlight.join("type"), "firmware\n").unwrap();
+    std::fs::write(backlight.join("max_brightness"), "100\n").unwrap();
+    std::fs::write(backlight.join("brightness"), "50\n").unwrap();
+    let mut environment: Vec<(String, String)> = dbus
+        .compositor_env()
+        .into_iter()
+        .chain([("XDG_SESSION_ID".to_owned(), "999".to_owned())])
+        .collect();
+    environment.push((
+        "NEKOLAND_TEST_BACKLIGHT".to_owned(),
+        backlight.to_string_lossy().into_owned(),
+    ));
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &environment).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["backlight"]["available"].as_bool() == Some(true)
+    });
+    compositor.inject_key("XF86MonBrightnessDown").unwrap();
+    compositor.clock_advance(16).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let value = control_value(&dbus.address, &["Brightness"]);
+        if value != "u 50" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "SetBrightness did not use the recovered local session"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn launchpad_open_animation_settles_and_stays_quiet() {
     let compositor = Compositor::start(&["--clock", "real"]).unwrap();
     compositor

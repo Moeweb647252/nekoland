@@ -26,6 +26,7 @@ const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
 const LOGIND_SESSION_IFACE: &str = "org.freedesktop.login1.Session";
 const LOGIND_AUTO_SESSION: &str = "/org/freedesktop/login1/session/auto";
+const LOGIND_DISPLAY_SEAT: &str = "seat0";
 
 const UPOWER: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
@@ -218,7 +219,8 @@ pub async fn handle_system_request(
             call_logind(connection, "Suspend", &(false,)).await?;
         }
         SystemRequest::Logout => {
-            call_logind(connection, "TerminateSession", &("auto",)).await?;
+            let session_id = logind_session_id(connection).await?;
+            call_logind(connection, "TerminateSession", &(session_id.as_str(),)).await?;
         }
         SystemRequest::PowerOff => {
             call_logind(connection, "PowerOff", &(false,)).await?;
@@ -619,23 +621,131 @@ async fn set_brightness(connection: &zbus::Connection, value: f32) -> zbus::Resu
     Ok(())
 }
 
-/// The login session to act on (09 §2). nekoland.service runs in the user
-/// manager, outside the login session, so our PID does not identify it. The
-/// session script imports `XDG_SESSION_ID`, which KWin uses the same way.
-/// Without it, logind resolves `auto` to the caller's or the user's display
-/// session.
+/// The login session to act on (09 §9). nekoland.service runs in the user
+/// manager, outside the login session, so our PID does not identify it. Use
+/// the already removed `XDG_SESSION_ID` only if logind still knows it; otherwise
+/// find the current user's local display session on the configured seat, and
+/// fall back to logind's `auto` path only for calls that tolerate that.
 async fn login_session_path(connection: &zbus::Connection) -> String {
-    if let Ok(id) = std::env::var("XDG_SESSION_ID")
-        && !id.is_empty()
-        && let Ok(proxy) = Proxy::new(connection, LOGIND, LOGIND_PATH, LOGIND_MANAGER).await
-    {
-        let path: zbus::Result<OwnedObjectPath> = proxy.call("GetSession", &(id.as_str(),)).await;
-        match path {
-            Ok(path) => return path.as_str().to_owned(),
-            Err(error) => tracing::debug!(%error, id, "logind GetSession failed"),
-        }
+    let env_id = std::env::var("XDG_SESSION_ID").ok();
+    if let Some(path) = xdg_session_path(connection, env_id.as_deref()).await {
+        return path;
+    }
+    if let Some(path) = current_local_session_path(connection).await {
+        return path;
     }
     LOGIND_AUTO_SESSION.to_owned()
+}
+
+async fn logind_session_id(connection: &zbus::Connection) -> zbus::Result<String> {
+    let env_id = std::env::var("XDG_SESSION_ID").ok();
+    logind_session_id_from(connection, env_id.as_deref()).await
+}
+
+async fn logind_session_id_from(
+    connection: &zbus::Connection,
+    env_id: Option<&str>,
+) -> zbus::Result<String> {
+    if let Some(id) = xdg_session_id(connection, env_id).await {
+        return Ok(id);
+    }
+    if let Some(id) = current_local_session_id(connection).await {
+        return Ok(id);
+    }
+    Err(zbus::Error::Failure(
+        "logind has no session for this user".to_owned(),
+    ))
+}
+
+async fn xdg_session_path(connection: &zbus::Connection, id: Option<&str>) -> Option<String> {
+    let id = id.filter(|id| !id.is_empty())?;
+    let path = match call::<OwnedObjectPath>(
+        connection,
+        LOGIND,
+        LOGIND_PATH,
+        LOGIND_MANAGER,
+        "GetSession",
+        &(id,),
+    )
+    .await
+    {
+        Ok(path) => path.as_str().to_owned(),
+        Err(error) => {
+            tracing::debug!(%error, id, "logind XDG_SESSION_ID is stale");
+            return None;
+        }
+    };
+    let seat: Option<String> =
+        get_property(connection, LOGIND, &path, LOGIND_SESSION_IFACE, "Seat").await;
+    let class: Option<String> =
+        get_property(connection, LOGIND, &path, LOGIND_SESSION_IFACE, "Class").await;
+    let remote: Option<bool> =
+        get_property(connection, LOGIND, &path, LOGIND_SESSION_IFACE, "Remote").await;
+    if seat.as_deref() != Some(LOGIND_DISPLAY_SEAT)
+        || class.as_deref() != Some("user")
+        || remote != Some(false)
+    {
+        tracing::debug!(
+            id,
+            seat = seat.as_deref().unwrap_or(""),
+            class = class.as_deref().unwrap_or(""),
+            remote = remote.unwrap_or(true),
+            "logind XDG_SESSION_ID is not a local user session"
+        );
+        return None;
+    }
+    Some(path)
+}
+
+async fn xdg_session_id(connection: &zbus::Connection, id: Option<&str>) -> Option<String> {
+    let id = id.filter(|id| !id.is_empty())?;
+    xdg_session_path(connection, Some(id))
+        .await
+        .map(|_| id.to_owned())
+}
+
+async fn current_local_session_path(connection: &zbus::Connection) -> Option<String> {
+    current_local_session(connection)
+        .await
+        .map(|(_, path)| path)
+}
+
+async fn current_local_session_id(connection: &zbus::Connection) -> Option<String> {
+    current_local_session(connection).await.map(|(id, _)| id)
+}
+
+async fn current_local_session(connection: &zbus::Connection) -> Option<(String, String)> {
+    let uid = rustix::process::getuid().as_raw();
+    let sessions: Vec<(String, u32, String, String, OwnedObjectPath)> = call(
+        connection,
+        LOGIND,
+        LOGIND_PATH,
+        LOGIND_MANAGER,
+        "ListSessions",
+        &(),
+    )
+    .await
+    .ok()?;
+    let mut fallback = None;
+    for (id, session_uid, _, seat, path) in sessions {
+        if session_uid != uid || seat != LOGIND_DISPLAY_SEAT {
+            continue;
+        }
+        let path = path.as_str();
+        let class: Option<String> =
+            get_property(connection, LOGIND, path, LOGIND_SESSION_IFACE, "Class").await;
+        if class.as_deref() != Some("user") {
+            continue;
+        }
+        let active: Option<bool> =
+            get_property(connection, LOGIND, path, LOGIND_SESSION_IFACE, "Active").await;
+        let candidate = (id, path.to_owned());
+        if active == Some(true) {
+            return Some(candidate);
+        }
+        fallback.get_or_insert(candidate);
+    }
+    fallback
 }
 
 async fn call_logind<T>(connection: &zbus::Connection, method: &str, body: &T) -> zbus::Result<()>
@@ -852,6 +962,70 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{io::BufRead, io::BufReader, process::Command, process::Stdio};
+
+    struct MockBus {
+        bus: std::process::Child,
+        mock: std::process::Child,
+        address: String,
+    }
+
+    impl MockBus {
+        fn start() -> std::io::Result<Self> {
+            let mut bus = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let stdout = bus.stdout.take().ok_or(std::io::ErrorKind::Other)?;
+            let address = BufReader::new(stdout)
+                .lines()
+                .next()
+                .transpose()?
+                .ok_or(std::io::ErrorKind::Other)?;
+            let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("target/debug");
+            let mock_path = target.join("dbus-mock");
+            if !mock_path.exists() {
+                let status =
+                    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                        .args([
+                            "build",
+                            "-q",
+                            "-p",
+                            "nekoland-testclient",
+                            "--bin",
+                            "dbus-mock",
+                        ])
+                        .status()?;
+                if !status.success() {
+                    return Err(std::io::Error::other("failed to build dbus-mock"));
+                }
+            }
+            let mut mock = Command::new(mock_path)
+                .env("DBUS_SESSION_BUS_ADDRESS", &address)
+                .env("DBUS_SYSTEM_BUS_ADDRESS", &address)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let mut ready = String::new();
+            let stdout = mock.stdout.take().ok_or(std::io::ErrorKind::Other)?;
+            BufReader::new(stdout).read_line(&mut ready)?;
+            Ok(Self { bus, mock, address })
+        }
+    }
+
+    impl Drop for MockBus {
+        fn drop(&mut self) {
+            let _ = self.mock.kill();
+            let _ = self.mock.wait();
+            let _ = self.bus.kill();
+            let _ = self.bus.wait();
+        }
+    }
 
     #[test]
     fn wpctl_command_timeout_kills_the_child() {
@@ -864,5 +1038,31 @@ mod tests {
         );
         assert!(!reply.success);
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn logout_uses_a_concrete_local_session_id() {
+        let bus = MockBus::start().expect("private bus");
+        let address: zbus::Address = bus.address.parse().expect("bus address");
+        let connection = zbus::block_on(zbus::connection::Builder::address(address).build())
+            .expect("system connection");
+        zbus::block_on(async {
+            let session_id = logind_session_id_from(&connection, Some("999"))
+                .await
+                .expect("session id");
+            call_logind(&connection, "TerminateSession", &(session_id.as_str(),))
+                .await
+                .expect("logout");
+        });
+        let value: String = zbus::block_on(call(
+            &connection,
+            "net.nekoland.TestControl",
+            "/net/nekoland/TestControl",
+            "net.nekoland.TestControl",
+            "TerminatedSession",
+            &(),
+        ))
+        .expect("terminated session");
+        assert_eq!(value, "1");
     }
 }

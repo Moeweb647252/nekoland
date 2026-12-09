@@ -192,10 +192,15 @@ fcitx5 这类 Wayland 服务也可能加载 X11 模块：只要 `DISPLAY` 指向
 1. 显示管理器（greetd、SDDM 等）自动登录或让用户登录，通过 PAM 建立 logind 会话（seat0、某个 VT）。
 2. 会话命令是 `nekoland-session`，也就是 `nekoland.desktop` 的 `Exec`；greetd 的 `initial_session.command` 直接写它。它会：
    - 通过登录 shell 重新执行自己，拿到 profile 里设的环境变量；
-   - 用 `dbus-update-activation-environment --systemd --all` 把整个登录环境导入 systemd 用户环境和 D-Bus 激活环境，其中包括 `XDG_SESSION_ID`；
-   - 执行 `systemctl --user --wait start nekoland.service`，自己留在登录会话里，直到合成器退出；
+   - 先用 `loginctl show-session` 确认 `XDG_SESSION_ID` 仍是 logind 里活着的会话，再用 `dbus-update-activation-environment --systemd` 把这些会话变量导入 systemd 用户环境和 D-Bus 激活环境；不导入整个 `--all` 环境，避免把已退出会话的旧 id 带进来；
+   - 执行 `systemctl --user restart nekoland.service`（linger 可能已经留下一个在旧会话环境里的实例），由服务的 `BindsTo`/`Before` 拉入 `graphical-session.target`；自己留在登录会话里，直到合成器退出；
    - 合成器退出后启动 `nekoland-shutdown.target`，强制停掉 `graphical-session.target`，再清掉 §7 发布的变量。
 3. `nekoland.service` 是 `Type=notify`，放在 `session.slice`，`BindsTo` 并排在 `graphical-session.target` 之前。合成器报告就绪以后，`graphical-session.target` 和挂在它下面的服务（比如 foot-server）才启动。
    - 有 `NOTIFY_SOCKET` 时，§7 里发布会话环境的命令改成同步执行，跑完再发 `READY=1`。否则后面的服务可能在环境变量导入之前启动，拿不到 `WAYLAND_DISPLAY`。
    - 不挂 `xdg-desktop-autostart.target`，自动启动只走配置里的 `[[autostart]]`（§7）。
-4. 合成器不在登录会话的 cgroup 里，不能用自己的 PID 找会话。需要指定会话的 logind 调用（§2 的 `SetBrightness`）先用 `XDG_SESSION_ID` 调 `Manager.GetSession`；没有这个变量或者调用失败，再用 `/org/freedesktop/login1/session/auto`。KWin 也是这样找会话的。
+4. 合成器不在登录会话的 cgroup 里，不能用自己的 PID 找会话。需要指定会话的 logind 调用（§2 的 `SetBrightness`）按这个顺序找：
+   - `XDG_SESSION_ID` 调 `Manager.GetSession` 成功就用它；
+   - 失败时用 `Manager.ListSessions`，按当前 UID 过滤，选 `Seat=seat0`、`Class=user` 的本地会话，优先 `Active=yes`；
+   - 再失败才用 `/org/freedesktop/login1/session/auto`。
+
+   `Logout` 不能用最后那个 `auto` 兜底，因为 `auto` 可能解析到调用者所在的远程 SSH 会话。它必须解析出明确的会话 id：先验证 `XDG_SESSION_ID`，再走上面的 `ListSessions` 查找；都失败就报错，不调用 `TerminateSession`。
