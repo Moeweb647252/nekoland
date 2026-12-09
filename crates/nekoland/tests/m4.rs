@@ -55,6 +55,14 @@ fn tap_key(compositor: &Compositor, dump: &serde_json::Value, label: &str) {
         .unwrap();
 }
 
+fn tap_key_slot(compositor: &Compositor, dump: &serde_json::Value, label: &str, slot: u32) {
+    let (x, y) = key_center(dump, label);
+    compositor
+        .inject_touch(TouchCommand::Down { slot, x, y })
+        .unwrap();
+    compositor.inject_touch(TouchCommand::Up { slot }).unwrap();
+}
+
 fn widget_center(dump: &serde_json::Value, text: &str) -> (f64, f64) {
     let widget = dump["ui"]
         .as_array()
@@ -134,6 +142,48 @@ fn text_input_client_shows_osk_and_receives_commit_string() {
 
     tap_key(&compositor, &dump, "h");
     wait_for_file_contains(&report, "commit:h");
+}
+
+#[test]
+fn shift_and_symbol_layer_commit_uppercase_and_symbols() {
+    ensure_testclient_by_name("toplevel").unwrap();
+    let compositor = Compositor::start(&[]).unwrap();
+    let report = compositor.runtime_dir().join("shift.log");
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.shift",
+                "--title",
+                "Shift",
+                "--text-input",
+                "--text-input-report",
+                &report.to_string_lossy(),
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|window| window.app_id == "neko.shift"))
+        .unwrap();
+    wait_for_file_contains(&report, "enable");
+    let dump = wait_for_osk(&compositor);
+
+    tap_key(&compositor, &dump, "Shift");
+    let dump = wait_for_widget(&compositor, "A");
+    assert!(
+        dump["osk"]["shift"].as_bool() == Some(true),
+        "Shift did not latch: {dump:#?}"
+    );
+    tap_key_slot(&compositor, &dump, "A", 1);
+    wait_for_file_contains(&report, "commit:A");
+
+    let dump = compositor.dump().unwrap();
+    tap_key(&compositor, &dump, "Symbols");
+    let dump = wait_for_widget(&compositor, "!");
+    tap_key_slot(&compositor, &dump, "!", 2);
+    wait_for_file_contains(&report, "commit:!");
 }
 
 #[test]

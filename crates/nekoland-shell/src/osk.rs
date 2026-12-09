@@ -162,6 +162,49 @@ impl OskKeyAction {
     }
 }
 
+fn shifted_char(text: &str) -> Option<String> {
+    let ch = text.chars().next()?;
+    if text.chars().count() != 1 {
+        return None;
+    }
+    let shifted = match ch {
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '`' => '~',
+        letter if letter.is_alphabetic() => return Some(letter.to_uppercase().to_string()),
+        _ => return None,
+    };
+    Some(shifted.to_string())
+}
+
+fn key_text(text: &str, shift: bool, caps_lock: bool) -> String {
+    if shift && let Some(shifted) = shifted_char(text) {
+        return shifted;
+    }
+    if caps_lock && text.chars().all(char::is_alphabetic) {
+        return text.to_uppercase();
+    }
+    text.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum KeySpec {
@@ -680,11 +723,7 @@ impl Osk {
         let spec = self.key_spec(id)?;
         let label = spec.label();
         if let OskKeyAction::Char(text) = spec.action() {
-            Some(if self.shift ^ self.caps_lock {
-                text.to_uppercase()
-            } else {
-                text
-            })
+            Some(key_text(&text, self.shift, self.caps_lock))
         } else {
             Some(label)
         }
@@ -727,12 +766,8 @@ impl Osk {
         }
         match action {
             OskKeyAction::Char(text) => {
-                let text = apply_purpose(self.purpose, text);
-                let commit = if self.shift ^ self.caps_lock {
-                    text.to_uppercase()
-                } else {
-                    text
-                };
+                let commit = key_text(&text, self.shift, self.caps_lock);
+                let commit = apply_purpose(self.purpose, commit);
                 self.shift = false;
                 let modifiers = self.modifier_state();
                 if modifiers.control || modifiers.alt || modifiers.super_key {
@@ -1209,6 +1244,70 @@ mod tests {
         osk.shift = false;
         osk.release_key(shift, Duration::from_millis(100));
         assert!(osk.caps_lock);
+    }
+
+    #[test]
+    fn shift_uppercases_letters_and_shifts_symbols() {
+        let mut osk = Osk::default();
+        let shift = OskKeyId {
+            layer: 0,
+            row: 2,
+            column: 0,
+        };
+        let a = OskKeyId {
+            layer: 0,
+            row: 1,
+            column: 0,
+        };
+        osk.release_key(shift, Duration::ZERO);
+        assert_eq!(osk.label(a).as_deref(), Some("A"));
+        assert_eq!(
+            osk.release_key(a, Duration::ZERO),
+            OskOutcome::Commit("A".to_owned())
+        );
+        assert!(!osk.shift);
+
+        let mut symbols_osk = Osk::default();
+        let symbols = symbols_osk
+            .layout
+            .layer_index("symbols")
+            .expect("builtin symbol layer");
+        symbols_osk.layer = symbols;
+        let one = OskKeyId {
+            layer: symbols,
+            row: 0,
+            column: 0,
+        };
+        symbols_osk.release_key(shift, Duration::ZERO);
+        assert_eq!(symbols_osk.label(one).as_deref(), Some("!"));
+        assert_eq!(
+            symbols_osk.release_key(one, Duration::ZERO),
+            OskOutcome::Commit("!".to_owned())
+        );
+        assert!(!symbols_osk.shift);
+    }
+
+    #[test]
+    fn caps_lock_does_not_turn_digits_into_symbols() {
+        let mut osk = Osk {
+            caps_lock: true,
+            ..Osk::default()
+        };
+        let symbols = osk
+            .layout
+            .layer_index("symbols")
+            .expect("builtin symbol layer");
+        osk.layer = symbols;
+        let one = OskKeyId {
+            layer: symbols,
+            row: 0,
+            column: 0,
+        };
+        assert_eq!(osk.label(one).as_deref(), Some("1"));
+        assert_eq!(
+            osk.release_key(one, Duration::ZERO),
+            OskOutcome::Commit("1".to_owned())
+        );
     }
 
     #[test]

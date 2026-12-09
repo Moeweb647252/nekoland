@@ -2023,3 +2023,28 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 屏幕键盘图标与 Shift — 2026-12-09
+
+- 根因：图标 SVG 的 `viewBox` 是 `0 -960 960 960`，usvg 把这份平移放在
+  子元素的绝对变换里，原 `color_image` 只按 960 画布做 scale，结果每个
+  图标只把左上角的一小块栅格化进纹理。截图里的 Shift、退格、回车、
+  Symbols 分别只剩箭头尖、空框、拐角和一条横线。
+- 资产：截图确认原 `shift`/`backspace`/`keyboard_return`/`arrow_*` 等
+  SVG 的路径本身也不是对应字形（Shift 是椅子轮廓、退格是折线框、
+  更多只剩两个点）。已从 Google Material Design Icons 的
+  `materialsymbolsrounded` 24px 变体替换为 `keyboard_capslock`、
+  `keyboard_backspace`、`keyboard_return`、`arrow_back/forward`、
+  `arrow_upward/downward`、`123`、`close` 等标准字形，保留原文件名。
+- 行为：`color_image` 改为按内容绝对包围盒缩放并居中，图标铺满纹理；
+  Shift 不再用 `to_uppercase()` 作用于数字/标点，而是按美式键盘上档
+  映射（`1 → !`、`- → _`、`,` → `<` 等），CapsLock 只转换字母；键面
+  标签与最终提交共用同一套映射。集成测试覆盖 Shift 后提交 `A` 和符号
+  层 Shift 后提交 `!`。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets
+  -- -D warnings`、`cargo test --workspace` 全部通过；查看
+  `target/test-artifacts/osk-split.png`，Shift 为上箭头+底座、退格为
+  左箭头+叉、回车为回车箭头、符号层为 `123`、方向键为实心箭头。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

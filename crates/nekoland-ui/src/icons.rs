@@ -35,19 +35,59 @@ pub fn svg(name: &str) -> Option<&'static str> {
 
 pub fn color_image(name: &str, size: u32) -> Option<egui::ColorImage> {
     let tree = resvg::usvg::Tree::from_str(svg(name)?, &resvg::usvg::Options::default()).ok()?;
-    let source = tree.size();
-    if source.width() <= 0.0 || source.height() <= 0.0 || size == 0 {
+    if size == 0 {
         return None;
     }
-    let scale = size as f32 / source.width().max(source.height());
+    // The bundled SVGs use a `0 -960 960 960` viewBox. usvg stores that
+    // translation on the child group, but the root canvas stays at the origin.
+    // Fit the content's absolute bounds to the square before rendering so the
+    // glyph fills the texture and stays legible at small key sizes.
+    let bound = tree.root().abs_bounding_box().to_non_zero_rect()?;
+    let scale = size as f32 / bound.width().max(bound.height());
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
+    let fit = resvg::tiny_skia::Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        (size as f32 - bound.width() * scale) * 0.5 - bound.left() * scale,
+        (size as f32 - bound.height() * scale) * 0.5 - bound.top() * scale,
     );
+    resvg::render(&tree, fit, &mut pixmap.as_mut());
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [size as usize, size as usize],
         pixmap.data(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::color_image;
+
+    #[test]
+    fn bundled_icons_are_drawn_across_the_whole_image() {
+        for name in ["shift", "backspace", "keyboard_return", "numbers"] {
+            let image = color_image(name, 64).expect("bundled icon rasterizes");
+            let mut left = 64;
+            let mut top = 64;
+            let mut right = 0;
+            let mut bottom = 0;
+            for (index, pixel) in image.pixels.iter().enumerate() {
+                if pixel.a() == 0 {
+                    continue;
+                }
+                let x = index % 64;
+                let y = index / 64;
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+            }
+            assert!(right > left, "{name} has no visible pixels");
+            assert!(
+                (right - left).max(bottom - top) >= 40,
+                "{name} only fills a corner: {left},{top}..{right},{bottom}"
+            );
+        }
+    }
 }
