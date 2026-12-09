@@ -41,7 +41,9 @@ pub fn set_state(state: &mut Nekoland, next: PowerState) {
         state.touch_outputs.clear();
         state.ui.clear_ui_touches();
     }
-    state.queue_all_outputs();
+    if !matches!(next, PowerState::Off | PowerState::Suspending) {
+        state.queue_all_outputs();
+    }
     sync_status_subscription(state);
     arm_idle(state);
 }

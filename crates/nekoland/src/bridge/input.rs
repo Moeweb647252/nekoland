@@ -1,5 +1,49 @@
 use super::*;
 
+pub(crate) fn parse_bindings(config: &nekoland_config::Config) -> Vec<ParsedBinding> {
+    use smithay::input::keyboard::{Keysym, xkb};
+    config
+        .bindings
+        .iter()
+        .filter_map(|(binding, action)| {
+            let mut wants_logo = false;
+            let mut wants_alt = false;
+            let mut wants_ctrl = false;
+            let mut wants_shift = false;
+            let mut key = None;
+            for part in binding.split('+').map(str::trim) {
+                match part {
+                    "Super" | "Logo" => wants_logo = true,
+                    "Alt" => wants_alt = true,
+                    "Ctrl" | "Control" => wants_ctrl = true,
+                    "Shift" => wants_shift = true,
+                    key_name => key = Some(key_name),
+                }
+            }
+            let key = key?;
+            let key = if key.chars().count() == 1 {
+                Keysym::from_char(key.chars().next().unwrap().to_ascii_lowercase())
+            } else {
+                let value = xkb::keysym_from_name(key, xkb::KEYSYM_NO_FLAGS);
+                if value == Keysym::new(0) {
+                    return None;
+                }
+                value
+            };
+            Some(ParsedBinding {
+                key,
+                modifiers: nekoland_shell::KeyModifiers {
+                    shift: wants_shift,
+                    alt: wants_alt,
+                    ctrl: wants_ctrl,
+                    logo: wants_logo,
+                },
+                action: *action,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn inject(state: &mut Nekoland, command: InjectCommand) -> Result<(), String> {
     process_input_event(state, command)
 }
@@ -184,14 +228,17 @@ fn handle_system_key(
     keysym: smithay::input::keyboard::Keysym,
     key_state: KeyState,
 ) -> bool {
-    use smithay::input::keyboard::xkb::{KEYSYM_NO_FLAGS, keysym_from_name};
-    let named = |name: &str| keysym_from_name(name, KEYSYM_NO_FLAGS);
-    let power = named("XF86PowerOff");
-    let volume_up = named("XF86AudioRaiseVolume");
-    let volume_down = named("XF86AudioLowerVolume");
-    let mute = named("XF86AudioMute");
-    let brightness_up = named("XF86MonBrightnessUp");
-    let brightness_down = named("XF86MonBrightnessDown");
+    use smithay::input::keyboard::Keysym;
+    use smithay::input::keyboard::keysyms::{
+        KEY_XF86AudioLowerVolume, KEY_XF86AudioMute, KEY_XF86AudioRaiseVolume,
+        KEY_XF86MonBrightnessDown, KEY_XF86MonBrightnessUp, KEY_XF86PowerOff,
+    };
+    let power = Keysym::new(KEY_XF86PowerOff);
+    let volume_up = Keysym::new(KEY_XF86AudioRaiseVolume);
+    let volume_down = Keysym::new(KEY_XF86AudioLowerVolume);
+    let mute = Keysym::new(KEY_XF86AudioMute);
+    let brightness_up = Keysym::new(KEY_XF86MonBrightnessUp);
+    let brightness_down = Keysym::new(KEY_XF86MonBrightnessDown);
     if keysym == power {
         let _ = inject_power_button(
             state,
@@ -392,46 +439,10 @@ fn configured_binding(
     modifiers: &smithay::input::keyboard::ModifiersState,
     raw: smithay::input::keyboard::Keysym,
 ) -> Option<nekoland_config::BindingAction> {
-    use smithay::input::keyboard::{Keysym, xkb};
-    let config = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()?;
-    config.0.bindings.iter().find_map(|(binding, action)| {
-        let mut parts = binding.split('+').map(str::trim);
-        let mut wants_logo = false;
-        let mut wants_alt = false;
-        let mut wants_ctrl = false;
-        let mut wants_shift = false;
-        let mut key = None;
-        for part in parts.by_ref() {
-            match part {
-                "Super" | "Logo" => wants_logo = true,
-                "Alt" => wants_alt = true,
-                "Ctrl" | "Control" => wants_ctrl = true,
-                "Shift" => wants_shift = true,
-                key_name => key = Some(key_name),
-            }
-        }
-        let key = key?;
-        if wants_logo != modifiers.logo
-            || wants_alt != modifiers.alt
-            || wants_ctrl != modifiers.ctrl
-            || wants_shift != modifiers.shift
-        {
-            return None;
-        }
-        let wanted = if key.chars().count() == 1 {
-            Keysym::from_char(key.chars().next().unwrap().to_ascii_lowercase())
-        } else {
-            let value = xkb::keysym_from_name(key, xkb::KEYSYM_NO_FLAGS);
-            if value == Keysym::new(0) {
-                return None;
-            }
-            value
-        };
-        (raw == wanted).then_some(*action)
-    })
+    state
+        .parsed_bindings
+        .iter()
+        .find_map(|binding| binding.matches(modifiers, raw))
 }
 
 fn dispatch_binding(state: &mut Nekoland, action: nekoland_config::BindingAction) {
@@ -877,4 +888,44 @@ pub(crate) fn inject_pointer_axis(
     frame.axis = (dx, dy);
     pointer.axis(state, frame);
     pointer.frame(state);
+}
+
+#[cfg(test)]
+mod parsed_binding_tests {
+    use super::parse_bindings;
+    use smithay::input::keyboard::{Keysym, ModifiersState, keysyms::KEY_Left};
+
+    #[test]
+    fn bindings_parse_once_and_match_modifier_order_independently() {
+        let mut config = nekoland_config::Config::default();
+        config.bindings.clear();
+        config.bindings.insert(
+            "Shift+Super+Left".to_owned(),
+            nekoland_config::BindingAction::SnapLeft,
+        );
+        config.bindings.insert(
+            "Super+a".to_owned(),
+            nekoland_config::BindingAction::Launchpad,
+        );
+        let parsed = parse_bindings(&config);
+        assert_eq!(parsed.len(), 2);
+        let modifiers = ModifiersState {
+            logo: true,
+            shift: true,
+            ..ModifiersState::default()
+        };
+        assert_eq!(
+            parsed[0].matches(&modifiers, Keysym::new(KEY_Left)),
+            Some(nekoland_config::BindingAction::SnapLeft)
+        );
+        let modifiers = ModifiersState {
+            logo: true,
+            ..ModifiersState::default()
+        };
+        assert_eq!(
+            parsed[1].matches(&modifiers, Keysym::from_char('a')),
+            Some(nekoland_config::BindingAction::Launchpad)
+        );
+        assert_eq!(parsed[1].matches(&modifiers, Keysym::from_char('b')), None);
+    }
 }

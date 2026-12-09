@@ -44,6 +44,31 @@ pub struct InputState {
     pub injected_tablet: Option<smithay::input::tablet::Tablet>,
     pub injected_tablet_descriptor: Option<smithay::input::tablet::TabletDescriptor>,
     pub injected_tool_descriptor: Option<smithay::backend::input::TabletToolDescriptor>,
+    pub parsed_bindings: Vec<ParsedBinding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParsedBinding {
+    pub key: smithay::input::keyboard::Keysym,
+    pub modifiers: nekoland_shell::KeyModifiers,
+    pub action: nekoland_config::BindingAction,
+}
+
+impl ParsedBinding {
+    pub fn matches(
+        &self,
+        modifiers: &smithay::input::keyboard::ModifiersState,
+        raw: smithay::input::keyboard::Keysym,
+    ) -> Option<nekoland_config::BindingAction> {
+        (self.key == raw && self.matches_modifiers(modifiers)).then_some(self.action)
+    }
+
+    fn matches_modifiers(&self, modifiers: &smithay::input::keyboard::ModifiersState) -> bool {
+        self.modifiers.logo == modifiers.logo
+            && self.modifiers.alt == modifiers.alt
+            && self.modifiers.ctrl == modifiers.ctrl
+            && self.modifiers.shift == modifiers.shift
+    }
 }
 
 impl Default for InputState {
@@ -78,6 +103,7 @@ impl Default for InputState {
             injected_tablet: None,
             injected_tablet_descriptor: None,
             injected_tool_descriptor: None,
+            parsed_bindings: Vec::new(),
         }
     }
 }

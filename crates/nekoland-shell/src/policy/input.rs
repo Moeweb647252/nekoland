@@ -1668,6 +1668,13 @@ pub fn update_banner_hover(
     }
 }
 
+pub fn banner_hover_inputs_changed(
+    banner: Res<crate::system::NotificationBanner>,
+    gestures: Res<PointerGestures>,
+) -> bool {
+    banner.visible && (banner.is_changed() || gestures.is_changed())
+}
+
 pub fn ingest_pointer_position(
     mut positions: MessageReader<super::PointerAt>,
     mut gestures: ResMut<PointerGestures>,

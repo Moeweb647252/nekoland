@@ -822,7 +822,11 @@ fn destroyed(
         }
     }
     for mut stage in stages {
-        stage.0.remove(entity);
+        let before = stage.bypass_change_detection().0.clone();
+        stage.bypass_change_detection().0.remove(entity);
+        if stage.0 != before {
+            stage.set_changed();
+        }
     }
 }
 
@@ -847,7 +851,8 @@ fn interacted_with(
     if let Ok((_, _, Some(output))) = windows.get(root)
         && let Ok(mut stage) = stages.get_mut(output.0)
     {
-        match &stage.0.mode {
+        let before = stage.bypass_change_detection().0.clone();
+        match &before.mode {
             crate::stage::StageMode::Split { first, second, .. } => {
                 let side = if *first == root {
                     crate::stage::Side::First
@@ -856,10 +861,15 @@ fn interacted_with(
                 } else {
                     return;
                 };
-                stage.0.focus_side(side);
+                stage.bypass_change_detection().0.focus_side(side);
             }
             crate::stage::StageMode::Single(_) | crate::stage::StageMode::Overview { .. } => {}
-            crate::stage::StageMode::Canvas => stage.0.focus_floating(root),
+            crate::stage::StageMode::Canvas => {
+                stage.bypass_change_detection().0.focus_floating(root);
+            }
+        }
+        if stage.0 != before {
+            stage.set_changed();
         }
     }
 }

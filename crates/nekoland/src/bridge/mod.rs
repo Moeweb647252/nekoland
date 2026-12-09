@@ -120,10 +120,10 @@ use icon::icon_element;
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{
     handle_key_binding, inject, inject_pointer_axis, inject_pointer_button, inject_pointer_motion,
-    process_input_event,
+    parse_bindings, process_input_event,
 };
 use input::{inject_sensor, millis_u32};
-pub(crate) use input_state::InputState;
+pub(crate) use input_state::{InputState, ParsedBinding};
 use launchpad::build_launchpad;
 use notification::apply_notification;
 use notification_center::build_notification_center;

@@ -324,6 +324,7 @@ pub struct Nekoland {
     pub seat_state: SeatState<Self>,
     pub backend: Backend,
     pub shell_out: nekoland_shell::UpdateOutput,
+    pub frame_input: nekoland_shell::FrameInput,
     pub dh: DisplayHandle,
     pub lh: LoopHandle<'static, Nekoland>,
     pub loop_signal: LoopSignal,
@@ -415,6 +416,7 @@ impl Nekoland {
         });
 
         initialize_ui(&mut state)?;
+        state.input.parsed_bindings = crate::bridge::parse_bindings(&config);
         state.shell.send(nekoland_shell::apps::AppListMsg(
             crate::apps::scan_with_icon_theme(&config.ui.icon_theme),
         ));
@@ -439,6 +441,7 @@ impl Nekoland {
             seat_state: init.seat_state,
             backend: init.backend,
             shell_out: nekoland_shell::UpdateOutput::default(),
+            frame_input: nekoland_shell::FrameInput::default(),
             dh: init.dh,
             lh: init.lh,
             loop_signal: init.loop_signal,
@@ -484,9 +487,13 @@ impl Nekoland {
         for key in self.timers.remove_due(now) {
             self.dispatch_backend_timer(key);
         }
-        let next_present = self.frame_next_present();
-        let frame = nekoland_shell::FrameInput { now, next_present };
-        self.shell.update(&frame, &mut self.shell_out);
+        let next_present = self.frame_next_present(now);
+        self.frame_input.now = now;
+        self.frame_input.next_present.clear();
+        self.frame_input.next_present.extend(next_present);
+        let frame_input = std::mem::take(&mut self.frame_input);
+        self.shell.update(&frame_input, &mut self.shell_out);
+        self.frame_input = frame_input;
         crate::runtime::focus(self);
         crate::bridge::log_keyboard_focus(self);
         crate::bridge::apply_update(self);
@@ -552,13 +559,13 @@ impl Nekoland {
         self.timers.arm(key, at);
     }
 
-    fn frame_next_present(&self) -> Vec<(Entity, Duration)> {
+    fn frame_next_present(&self, now: Duration) -> Vec<(Entity, Duration)> {
         self.outputs
             .iter()
             .filter_map(|(entity, output)| {
                 self.backend
                     .output_refresh(&output.name())
-                    .map(|refresh| (*entity, self.clock_now() + refresh))
+                    .map(|refresh| (*entity, now + refresh))
             })
             .collect()
     }

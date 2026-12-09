@@ -73,6 +73,13 @@ pub fn clear_stale_fullscreen(
     }
 }
 
+pub fn stale_fullscreen_inputs_changed(
+    windows: Query<Entity, Changed<crate::components::WantsFullscreen>>,
+    stages: Query<Entity, Changed<OutputStage>>,
+) -> bool {
+    !windows.is_empty() || !stages.is_empty()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_stage_command(
     command: &StageCmd,
@@ -203,9 +210,14 @@ fn apply_stage_layout_command(
     match command {
         StageCmd::SetSplitRatio { output, ratio } => {
             if let Ok(mut stage) = stages.get_mut(*output) {
-                stage.0.set_split_ratio(*ratio);
-                transaction.reason = Some("split ratio".to_owned());
-                transaction.output = Some(*output);
+                let current = stage.bypass_change_detection().0.mode.clone();
+                if matches!(&current, StageMode::Split { ratio: current, .. } if *current != *ratio)
+                {
+                    stage.bypass_change_detection().0.set_split_ratio(*ratio);
+                    stage.set_changed();
+                    transaction.reason = Some("split ratio".to_owned());
+                    transaction.output = Some(*output);
+                }
             }
         }
         StageCmd::LeaveSplit { output, keep } => {
@@ -391,14 +403,24 @@ fn update_stage(
     update: impl FnOnce(&mut crate::stage::Stage),
 ) {
     if let Ok(mut stage) = stages.get_mut(output) {
-        update(&mut stage.0);
+        let before = stage.bypass_change_detection().0.clone();
+        update(&mut stage.bypass_change_detection().0);
+        if stage.0 != before {
+            stage.set_changed();
+        }
     }
 }
 
 pub fn apply_layout_commands(
     mut commands: Commands,
     mut messages: MessageReader<super::input::LayoutCmd>,
-    mut windows: Query<(&mut CanvasRect, &mut TargetRect, Option<&TargetStates>)>,
+    mut windows: Query<(
+        &mut CanvasRect,
+        &mut TargetRect,
+        Option<&TargetStates>,
+        Has<SnapPreview>,
+    )>,
+    previews: Query<Has<SnapPreview>>,
     mut viewports: Query<&mut CanvasViewport>,
     areas: Query<&WorkArea>,
     mut dirty: ResMut<super::layout::LayoutRectDirty>,
@@ -414,7 +436,8 @@ pub fn apply_layout_commands(
                 redraw: _,
             } => {
                 let viewport = viewports.get_mut(*output).map(|v| *v).unwrap_or_default();
-                if let Ok((mut canvas, mut current, _)) = windows.get_mut(*window) {
+                let had_preview = windows.get(*window).is_ok_and(|(_, _, _, has)| has);
+                if let Ok((mut canvas, mut current, _, _)) = windows.get_mut(*window) {
                     let canvas_rect = crate::geometry::Rect::new(
                         target.x + viewport.x,
                         target.y + viewport.y,
@@ -430,9 +453,10 @@ pub fn apply_layout_commands(
                     Some(preview) => {
                         commands.entity(*window).insert(*preview);
                     }
-                    None => {
+                    None if had_preview => {
                         commands.entity(*window).remove::<SnapPreview>();
                     }
+                    None => {}
                 }
             }
             super::input::LayoutCmd::Preview {
@@ -443,15 +467,19 @@ pub fn apply_layout_commands(
                 Some(preview) => {
                     commands.entity(*window).insert(*preview);
                 }
-                None => {
+                None if previews.get(*window).is_ok_and(|had| had) => {
                     commands.entity(*window).remove::<SnapPreview>();
                 }
+                None => {}
             },
             super::input::LayoutCmd::CenterWindow { output, window } => {
                 let Ok(area) = areas.get(*output).map(|area| area.0) else {
                     continue;
                 };
-                let target = windows.get_mut(*window).ok().map(|(_, target, _)| target.0);
+                let target = windows
+                    .get_mut(*window)
+                    .ok()
+                    .map(|(_, target, _, _)| target.0);
                 let Some(target) = target else {
                     continue;
                 };
@@ -472,7 +500,8 @@ pub fn apply_layout_commands(
                 target,
             } => {
                 let viewport = viewports.get_mut(*output).map(|v| *v).unwrap_or_default();
-                if let Ok((mut canvas, mut current, _)) = windows.get_mut(*window) {
+                let had_preview = windows.get(*window).is_ok_and(|(_, _, _, has)| has);
+                if let Ok((mut canvas, mut current, _, _)) = windows.get_mut(*window) {
                     let canvas_rect = crate::geometry::Rect::new(
                         target.x + viewport.x,
                         target.y + viewport.y,
@@ -484,7 +513,9 @@ pub fn apply_layout_commands(
                         dirty.0 = true;
                     }
                 }
-                commands.entity(*window).remove::<SnapPreview>();
+                if had_preview {
+                    commands.entity(*window).remove::<SnapPreview>();
+                }
             }
         }
     }

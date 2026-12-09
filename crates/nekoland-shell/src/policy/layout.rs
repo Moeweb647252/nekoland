@@ -499,6 +499,10 @@ pub fn work_area_inputs_changed(
         || power.is_changed()
 }
 
+pub fn shell_config_changed(config: Res<crate::ShellConfig>) -> bool {
+    config.is_changed()
+}
+
 pub fn focus_inputs_changed(
     windows: Query<
         Entity,
@@ -592,7 +596,9 @@ pub fn layout_thumbnails(
     existing: Query<(Entity, &OnOutput), With<crate::components::ThumbnailRect>>,
     mut thumbnails: Query<&mut crate::components::ThumbnailRect>,
     mut commands: Commands,
+    mut stats: ResMut<crate::ops::LayoutStats>,
 ) {
+    count_thumbnail_layout(&mut stats);
     let progress = window_list.motion.position().clamp(0.0, 1.0);
     for (output, stage, mode) in &outputs {
         let overview = matches!(stage.0.mode, StageMode::Overview { .. });
@@ -692,6 +698,41 @@ pub fn layout_thumbnails(
             }
         }
     }
+}
+
+fn count_thumbnail_layout(stats: &mut crate::ops::LayoutStats) {
+    stats.last_thumbnail_updates = stats.last_thumbnail_updates.saturating_add(1);
+    stats.thumbnail_updates = stats.thumbnail_updates.saturating_add(1);
+}
+
+pub fn thumbnail_layout_inputs_changed(
+    outputs: Query<
+        Entity,
+        Or<(
+            Added<crate::components::OutputMode>,
+            Changed<crate::components::OutputMode>,
+            Added<crate::components::OutputStage>,
+            Changed<crate::components::OutputStage>,
+            Added<crate::components::WorkArea>,
+            Changed<crate::components::WorkArea>,
+        )>,
+    >,
+    windows: Query<
+        Entity,
+        Or<(
+            Added<crate::components::OnOutput>,
+            Changed<crate::components::OnOutput>,
+            Added<crate::components::ParentWindow>,
+            Changed<crate::components::ParentWindow>,
+            Added<crate::components::Unmapped>,
+            Changed<crate::components::Unmapped>,
+            Added<crate::components::LayoutRect>,
+            Changed<crate::components::LayoutRect>,
+        )>,
+    >,
+    window_list: Res<crate::components::WindowListState>,
+) -> bool {
+    window_list.is_changed() || !outputs.is_empty() || !windows.is_empty()
 }
 
 #[allow(dead_code)]

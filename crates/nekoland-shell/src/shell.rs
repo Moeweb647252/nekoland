@@ -128,6 +128,7 @@ impl Shell {
         {
             stats.last_updates = 0;
             stats.last_work_area_updates = 0;
+            stats.last_thumbnail_updates = 0;
         }
         {
             let mut clock = self.app.world_mut().resource_mut::<FrameClock>();
@@ -2998,10 +2999,22 @@ mod tests {
     fn overview_thumbnails_stay_put_between_updates() {
         let (mut shell, output, _first, second) = overview_with_two_windows();
         let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let idle_before = shell
+            .world()
+            .resource::<crate::ops::LayoutStats>()
+            .thumbnail_updates;
         for _ in 0..3 {
             shell.update(&FrameInput::default(), &mut out);
             out.clear();
         }
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::ops::LayoutStats>()
+                .thumbnail_updates,
+            idle_before
+        );
         shell.update(&FrameInput::default(), &mut out);
         assert!(
             out.redraw.is_empty(),
@@ -5420,6 +5433,93 @@ mod tests {
             .resource::<crate::ops::LayoutStats>()
             .ui_surface_updates;
         assert!(changed > idle, "output change did not resync UI surfaces");
+    }
+
+    #[test]
+    fn condition_gated_hot_systems_skip_idle_rounds() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(80.0, 80.0, 300.0, 220.0));
+        update_until_layout_idle(&mut shell);
+        let before_layout = *shell.world().resource::<crate::ops::LayoutStats>();
+        for _ in 0..3 {
+            shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        }
+        let idle = *shell.world().resource::<crate::ops::LayoutStats>();
+        assert_eq!(idle.last_updates, before_layout.last_updates);
+        assert_eq!(
+            idle.last_work_area_updates, before_layout.last_work_area_updates,
+            "idle rounds must not rerun work-area layout"
+        );
+        assert_eq!(
+            idle.last_thumbnail_updates, before_layout.last_thumbnail_updates,
+            "idle rounds must not rerun thumbnail layout"
+        );
+        assert_eq!(
+            idle.ui_surface_updates, before_layout.ui_surface_updates,
+            "idle rounds must not resync UI surfaces"
+        );
+        assert_eq!(
+            shell.world().get::<LayoutRect>(window).unwrap().0,
+            Rect::new(80.0, 80.0, 300.0, 220.0)
+        );
+    }
+
+    #[test]
+    fn empty_split_ratio_does_not_create_a_transaction_but_a_real_change_does() {
+        let (mut shell, output) = output_shell();
+        let first = layout_window(
+            &mut shell,
+            output,
+            None,
+            Rect::new(0.0, 0.0, 400.0, 600.0),
+            Some(Rect::new(0.0, 0.0, 400.0, 600.0)),
+        );
+        let second = layout_window(
+            &mut shell,
+            output,
+            None,
+            Rect::new(400.0, 0.0, 400.0, 600.0),
+            Some(Rect::new(400.0, 0.0, 400.0, 600.0)),
+        );
+        {
+            let world = shell.app.world_mut();
+            let mut stage = world.get_mut::<OutputStage>(output).unwrap();
+            stage.0.mode = crate::stage::StageMode::Split {
+                first,
+                second,
+                ratio: crate::stage::Ratio::ONE_HALF,
+                focused: crate::stage::Side::First,
+            };
+        }
+        update_until_layout_idle(&mut shell);
+        shell.send(crate::policy::StageCmd::SetSplitRatio {
+            output,
+            ratio: crate::stage::Ratio::ONE_HALF,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Split {
+                first,
+                second,
+                ratio: crate::stage::Ratio::ONE_HALF,
+                focused: crate::stage::Side::First,
+            }
+        );
+        shell.send(crate::policy::StageCmd::SetSplitRatio {
+            output,
+            ratio: crate::stage::Ratio::TWO_THIRDS,
+        });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            out.transaction
+                .as_ref()
+                .and_then(|transaction| transaction.reason.as_deref()),
+            Some("split ratio")
+        );
+        let first_rect = shell.world().get::<TargetRect>(first).unwrap().0;
+        assert!((first_rect.width - 800.0 * 2.0 / 3.0).abs() < 1.0);
     }
 
     #[test]

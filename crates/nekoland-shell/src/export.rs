@@ -67,6 +67,7 @@ pub fn export_configures(
             Option<&OnOutput>,
             Option<&ParentWindow>,
             Option<&Decoration>,
+            Has<ConfigurePending>,
         ),
         (With<Window>, Without<Unmapped>),
     >,
@@ -80,7 +81,8 @@ pub fn export_configures(
     for entity in &unmapped {
         commands.entity(entity).remove::<ConfigurePending>();
     }
-    for (entity, target, states, configured, output, parent, decoration) in &windows {
+    for (entity, target, states, configured, output, parent, decoration, pending_marker) in &windows
+    {
         let rect = target.0;
         let states = *states;
         let decoration = decoration.copied().unwrap_or_default();
@@ -105,7 +107,9 @@ pub fn export_configures(
                 bounds,
             })
         {
-            commands.entity(entity).remove::<ConfigurePending>();
+            if pending_marker {
+                commands.entity(entity).remove::<ConfigurePending>();
+            }
             continue;
         }
         pending.0.push(crate::Configure {

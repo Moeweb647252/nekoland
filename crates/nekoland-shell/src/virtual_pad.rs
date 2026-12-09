@@ -1260,6 +1260,10 @@ impl VirtualPad {
         self.bindings.contains_key(&slot.0)
     }
 
+    pub fn has_active_touch(&self) -> bool {
+        !self.bindings.is_empty()
+    }
+
     pub fn rects(&self, screen: Size, top_bar_h: f64) -> PadRects {
         PadRects::compute(screen, top_bar_h, &self.config)
     }

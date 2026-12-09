@@ -2319,3 +2319,38 @@ accept/read/flush 轮次不算空闲唤醒。
   -D warnings` 通过；`cargo test -p nekoland-shell` 267 项 + 2 项锁屏
   回归通过；`cargo test -p nekoland --test m0 --test m2 --test m3 --
   --test-threads=1` 全绿（含 decoration、subsurface、映射与焦点路径）。
+
+## 性能 P-20 — 2026-12-10
+
+- `nekoland-shell` 为 `layout_thumbnails`、`update_banner_hover`、
+  `osk::apply_shell_config_system`、`clear_stale_fullscreen`、
+  `derive_decorations`、`drive_ui_motion`、`tick_virtual_pad`、
+  `track_active_output` 和消息消费 system 补齐 `.run_if`；消息条件使用
+  Bevy 的 `on_message`，`translate_ui_actions` 因同时消费 `Dismiss`
+  使用自定义条件。新增 `condition_gated_hot_systems_skip_idle_rounds`
+  断言静止轮不重跑排版、缩略图、工作区与 UI surface 同步。
+- `export_configures` 查询 `Has<ConfigurePending>` 后才移除标记；
+  `apply_layout_commands` 仅在 `SnapPreview` 实际存在时移除；
+  `SetSplitRatio`、`interacted_with`、`destroyed` 走
+  `bypass_change_detection()` 比较，状态真实变化才 `set_changed()`。
+  `SetSplitRatio` 的真实变化必须显式标脏，否则
+  `layout_windows` 的 `Changed<OutputStage>` 条件会漏掉重排；
+  新增 `empty_split_ratio_does_not_create_a_transaction_but_a_real_change_does`
+  覆盖空写与真实比例变化。`virtual_pad_needs_tick` 在锁屏、熄屏或 OSK
+  占屏时仍会在活动触点/计时器存在时运行，保证 `cancel_all` 不被条件
+  调度跳过。
+- 快捷键：用户 `[bindings]` 在启动与 `reload_config()` 时预解析为
+  `ParsedBinding`，按键只做整数/位掩码匹配；系统键改用编译期
+  `KEY_XF86*` 常量。新增
+  `bindings_parse_once_and_match_modifier_order_independently`。
+- 熄屏与主循环：`power::set_state(Off | Suspending)` 不再
+  `queue_all_outputs()`；`render_output_inner` 在 `prepare_frame` 前返回；
+  `after_dispatch` 复用持久 `FrameInput` 与同一次 `now`。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets --
+  -D warnings` 通过；`cargo test -p nekoland-shell --lib` 269 项通过；
+  `cargo test -p nekoland --lib -- --test-threads=1` 74 项通过；
+  `cargo test -p nekoland --test m0 --test m2 --test m3 --
+  --test-threads=1` 19/29/33 全绿（含分屏拖拽、装饰与映射路径）。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

@@ -42,6 +42,7 @@ pub use nekoland_config as config;
 
 use bevy_app::{App, Plugin};
 use bevy_ecs::prelude::Resource;
+use bevy_ecs::prelude::on_message;
 
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct ShellConfig(pub config::Config);
@@ -198,7 +199,7 @@ fn add_ingest_systems(app: &mut App) {
             policy::ingest_fcitx_messages,
             policy::ingest_text_input_messages,
             policy::ingest_activity,
-            policy::track_active_output,
+            policy::track_active_output.run_if(policy::active_output_inputs_changed),
             policy::ingest_app_list,
             policy::ingest_switcher,
             policy::ingest_client_messages,
@@ -219,28 +220,30 @@ fn add_core_update_systems(app: &mut App) {
         (
             (
                 policy::apply_rotation.run_if(policy::rotation_needs_application),
-                policy::derive_decorations,
-                policy::clear_stale_fullscreen,
-                policy::apply_layout_commands,
+                policy::derive_decorations.run_if(policy::decoration_inputs_changed),
+                policy::clear_stale_fullscreen.run_if(policy::stale_fullscreen_inputs_changed),
+                policy::apply_layout_commands.run_if(on_message::<policy::LayoutCmd>),
                 policy::layout_work_areas.run_if(policy::work_area_inputs_changed),
                 policy::layout_windows.run_if(policy::window_layout_changed),
                 policy::queue_layout_transactions,
                 policy::sync_layout_rects.run_if(policy::layout_rect_inputs_changed),
-                policy::layout_thumbnails,
+                policy::layout_thumbnails.run_if(policy::thumbnail_layout_inputs_changed),
                 policy::derive_window_states.run_if(policy::window_state_inputs_changed),
                 window_tree::rebuild_visible_window_orders,
             )
                 .chain()
                 .in_set(PolicySet::Layout),
-            policy::apply_stage_commands.in_set(PolicySet::Stage),
+            policy::apply_stage_commands
+                .run_if(on_message::<policy::StageCmd>)
+                .in_set(PolicySet::Stage),
             focus::update_focus
                 .run_if(policy::focus_inputs_changed)
                 .in_set(PolicySet::Focus),
             (
                 animation::advance_visual_animations,
                 policy::begin_foreground_animations,
-                policy::drive_ui_motion,
-                policy::tick_virtual_pad,
+                policy::drive_ui_motion.run_if(policy::ui_motion_needs_tick),
+                policy::tick_virtual_pad.run_if(policy::virtual_pad_needs_tick),
             )
                 .chain()
                 .in_set(PolicySet::Animate),
@@ -252,10 +255,10 @@ fn add_input_update_systems(app: &mut App) {
     app.add_systems(
         bevy_app::Update,
         (
-            policy::handle_key_actions,
-            policy::handle_key_presses,
-            policy::translate_ui_actions,
-            policy::apply_virtual_pad_commands,
+            policy::handle_key_actions.run_if(on_message::<policy::KeyAction>),
+            policy::handle_key_presses.run_if(on_message::<policy::KeyPress>),
+            policy::translate_ui_actions.run_if(policy::ui_action_inputs_present),
+            policy::apply_virtual_pad_commands.run_if(on_message::<policy::VirtualPadCmd>),
             policy::suppress_auto_osk_while_virtual_pad_enabled,
         )
             .chain()
@@ -264,9 +267,11 @@ fn add_input_update_systems(app: &mut App) {
     .add_systems(
         bevy_app::Update,
         (
-            policy::process_virtual_pad_touches,
-            (policy::begin_osk_touches, policy::update_osk_touches).chain(),
-            policy::end_thumbnail_gestures,
+            policy::process_virtual_pad_touches.run_if(on_message::<policy::OwnedTouch>),
+            (policy::begin_osk_touches, policy::update_osk_touches)
+                .chain()
+                .run_if(on_message::<policy::OwnedTouch>),
+            policy::end_thumbnail_gestures.run_if(on_message::<policy::OwnedTouch>),
             (
                 policy::record_touch_contacts,
                 policy::begin_touch_gestures,
@@ -277,18 +282,18 @@ fn add_input_update_systems(app: &mut App) {
             )
                 .chain(),
             (
-                policy::update_right_edge,
+                policy::update_right_edge.run_if(on_message::<policy::OwnedTouch>),
                 policy::update_canvas_pan,
                 policy::update_multi_finger_touch,
                 policy::update_touchpad_contacts,
                 policy::end_touch_gestures,
-                policy::ingest_pointer_position,
+                policy::ingest_pointer_position.run_if(on_message::<policy::PointerAt>),
                 policy::handle_pointer_gestures,
-                policy::update_banner_hover,
+                policy::update_banner_hover.run_if(policy::banner_hover_inputs_changed),
             )
                 .chain(),
-            policy::end_osk_touches,
-            policy::handle_touchpad_swipes,
+            policy::end_osk_touches.run_if(on_message::<policy::OwnedTouch>),
+            policy::handle_touchpad_swipes.run_if(on_message::<policy::SwipeMsg>),
         )
             .chain()
             .in_set(PolicySet::Input),
@@ -299,8 +304,8 @@ fn add_system_update_systems(app: &mut App) {
     app.add_systems(
         bevy_app::Update,
         (
-            osk::apply_shell_config_system,
-            policy::handle_pointer_top_edge,
+            osk::apply_shell_config_system.run_if(policy::shell_config_changed),
+            policy::handle_pointer_top_edge.run_if(on_message::<policy::PointerAt>),
         )
             .in_set(PolicySet::System),
     )

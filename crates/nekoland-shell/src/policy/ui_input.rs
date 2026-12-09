@@ -270,6 +270,13 @@ pub fn translate_ui_actions(mut params: UiActionParams) {
     }
 }
 
+pub fn ui_action_inputs_present(
+    actions: Res<Messages<super::UiActionMsg>>,
+    dismissals: Res<Messages<super::Dismiss>>,
+) -> bool {
+    !actions.is_empty() || !dismissals.is_empty()
+}
+
 fn handle_stage_actions(
     message: ActionRequest,
     output: Entity,

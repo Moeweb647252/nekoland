@@ -23,6 +23,10 @@ pub fn derive_decorations(
     }
 }
 
+pub fn decoration_inputs_changed(windows: Query<Entity, Changed<WantsDecoration>>) -> bool {
+    !windows.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

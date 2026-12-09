@@ -195,7 +195,7 @@ pub fn tick_virtual_pad(
     if gated_off {
         let has_work = {
             let inner = pad.bypass_change_detection();
-            inner.next_deadline().is_some() || inner.needs_frame(now)
+            inner.has_active_touch() || inner.next_deadline().is_some() || inner.needs_frame(now)
         };
         if has_work || timer_fired {
             let output = pad
@@ -220,4 +220,26 @@ pub fn tick_virtual_pad(
     let (screen, bar_h) = output_screen_and_bar(output, &modes, &config, &devices);
     let step = pad.tick(screen, bar_h, now);
     push_step_ops(output, step, now, &mut ops, &mut redraw);
+}
+
+pub fn virtual_pad_needs_tick(
+    mut timers: MessageReader<TimerFired>,
+    pad: Res<VirtualPad>,
+    clock: Res<FrameClock>,
+    lock: Res<SessionLock>,
+    power: Res<Power>,
+    osk: Res<Osk>,
+) -> bool {
+    let timer_fired = timers
+        .read()
+        .any(|fired| fired.0 == TimerKey::VirtualPadTick);
+    let animating = pad.needs_frame(clock.now);
+    let gated_off = !pad.is_active(
+        lock.state != LockState::Unlocked,
+        matches!(power.state, PowerState::Off | PowerState::Suspending),
+        osk.visible,
+    );
+    timer_fired
+        || animating
+        || (gated_off && (pad.has_active_touch() || pad.next_deadline().is_some()))
 }

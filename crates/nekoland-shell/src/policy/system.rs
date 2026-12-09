@@ -315,6 +315,25 @@ pub fn drive_ui_motion(
     );
 }
 
+pub fn ui_motion_needs_tick(
+    launchpad: Res<crate::apps::Launchpad>,
+    window_list: Res<crate::components::WindowListState>,
+    control: Res<ControlCenter>,
+    notification: Res<crate::system::NotificationPanel>,
+    menu: Res<crate::ui::TopBarMenu>,
+) -> bool {
+    launchpad.motion.has_work()
+        || window_list.motion.has_work()
+        || control.motion.has_work()
+        || notification.motion.has_work()
+        || menu.fade.has_work()
+        || launchpad.is_changed()
+        || window_list.is_changed()
+        || control.is_changed()
+        || notification.is_changed()
+        || menu.is_changed()
+}
+
 fn queue_motion_redraws(
     surfaces: &Query<&crate::ui::UiSurface>,
     redraw: &mut crate::ops::RedrawRequest,

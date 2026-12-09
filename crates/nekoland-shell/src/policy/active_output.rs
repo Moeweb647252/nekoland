@@ -64,6 +64,30 @@ pub fn track_active_output(
     active.set_if_neq(ActiveOutput(next));
 }
 
+pub fn active_output_inputs_changed(
+    pointers: Res<Messages<OwnedPointer>>,
+    touches: Res<Messages<OwnedTouch>>,
+    swipes: Res<Messages<SwipeMsg>>,
+    focus: Res<crate::focus::KeyboardFocus>,
+    outputs: Query<
+        Entity,
+        Or<(
+            Added<OutputStage>,
+            Changed<OutputStage>,
+            Added<OutputInfo>,
+            Changed<OutputInfo>,
+        )>,
+    >,
+    mut removed: RemovedComponents<OutputStage>,
+) -> bool {
+    !pointers.is_empty()
+        || !touches.is_empty()
+        || !swipes.is_empty()
+        || focus.is_changed()
+        || !outputs.is_empty()
+        || removed.read().next().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

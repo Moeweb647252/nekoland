@@ -1708,6 +1708,15 @@ pub(crate) fn render_output_inner(
     entity: Entity,
     _only_if_needed: Option<bool>,
 ) -> anyhow::Result<bool> {
+    let power_on = state
+        .shell
+        .world()
+        .get::<OutputPower>(entity)
+        .is_none_or(|power| power.0 != PowerLevel::Off);
+    if !power_on {
+        reset_redraw(state, entity);
+        return Ok(false);
+    }
     let Some(frame) = prepare_frame(state, entity)? else {
         return Ok(false);
     };
@@ -1724,19 +1733,6 @@ pub(crate) fn render_output_inner(
 
     cancel_estimated_vblank(state, entity);
 
-    let power_on = state
-        .shell
-        .world()
-        .get::<OutputPower>(entity)
-        .is_none_or(|power| power.0 != PowerLevel::Off);
-    if !power_on {
-        reset_redraw(state, entity);
-        if visuals.locked {
-            confirm_lock_after_render(state, entity, true);
-        }
-        state.outputs.element_buffers.insert(entity, elements);
-        return Ok(false);
-    }
     let clear_color = if visuals.locked {
         Color32F::new(0.0, 0.0, 0.0, 1.0)
     } else {
