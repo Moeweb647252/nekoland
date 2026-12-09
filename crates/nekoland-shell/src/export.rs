@@ -88,9 +88,18 @@ pub fn export_configures(
             .and_then(|output| areas.get(output.0).ok())
             .map(|area| Size::new(area.0.width.max(1.0), area.0.height.max(1.0)))
             .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
+        let size = configured_size(
+            rect,
+            states,
+            parent.is_some(),
+            decoration,
+            output.map(|output| output.0),
+            &config,
+            &devices,
+        );
         if configured.copied()
             == Some(LastConfigured {
-                rect,
+                size,
                 states,
                 decoration,
                 bounds,
@@ -99,20 +108,32 @@ pub fn export_configures(
             commands.entity(entity).remove::<ConfigurePending>();
             continue;
         }
-        let title = if states.fullscreen || parent.is_some() || decoration != Decoration::Server {
-            0.0
-        } else {
-            window_title_height(output.map(|output| output.0), &config, &devices)
-        };
         pending.0.push(crate::Configure {
             entity,
-            size: Size::new(rect.width.max(1.0), (rect.height - title).max(1.0)),
+            size,
             states,
             decoration,
             bounds,
         });
         commands.entity(entity).insert(ConfigurePending);
     }
+}
+
+fn configured_size(
+    rect: crate::geometry::Rect,
+    states: TargetStates,
+    parented: bool,
+    decoration: Decoration,
+    output: Option<Entity>,
+    config: &crate::ShellConfig,
+    devices: &crate::components::InputDevices,
+) -> Size {
+    let title = if states.fullscreen || parented || decoration != Decoration::Server {
+        0.0
+    } else {
+        window_title_height(output, config, devices)
+    };
+    Size::new(rect.width.max(1.0), (rect.height - title).max(1.0))
 }
 
 fn window_title_height(
@@ -139,14 +160,22 @@ pub fn mark_configured(
     states: TargetStates,
 ) {
     let decoration = world.get::<Decoration>(entity).copied().unwrap_or_default();
-    let bounds = world
-        .get::<OnOutput>(entity)
-        .and_then(|output| world.get::<WorkArea>(output.0))
+    let parented = world.get::<ParentWindow>(entity).is_some();
+    let output = world.get::<OnOutput>(entity).map(|output| output.0);
+    let bounds = output
+        .and_then(|output| world.get::<WorkArea>(output))
         .map(|area| Size::new(area.0.width.max(1.0), area.0.height.max(1.0)))
+        .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
+    let size = world
+        .get_resource::<crate::ShellConfig>()
+        .zip(world.get_resource::<crate::components::InputDevices>())
+        .map(|(config, devices)| {
+            configured_size(rect, states, parented, decoration, output, config, devices)
+        })
         .unwrap_or_else(|| Size::new(rect.width.max(1.0), rect.height.max(1.0)));
     if let Ok(mut entity) = world.get_entity_mut(entity) {
         entity.insert(LastConfigured {
-            rect,
+            size,
             states,
             decoration,
             bounds,
@@ -445,5 +474,67 @@ mod tests {
         assert_eq!(bounds_changed.len(), 1);
         assert_eq!(bounds_changed[0].entity, window);
         assert_eq!(bounds_changed[0].bounds, Size::new(640.0, 480.0));
+    }
+
+    #[test]
+    fn panning_window_position_does_not_reexport_configure() {
+        use bevy_ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<PendingConfigures>();
+        world.init_resource::<crate::ShellConfig>();
+        world.init_resource::<crate::components::InputDevices>();
+        let output = world
+            .spawn((
+                OutputInfo {
+                    name: "test".to_owned(),
+                    make: String::new(),
+                    model: String::new(),
+                    size_mm: (0, 0),
+                    internal: true,
+                },
+                OutputMode {
+                    size_px: crate::geometry::Size::new(800.0, 600.0),
+                    refresh_mhz: 60_000,
+                    scale: Scale120::default(),
+                    transform: nekoland_config::Transform::Normal,
+                },
+                OutputPosition(Point::ZERO),
+                OutputPower(crate::components::PowerLevel::On),
+                WorkArea(Rect::new(0.0, 0.0, 800.0, 600.0)),
+                OutputStage(Stage::new()),
+            ))
+            .id();
+        let window = world
+            .spawn((
+                Window,
+                OnOutput(output),
+                TargetRect(Rect::new(10.0, 20.0, 300.0, 200.0)),
+                TargetStates::default(),
+            ))
+            .id();
+
+        world.run_system_once(export_configures).unwrap();
+        let first = world.resource_mut::<PendingConfigures>().take();
+        assert_eq!(first.len(), 1);
+        let rect = world.get::<TargetRect>(window).unwrap().0;
+        mark_configured(&mut world, window, rect, first[0].states);
+        assert!(world.get::<ConfigurePending>(window).is_none());
+
+        world.get_mut::<TargetRect>(window).unwrap().0 = Rect::new(-140.0, 95.0, 300.0, 200.0);
+        world.run_system_once(export_configures).unwrap();
+        assert!(
+            world.resource_mut::<PendingConfigures>().take().is_empty(),
+            "position-only pan must not re-export configure"
+        );
+        assert!(
+            world.get::<ConfigurePending>(window).is_none(),
+            "position-only pan must not leave ConfigurePending set"
+        );
+
+        world.get_mut::<TargetRect>(window).unwrap().0 = Rect::new(-140.0, 95.0, 360.0, 220.0);
+        world.run_system_once(export_configures).unwrap();
+        let resized = world.resource_mut::<PendingConfigures>().take();
+        assert_eq!(resized.len(), 1);
+        assert_eq!(resized[0].entity, window);
     }
 }

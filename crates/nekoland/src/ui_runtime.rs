@@ -195,14 +195,26 @@ impl UiRuntime {
             ui.set_fonts(self.fonts.clone());
             entry.insert(ui);
         }
-        let values = world
-            .try_query::<(Entity, &UiSurface)>()
-            .and_then(|mut query| {
-                query
-                    .iter(world)
-                    .find(|(_, surface)| surface.output == output && surface.kind == kind)
-                    .map(|(entity, surface)| (entity, surface.clone()))
+        let cached = self
+            .surface_by_kind
+            .get(&(output, kind))
+            .copied()
+            .and_then(|entity| {
+                world
+                    .get::<UiSurface>(entity)
+                    .filter(|surface| surface.output == output && surface.kind == kind)
+                    .map(|surface| (entity, surface.clone()))
             });
+        let values = cached.or_else(|| {
+            world
+                .try_query::<(Entity, &UiSurface)>()
+                .and_then(|mut query| {
+                    query
+                        .iter(world)
+                        .find(|(_, surface)| surface.output == output && surface.kind == kind)
+                        .map(|(entity, surface)| (entity, surface.clone()))
+                })
+        });
         let Some((entity, surface)) = values else {
             return Ok(None);
         };

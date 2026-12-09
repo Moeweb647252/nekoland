@@ -229,7 +229,7 @@ pub struct TargetStates {
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct LastConfigured {
-    pub rect: Rect,
+    pub size: Size,
     pub states: TargetStates,
     pub decoration: Decoration,
     pub bounds: Size,

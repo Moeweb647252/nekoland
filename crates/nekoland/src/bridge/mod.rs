@@ -110,7 +110,7 @@ pub(crate) use dbus_bridge::{
     handle_dbus_event, refresh_fcitx_availability, sync_accelerometer, sync_fcitx_osk_mode,
 };
 pub(crate) use debug_runtime::DebugRuntime;
-use frame::{visible_layers, visible_windows, window_content_offset};
+use frame::{visible_layers, visible_windows, window_content_offset, window_intersects_output};
 use gesture::note_window_interaction;
 pub(crate) use gesture::{focus_under, tablet_focus_under};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};

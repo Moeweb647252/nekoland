@@ -168,17 +168,13 @@ fn wallpaper_elements(
     display_size: ShellSize,
     scale: f64,
 ) -> Vec<NekoElement> {
-    let config = state
+    let path = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
-        .unwrap_or_default();
-    let path = if config.ui.wallpaper.as_os_str().is_empty() {
-        std::path::PathBuf::from("builtin:wallpaper")
-    } else {
-        config.ui.wallpaper.clone()
-    };
+        .filter(|config| !config.0.ui.wallpaper.as_os_str().is_empty())
+        .map(|config| config.0.ui.wallpaper.clone())
+        .unwrap_or_else(|| std::path::PathBuf::from("builtin:wallpaper"));
     let width = (display_size.width * scale).ceil().max(1.0) as u32;
     let height = (display_size.height * scale).ceil().max(1.0) as u32;
     if state.ui.cache.request_image(&path, width, height) {
@@ -206,17 +202,13 @@ fn blurred_wallpaper_element(
     display_size: ShellSize,
     scale: f64,
 ) -> Vec<NekoElement> {
-    let config = state
+    let base = state
         .shell
         .world()
         .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.clone())
-        .unwrap_or_default();
-    let base = if config.ui.wallpaper.as_os_str().is_empty() {
-        std::path::PathBuf::from("builtin:wallpaper")
-    } else {
-        config.ui.wallpaper.clone()
-    };
+        .filter(|config| !config.0.ui.wallpaper.as_os_str().is_empty())
+        .map(|config| config.0.ui.wallpaper.clone())
+        .unwrap_or_else(|| std::path::PathBuf::from("builtin:wallpaper"));
     let path = std::path::PathBuf::from(format!("{}#blur", base.display()));
     let width = (display_size.width * scale).ceil().max(1.0) as u32;
     let height = (display_size.height * scale).ceil().max(1.0) as u32;
@@ -281,6 +273,7 @@ fn cached_image_texture(
 fn grip_elements(
     state: &mut Nekoland,
     windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+    display_size: ShellSize,
     scale: f64,
     touchscreen: bool,
 ) -> Vec<NekoElement> {
@@ -297,13 +290,20 @@ fn grip_elements(
         return Vec::new();
     };
     let mut elements = Vec::new();
-    for (window, _, rect, offset, visual) in windows {
-        if state
-            .shell
-            .world()
+    for (window, handle, rect, offset, visual) in windows {
+        let world = state.shell.world();
+        if !window_intersects_output(
+            world,
+            *window,
+            handle,
+            *rect,
+            *offset,
+            *visual,
+            display_size,
+        ) || world
             .get::<TargetStates>(*window)
             .is_some_and(|states| states.fullscreen)
-            || state.shell.world().get::<ParentWindow>(*window).is_some()
+            || world.get::<ParentWindow>(*window).is_some()
         {
             continue;
         }
@@ -358,7 +358,13 @@ fn push_scene_windows(
     top_bar: Vec<NekoElement>,
 ) {
     let touchscreen = windows_have_touchscreen(state, visuals);
-    let grips = grip_elements(state, &visuals.windows, visuals.scale, touchscreen);
+    let grips = grip_elements(
+        state,
+        &visuals.windows,
+        visuals.display_size,
+        visuals.scale,
+        touchscreen,
+    );
     let mut title_icons = title_bar_icons(state, visuals, &title_bars);
     let Nekoland {
         backend,
@@ -380,7 +386,19 @@ fn push_scene_windows(
             .into_iter()
             .map(|frame| (frame.window, frame.element))
             .collect();
-    for (window_entity, window, rect, offset, visual) in &visuals.windows {
+    for entry in &visuals.windows {
+        let (window_entity, window, rect, offset, visual) = entry;
+        if !window_intersects_output(
+            shell.world(),
+            *window_entity,
+            window,
+            *rect,
+            *offset,
+            *visual,
+            visuals.display_size,
+        ) {
+            continue;
+        }
         if visuals.has_modal
             && !modal_dim_drawn
             && shell.world().get::<Modal>(*window_entity).is_some()
@@ -397,66 +415,83 @@ fn push_scene_windows(
             );
             modal_dim_drawn = true;
         }
-        let content_offset = window_content_offset(shell.world(), *window_entity, *rect);
-        let outer_x = rect.x + offset.x + visual.offset.x;
-        let outer_y = rect.y + offset.y + visual.offset.y;
-        let location = Point::<i32, Physical>::from((
-            (outer_x * scale).round() as i32,
-            (outer_y * scale).round() as i32,
-        ));
-        let content_location = Point::<i32, Physical>::from((
-            ((outer_x + content_offset.x) * scale).round() as i32,
-            ((outer_y + content_offset.y) * scale).round() as i32,
-        ));
-        let content_geometry = window_content_geometry(
+        push_scene_window(
+            elements,
             shell.world(),
-            *window_entity,
-            window,
-            *rect,
-            outer_x,
-            outer_y,
-        );
-        let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
-            content_location,
-            scale.into(),
-            visual.alpha.clamp(0.0, 1.0) as f32,
-        );
-        rendered.reverse();
-        let origin = Point::<i32, Physical>::from((
-            ((outer_x + rect.width * 0.5) * scale).round() as i32,
-            ((outer_y + rect.height * 0.5) * scale).round() as i32,
-        ));
-        let corner_radius = clipped_surface.as_ref().map_or([0.0; 4], |_| {
-            window_corner_radius(shell.world(), *window_entity, content_geometry)
-        });
-        push_window_content(
-            elements,
-            rendered,
-            *visual,
+            entry,
             scale,
-            origin,
-            WindowContent {
-                geometry: content_geometry,
-                radius: corner_radius,
-                program: clipped_surface.as_ref(),
-            },
-        );
-        push_title_bar_overlay(
-            elements,
+            clipped_surface.as_ref(),
             &mut title_bars,
             &mut title_icons,
-            *window_entity,
-            TitleBarOverlayGeometry {
-                location,
-                origin,
-                visual_scale: visual.scale,
-                output_scale: scale,
-            },
         );
     }
     elements.extend(grips);
     elements.extend(top_bar);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_scene_window(
+    elements: &mut Vec<NekoElement>,
+    world: &bevy_ecs::prelude::World,
+    renderer: &mut GlesRenderer,
+    entry: &(Entity, Window, ShellRect, ShellPoint, Visual),
+    scale: f64,
+    clipped_surface: Option<&smithay::backend::renderer::gles::GlesTexProgram>,
+    title_bars: &mut std::collections::HashMap<Entity, TextureRenderElement<GlesTexture>>,
+    title_icons: &mut std::collections::HashMap<Entity, NekoElement>,
+) {
+    let (window_entity, window, rect, offset, visual) = entry;
+    let content_offset = window_content_offset(world, *window_entity, *rect);
+    let outer_x = rect.x + offset.x + visual.offset.x;
+    let outer_y = rect.y + offset.y + visual.offset.y;
+    let location = Point::<i32, Physical>::from((
+        (outer_x * scale).round() as i32,
+        (outer_y * scale).round() as i32,
+    ));
+    let content_location = Point::<i32, Physical>::from((
+        ((outer_x + content_offset.x) * scale).round() as i32,
+        ((outer_y + content_offset.y) * scale).round() as i32,
+    ));
+    let content_geometry = window_content_geometry(window, *rect, content_offset, outer_x, outer_y);
+    let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+        renderer,
+        content_location,
+        scale.into(),
+        visual.alpha.clamp(0.0, 1.0) as f32,
+    );
+    rendered.reverse();
+    let origin = Point::<i32, Physical>::from((
+        ((outer_x + rect.width * 0.5) * scale).round() as i32,
+        ((outer_y + rect.height * 0.5) * scale).round() as i32,
+    ));
+    let corner_radius = clipped_surface.map_or([0.0; 4], |_| {
+        window_corner_radius(world, *window_entity, content_geometry)
+    });
+    push_window_content(
+        elements,
+        rendered,
+        *visual,
+        scale,
+        origin,
+        WindowContent {
+            geometry: content_geometry,
+            radius: corner_radius,
+            program: clipped_surface,
+        },
+    );
+    push_title_bar_overlay(
+        elements,
+        title_bars,
+        title_icons,
+        *window_entity,
+        TitleBarOverlayGeometry {
+            location,
+            origin,
+            visual_scale: visual.scale,
+            output_scale: scale,
+        },
+    );
 }
 
 fn push_title_bar_overlay(
@@ -500,15 +535,19 @@ fn title_bar_icons(
     title_bars: &[TitleBarFrame],
 ) -> std::collections::HashMap<Entity, NekoElement> {
     let mut icons = std::collections::HashMap::new();
+    if title_bars.is_empty() {
+        return icons;
+    }
+    let window_rects: std::collections::HashMap<Entity, (ShellRect, ShellPoint, Visual)> = visuals
+        .windows
+        .iter()
+        .map(|(entity, _, rect, offset, visual)| (*entity, (*rect, *offset, *visual)))
+        .collect();
     for frame in title_bars {
         let Some(icon) = &frame.icon else {
             continue;
         };
-        let Some((_, _, window_rect, offset, visual)) = visuals
-            .windows
-            .iter()
-            .find(|(entity, _, _, _, _)| *entity == frame.window)
-        else {
+        let Some((window_rect, offset, visual)) = window_rects.get(&frame.window) else {
             continue;
         };
         let dest = title_bar_icon_dest(*window_rect, *offset, visual, icon.rect);
@@ -634,14 +673,12 @@ fn window_corner_radius(
 }
 
 fn window_content_geometry(
-    world: &bevy_ecs::prelude::World,
-    entity: Entity,
     window: &Window,
     rect: ShellRect,
+    offset: ShellPoint,
     outer_x: f64,
     outer_y: f64,
 ) -> Rectangle<f64, Logical> {
-    let offset = window_content_offset(world, entity, rect);
     let available = ShellSize::new(
         (rect.width - offset.x).max(1.0),
         (rect.height - offset.y).max(1.0),
@@ -662,6 +699,10 @@ fn push_snap_preview(
     state: &mut Nekoland,
     visuals: &FrameVisuals,
 ) {
+    let previews = snap_previews_for(state, visuals);
+    if previews.is_empty() {
+        return;
+    }
     let Some(program) = state
         .ui
         .effects
@@ -670,7 +711,6 @@ fn push_snap_preview(
     else {
         return;
     };
-    let previews = snap_previews_for(state, visuals);
     let accent = state
         .shell
         .world()
@@ -879,7 +919,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let osd = ui.osd;
     let lock_surface = state.lock.surfaces.get(&entity).cloned();
     resize_lock_buffer(state, display_size, locked, lock_surface.is_some());
-    let title_bars = build_title_bars(state, entity, display_size, ui_scale);
+    let title_bars = build_title_bars(state, entity, &windows, display_size, ui_scale);
     let has_modal = resize_frame_buffers(state, &windows, display_size);
     let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
     let time = frame_clock_now(state, entity);
@@ -1259,6 +1299,14 @@ fn submit_frame(
     }
 }
 
+fn should_wait_for_vblank(
+    is_headless: bool,
+    clock: crate::cli::ClockKind,
+    waiting_for_frame: bool,
+) -> bool {
+    !(is_headless && clock == crate::cli::ClockKind::Manual) || waiting_for_frame
+}
+
 fn update_redraw_after_submit(
     state: &mut Nekoland,
     entity: Entity,
@@ -1266,7 +1314,11 @@ fn update_redraw_after_submit(
     had_damage: bool,
 ) {
     if had_damage {
-        if waiting_for_frame {
+        if should_wait_for_vblank(
+            matches!(state.backend, Backend::Headless(_)),
+            state.clock.kind,
+            waiting_for_frame,
+        ) {
             state
                 .outputs
                 .redraw
@@ -1679,5 +1731,34 @@ mod tests {
         let icon = ShellRect::new(10.0, 4.0, 18.0, 18.0);
         let dest = title_bar_icon_dest(window, ShellPoint::ZERO, &visual, icon);
         assert_eq!(dest, ShellRect::new(-30.0, 8.0, 36.0, 36.0));
+    }
+
+    #[test]
+    fn tty_and_real_clock_always_wait_for_vblank_after_damage() {
+        assert!(should_wait_for_vblank(
+            false,
+            crate::cli::ClockKind::Real,
+            false
+        ));
+        assert!(should_wait_for_vblank(
+            false,
+            crate::cli::ClockKind::Manual,
+            false
+        ));
+        assert!(should_wait_for_vblank(
+            true,
+            crate::cli::ClockKind::Real,
+            false
+        ));
+        assert!(should_wait_for_vblank(
+            true,
+            crate::cli::ClockKind::Manual,
+            true
+        ));
+        assert!(!should_wait_for_vblank(
+            true,
+            crate::cli::ClockKind::Manual,
+            false
+        ));
     }
 }

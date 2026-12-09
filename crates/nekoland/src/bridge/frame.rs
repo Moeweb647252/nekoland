@@ -17,6 +17,62 @@ pub(super) fn visible_windows(
         .collect()
 }
 
+pub(super) fn window_intersects_output(
+    world: &bevy_ecs::prelude::World,
+    entity: Entity,
+    handle: &Window,
+    rect: ShellRect,
+    offset: ShellPoint,
+    visual: Visual,
+    display: ShellSize,
+) -> bool {
+    let bbox = handle.bbox_with_popups();
+    let content_bbox = (bbox.size.w > 0 && bbox.size.h > 0).then(|| {
+        let content_offset = window_content_offset(world, entity, rect);
+        ShellRect::new(
+            content_offset.x + bbox.loc.x as f64,
+            content_offset.y + bbox.loc.y as f64,
+            bbox.size.w as f64,
+            bbox.size.h as f64,
+        )
+    });
+    bounds_intersect_output(rect, offset, visual, content_bbox, display)
+}
+
+fn bounds_intersect_output(
+    rect: ShellRect,
+    offset: ShellPoint,
+    visual: Visual,
+    content_bbox: Option<ShellRect>,
+    display: ShellSize,
+) -> bool {
+    let outer_x = rect.x + offset.x + visual.offset.x;
+    let outer_y = rect.y + offset.y + visual.offset.y;
+    let mut min_x = outer_x;
+    let mut min_y = outer_y;
+    let mut max_x = outer_x + rect.width;
+    let mut max_y = outer_y + rect.height;
+
+    if let Some(content) = content_bbox {
+        min_x = min_x.min(outer_x + content.x);
+        min_y = min_y.min(outer_y + content.y);
+        max_x = max_x.max(outer_x + content.x + content.width);
+        max_y = max_y.max(outer_y + content.y + content.height);
+    }
+
+    if (visual.scale - 1.0).abs() > f64::EPSILON {
+        let scale = visual.scale.max(0.0);
+        let center_x = outer_x + rect.width * 0.5;
+        let center_y = outer_y + rect.height * 0.5;
+        min_x = center_x + (min_x - center_x) * scale;
+        max_x = center_x + (max_x - center_x) * scale;
+        min_y = center_y + (min_y - center_y) * scale;
+        max_y = center_y + (max_y - center_y) * scale;
+    }
+
+    max_x > 0.0 && min_x < display.width && max_y > 0.0 && min_y < display.height
+}
+
 pub(super) fn window_content_offset(
     world: &bevy_ecs::prelude::World,
     entity: Entity,
@@ -129,4 +185,44 @@ pub(super) fn physical_ui_rect(rect: ShellRect, scale: f64) -> Rectangle<i32, Ph
             (rect.height * scale).round().max(1.0) as i32,
         )),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offscreen_windows_are_culled_while_popups_and_visual_transforms_stay_included() {
+        let display = ShellSize::new(1280.0, 800.0);
+        let base = Visual::default();
+
+        assert!(bounds_intersect_output(
+            ShellRect::new(100.0, 100.0, 400.0, 300.0),
+            ShellPoint::ZERO,
+            base,
+            None,
+            display,
+        ));
+        assert!(!bounds_intersect_output(
+            ShellRect::new(-500.0, 100.0, 400.0, 300.0),
+            ShellPoint::ZERO,
+            base,
+            None,
+            display,
+        ));
+        assert!(bounds_intersect_output(
+            ShellRect::new(-500.0, 100.0, 400.0, 300.0),
+            ShellPoint::ZERO,
+            base,
+            Some(ShellRect::new(350.0, 0.0, 200.0, 200.0)),
+            display,
+        ));
+        assert!(bounds_intersect_output(
+            ShellRect::new(1285.0, 100.0, 200.0, 200.0),
+            ShellPoint::ZERO,
+            Visual { scale: 1.5, ..base },
+            None,
+            display,
+        ));
+    }
 }

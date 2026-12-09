@@ -24,16 +24,35 @@ struct TitleBarInput {
 pub(super) fn build_title_bars(
     state: &mut Nekoland,
     output: Entity,
+    visible_windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
     display_size: ShellSize,
     scale: f64,
 ) -> Vec<TitleBarFrame> {
-    let _ = display_size;
-    if !state.ui.fonts_loaded {
+    if !state.ui.fonts_loaded || visible_windows.is_empty() {
+        return Vec::new();
+    }
+    let world = state.shell.world();
+    let visible: HashSet<Entity> = visible_windows
+        .iter()
+        .filter(|(window, handle, rect, offset, visual)| {
+            window_intersects_output(
+                world,
+                *window,
+                handle,
+                *rect,
+                *offset,
+                *visual,
+                display_size,
+            )
+        })
+        .map(|(window, ..)| *window)
+        .collect();
+    if visible.is_empty() {
         return Vec::new();
     }
     let (config, density) = title_bar_style(state, output);
     let theme = nekoland_ui::Theme::resolve(&config, true);
-    let surfaces = title_bar_surfaces(state, output);
+    let surfaces = title_bar_surfaces(state, output, &visible);
     let mut frames = Vec::new();
     for (surface_entity, window, rect) in surfaces {
         push_title_bar_frame(
@@ -74,7 +93,11 @@ fn title_bar_style(
     (config, density)
 }
 
-fn title_bar_surfaces(state: &Nekoland, output: Entity) -> Vec<(Entity, Entity, ShellRect)> {
+fn title_bar_surfaces(
+    state: &Nekoland,
+    output: Entity,
+    visible: &HashSet<Entity>,
+) -> Vec<(Entity, Entity, ShellRect)> {
     state
         .shell
         .world()
@@ -83,14 +106,15 @@ fn title_bar_surfaces(state: &Nekoland, output: Entity) -> Vec<(Entity, Entity, 
             query
                 .iter(state.shell.world())
                 .filter_map(|(entity, surface)| {
-                    (surface.output == output).then_some((
-                        entity,
-                        match surface.kind {
-                            nekoland_shell::ui::SurfaceKind::TitleBar(window) => window,
-                            _ => return None,
-                        },
-                        surface.rect,
-                    ))
+                    if surface.output != output {
+                        return None;
+                    }
+                    let nekoland_shell::ui::SurfaceKind::TitleBar(window) = surface.kind else {
+                        return None;
+                    };
+                    visible
+                        .contains(&window)
+                        .then_some((entity, window, surface.rect))
                 })
                 .collect()
         })

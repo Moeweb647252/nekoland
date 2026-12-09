@@ -733,3 +733,59 @@ fn small_client_is_centered_and_input_is_clipped_to_its_buffer() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn rapid_canvas_pan_coalesces_renders_until_vblank() {
+    let compositor = common::Compositor::start(&["--clock", "real"]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut children = Vec::new();
+    for index in 0..3 {
+        let app_id = format!("neko.pan.{index}");
+        let child = compositor
+            .spawn_client(&client, &["--app-id", &app_id])
+            .unwrap();
+        children.push(child);
+    }
+    compositor.wait_for(|windows| windows.len() == 3).unwrap();
+    let settled = settled_stats(&compositor);
+    let rendered_before: u64 = settled.frames.values().map(|frame| frame.rendered).sum();
+
+    compositor
+        .msg(Command::Inject(InjectCommand::Pointer(
+            PointerCommand::SwipeBegin { fingers: 3 },
+        )))
+        .unwrap();
+    for _ in 0..12 {
+        compositor
+            .msg(Command::Inject(InjectCommand::Pointer(
+                PointerCommand::SwipeUpdate { dx: -8.0, dy: 0.0 },
+            )))
+            .unwrap();
+    }
+    compositor
+        .msg(Command::Inject(InjectCommand::Pointer(
+            PointerCommand::SwipeEnd,
+        )))
+        .unwrap();
+
+    let immediately_after = compositor.stats().unwrap();
+    let rendered_immediately: u64 = immediately_after
+        .frames
+        .values()
+        .map(|frame| frame.rendered)
+        .sum();
+    assert!(
+        rendered_immediately.saturating_sub(rendered_before) <= 4,
+        "rapid pan burst bypassed vblank pacing: {rendered_before} -> {rendered_immediately}"
+    );
+
+    std::thread::sleep(Duration::from_millis(50));
+    let dump = compositor.dump().unwrap();
+    let windows = dump["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 3);
+
+    for mut child in children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}

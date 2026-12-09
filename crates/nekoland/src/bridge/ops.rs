@@ -43,8 +43,8 @@ fn apply_configures(state: &mut Nekoland) {
         });
         if let Some(serial) = toplevel.send_pending_configure() {
             sent.push((configure.entity, Some(serial)));
-            acknowledged.push((configure.entity, configure.size, configure.states));
         }
+        acknowledged.push((configure.entity, configure.size, configure.states));
     }
     for (entity, _, states) in acknowledged {
         let Some(rect) = state
