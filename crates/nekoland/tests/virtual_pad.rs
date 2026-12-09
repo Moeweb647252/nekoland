@@ -878,3 +878,57 @@ fn virtual_pad_latched_left_group_and_active_modifiers_render_blue() {
         .unwrap();
     assert_eq!(status["atlas_gen"].as_u64(), Some(1));
 }
+
+#[test]
+fn virtual_pad_offcenter_touch_renders_single_center_anchored_wedge() {
+    let compositor = Compositor::start_with_output(&[], "1024x768@60").unwrap();
+    compositor
+        .msg(IpcCommand::VirtualPad(VirtualPadCommand::Show))
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+
+    let (lt_cx, lt_cy) = pad_center("LT");
+    let lt_left = lt_cx - PAD_SIZE * 0.5;
+    let lt_top = lt_cy - PAD_SIZE * 0.5;
+
+    // Touch down off-center (bottom-right inside LT) and swipe straight North
+    // into sector 0 (N) while keeping the finger held down.
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 1,
+            x: lt_left + 97.0,
+            y: lt_top + 97.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Motion {
+            slot: 1,
+            x: lt_left + 97.0,
+            y: lt_top + 73.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+
+    let png = artifact_path("virtual-pad-offcenter-touch.png");
+    compositor.screenshot(Some("headless-1"), &png).unwrap();
+    let (w, _h, rgba) = common::read_png(&png).unwrap();
+    let pixel = |x: u32, y: u32| -> [u8; 4] {
+        let idx = ((y * w + x) * 4) as usize;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+    };
+
+    // Pad-centered North wedge (64, 24) must be strongly highlighted blue.
+    let north_center = pixel((lt_left + 64.0) as u32, (lt_top + 24.0) as u32);
+    // Straight North of touch origin (97, 38) lies in pad-centered NE (not N)
+    // and well away from the touch dot at (97, 73); it must remain dark pad
+    // background rather than showing a duplicate touch-origin blue wedge.
+    let origin_north = pixel((lt_left + 97.0) as u32, (lt_top + 38.0) as u32);
+    assert!(
+        i32::from(north_center[2]) - i32::from(north_center[0]) > 60,
+        "expected pad-centered N wedge to be blue, got north={north_center:?}"
+    );
+    assert!(
+        i32::from(north_center[2]) - i32::from(origin_north[2]) > 60 && origin_north[2] < 80,
+        "expected no duplicate touch-origin blue wedge at (97, 38); north={north_center:?} origin_north={origin_north:?}"
+    );
+}

@@ -73,38 +73,15 @@ void main() {
     out_a = max(out_a, border_mask * min(1.0, u_base_color.a + 0.25));
 
     if (u_mode > 0.5) {
-        vec2 origin_px = u_touch_origin.x >= 0.0 ? (u_touch_origin * phys_size) : half_size;
-        vec2 v = p - origin_px;
-        float dist = length(v);
-
-        // Pad-centered latched/locked sectors (stay aligned with atlas labels
-        // for latched left group and active One-Shot/Locked modifier keys).
+        // Keep all chord wheel geometry (deadzone ring, 8 spokes, and active /
+        // latched / locked sector wedges) anchored to the pad center so every
+        // highlight aligns 1:1 with the static label atlas and never renders
+        // twice (once from center and once from touch origin).
         vec2 pad_v = p - half_size;
         float pad_dist = length(pad_v);
-        if (pad_dist > u_deadzone && (u_latched_mask > 0.5 || u_locked_mask > 0.5)) {
-            float pad_theta = north_angle(pad_v);
-            float sec_idx = mod(floor(mod(pad_theta + EIGHTH_PI, TWO_PI) / QUARTER_PI), 8.0);
-            float sec_center = sec_idx * QUARTER_PI;
-            float sec_diff = abs(mod(pad_theta - sec_center + PI, TWO_PI) - PI);
-            float sec_edge_px = (EIGHTH_PI - sec_diff) * pad_dist;
-            float sec_wedge = smoothstep(-0.75, 0.75, sec_edge_px)
-                * smoothstep(u_deadzone - 0.75, u_deadzone + 0.75, pad_dist);
-            float bit_div = exp2(sec_idx);
-            float is_latched = mod(floor(u_latched_mask / bit_div + 0.001), 2.0);
-            float is_locked = mod(floor(u_locked_mask / bit_div + 0.001), 2.0);
-            if (is_locked > 0.5) {
-                col = mix(col, u_accent_color.rgb, sec_wedge * 0.88);
-                out_a = max(out_a, sec_wedge * 0.90);
-                float rim = (1.0 - smoothstep(0.0, max(2.0, 2.2 * u_scale), abs(d_box))) * sec_wedge;
-                col = mix(col, vec3(1.0), rim * 0.45);
-            } else if (is_latched > 0.5) {
-                col = mix(col, u_accent_color.rgb, sec_wedge * 0.72);
-                out_a = max(out_a, sec_wedge * 0.78);
-            }
-        }
 
         // Center deadzone ring (accent-highlighted when a modifier is active).
-        float dz_ring = 1.0 - smoothstep(0.0, max(1.0, 1.25 * u_scale), abs(dist - u_deadzone));
+        float dz_ring = 1.0 - smoothstep(0.0, max(1.0, 1.25 * u_scale), abs(pad_dist - u_deadzone));
         if (u_center_accent > 0.5) {
             float dz_fill = 1.0 - smoothstep(u_deadzone - 0.75, u_deadzone + 0.75, pad_dist);
             col = mix(col, u_accent_color.rgb, dz_fill * 0.42);
@@ -116,27 +93,51 @@ void main() {
             out_a = max(out_a, dz_ring * (u_base_color.a + 0.14));
         }
 
-        // 8-sector spoke lines outside the deadzone.
-        if (dist > u_deadzone) {
-            float theta = north_angle(v);
-            float sector_phase = mod(theta + EIGHTH_PI, QUARTER_PI);
-            float dist_to_spoke = min(sector_phase, QUARTER_PI - sector_phase) * dist;
+        // Single-pass 8-sector spokes and unified active/latched/locked wedge.
+        if (pad_dist > u_deadzone) {
+            float pad_theta = north_angle(pad_v);
+            float sector_phase = mod(pad_theta + EIGHTH_PI, QUARTER_PI);
+            float dist_to_spoke = min(sector_phase, QUARTER_PI - sector_phase) * pad_dist;
             float spoke = 1.0 - smoothstep(0.0, max(0.9, 0.9 * u_scale), dist_to_spoke);
             col = mix(col, border_col, spoke * 0.24);
             out_a = max(out_a, spoke * (u_base_color.a + 0.08));
 
-            // Highlight active sector wedge.
-            if (u_active_sector >= -0.5) {
-                float sector_center = u_active_sector * QUARTER_PI;
-                float diff = abs(mod(theta - sector_center + PI, TWO_PI) - PI);
-                float edge_px = (EIGHTH_PI - diff) * dist;
-                float wedge = smoothstep(-0.75, 0.75, edge_px) * smoothstep(u_deadzone - 0.75, u_deadzone + 0.75, dist);
-                col = mix(col, u_accent_color.rgb, wedge * 0.72);
-                out_a = max(out_a, wedge * min(0.88, u_base_color.a + 0.28));
+            float sec_idx = mod(floor(mod(pad_theta + EIGHTH_PI, TWO_PI) / QUARTER_PI), 8.0);
+            float bit_div = exp2(sec_idx);
+            float is_latched = mod(floor(u_latched_mask / bit_div + 0.001), 2.0);
+            float is_locked = mod(floor(u_locked_mask / bit_div + 0.001), 2.0);
+            float is_active =
+                (u_active_sector >= -0.5 && abs(sec_idx - u_active_sector) < 0.5) ? 1.0 : 0.0;
+
+            if (is_locked > 0.5 || is_latched > 0.5 || is_active > 0.5) {
+                float sec_center = sec_idx * QUARTER_PI;
+                float sec_diff = abs(mod(pad_theta - sec_center + PI, TWO_PI) - PI);
+                float sec_edge_px = (EIGHTH_PI - sec_diff) * pad_dist;
+                float sec_wedge = smoothstep(-0.75, 0.75, sec_edge_px)
+                    * smoothstep(u_deadzone - 0.75, u_deadzone + 0.75, pad_dist);
+                if (is_locked > 0.5) {
+                    col = mix(col, u_accent_color.rgb, sec_wedge * 0.88);
+                    out_a = max(out_a, sec_wedge * 0.90);
+                    float rim = (1.0 - smoothstep(0.0, max(2.0, 2.2 * u_scale), abs(d_box))) * sec_wedge;
+                    col = mix(col, vec3(1.0), rim * 0.45);
+                } else {
+                    float fill_w = is_active > 0.5 ? 0.76 : 0.72;
+                    float alpha_w =
+                        is_active > 0.5 ? min(0.88, max(0.78, u_base_color.a + 0.28)) : 0.78;
+                    col = mix(col, u_accent_color.rgb, sec_wedge * fill_w);
+                    out_a = max(out_a, sec_wedge * alpha_w);
+                }
             }
         }
 
-        // Touch point dot.
+        // Subtle origin anchor dot + live touch point dot.
+        if (u_touch_origin.x >= 0.0 && u_touch_pos.x >= 0.0) {
+            float od = length(p - u_touch_origin * phys_size);
+            float orig_r = 3.0 * u_scale;
+            float orig_mask = 1.0 - smoothstep(orig_r - 0.75, orig_r + 0.75, od);
+            col = mix(col, border_col, orig_mask * 0.35);
+            out_a = max(out_a, orig_mask * 0.35);
+        }
         if (u_touch_pos.x >= 0.0) {
             float td = length(p - u_touch_pos * phys_size);
             float dot_r = 7.0 * u_scale;

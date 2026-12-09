@@ -888,6 +888,8 @@ impl ChordKeyboardState {
             self.active_group = left.sector;
             if let Some(group) = left.sector {
                 self.latched_group = Some(group);
+            } else if left.had_sector {
+                self.latched_group = None;
             }
             return;
         }
@@ -1061,7 +1063,7 @@ impl ChordKeyboardState {
                         }
                     }
                 }
-                (latched, locked, self.shift.is_active())
+                (latched, locked, false)
             }
             PadSlot::LeftBottom | PadSlot::RightBottom => (0, 0, false),
         }
