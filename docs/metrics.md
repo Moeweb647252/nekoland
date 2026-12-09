@@ -1980,9 +1980,13 @@ accept/read/flush 轮次不算空闲唤醒。
   `clicking_empty_space_closes_the_window_list`、
   `clicking_a_card_opens_it_without_also_closing_the_list`、
   `clicking_the_empty_list_launchpad_button_does_not_close_first`、
+  `clicking_an_overview_card_collapses_the_window_list_overlay`、
   m3 `opening_launchpad_from_overview_closes_the_window_list`。
   `cargo test --workspace -- --test-threads=1`、`cargo clippy --workspace
   --all-targets -- -D warnings`、`cargo fmt --all -- --check` 全部通过。
+- 真机复测：第一次部署后发现点窗口卡片虽然退出 Overview，窗口列表进度仍
+  停在 1.0、覆盖层不消失；`OpenFromOverview` 和
+  `RestoreSplitFromOverview` 已在 `Stage` 收口时同步收回窗口列表。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

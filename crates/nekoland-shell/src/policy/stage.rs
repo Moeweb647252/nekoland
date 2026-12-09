@@ -100,7 +100,15 @@ fn apply_stage_command(
         | StageCmd::Snap { .. }
         | StageCmd::FocusFloating { .. }
         | StageCmd::FocusSide { .. } => {
-            apply_stage_split_command(command, stages, stacking, areas, hints, transaction);
+            apply_stage_split_command(
+                command,
+                stages,
+                stacking,
+                areas,
+                hints,
+                transaction,
+                window_list,
+            );
         }
         StageCmd::SetSplitRatio { .. }
         | StageCmd::LeaveSplit { .. }
@@ -246,6 +254,7 @@ fn apply_stage_layout_command(
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.return_from_overview();
                 stage.0.focus_floating(*window);
+                window_list.release_progress(0.0);
                 animate.write(super::AnimateForeground(*output));
             }
         }
@@ -260,6 +269,7 @@ fn apply_stage_split_command(
     areas: &Query<&WorkArea>,
     hints: &Query<&SizeHints>,
     transaction: &mut crate::ops::PendingTransaction,
+    window_list: &mut crate::components::WindowListState,
 ) {
     match command {
         StageCmd::FocusFloating { output, window } => {
@@ -311,6 +321,7 @@ fn apply_stage_split_command(
             focused,
         } => {
             raise_window(*first, stacking);
+            window_list.release_progress(0.0);
             enter_split(
                 *output,
                 *first,

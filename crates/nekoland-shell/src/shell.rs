@@ -2636,6 +2636,66 @@ mod tests {
     }
 
     #[test]
+    fn clicking_an_overview_card_collapses_the_window_list_overlay() {
+        let (mut shell, output, _first, _second) = overview_with_two_windows();
+        let window = shell
+            .world()
+            .resource::<crate::components::WindowListState>()
+            .open
+            .then_some(())
+            .and_then(|_| {
+                shell
+                    .world()
+                    .try_query::<(Entity, &crate::components::ThumbnailRect)>()
+                    .and_then(|mut query| {
+                        query
+                            .iter(shell.world())
+                            .min_by_key(|(_, thumb)| thumb.0.y.to_bits())
+                            .map(|(entity, _)| entity)
+                    })
+            });
+        let window = window.expect("overview window");
+        shell.send(crate::policy::StageCmd::OpenFromOverview { output, window });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            !shell
+                .world()
+                .resource::<crate::components::WindowListState>()
+                .open
+        );
+        for index in 1..=160u64 {
+            shell.update(
+                &FrameInput {
+                    now: Duration::from_millis(index * 16),
+                    ..FrameInput::default()
+                },
+                &mut out,
+            );
+            if shell
+                .world()
+                .resource::<crate::components::WindowListState>()
+                .motion
+                .position()
+                <= 0.0
+            {
+                break;
+            }
+        }
+        assert!(
+            shell
+                .world()
+                .try_query::<&crate::ui::UiSurface>()
+                .is_some_and(|mut query| {
+                    query
+                        .iter(shell.world())
+                        .all(|surface| !matches!(surface.kind, crate::ui::SurfaceKind::WindowList))
+                }),
+            "window list overlay stayed after opening an overview card"
+        );
+    }
+
+    #[test]
     fn window_list_close_animates_thumbnails_back_and_keeps_its_surface() {
         let (mut shell, output, first, _second) = overview_with_two_windows();
         let tiled = shell
