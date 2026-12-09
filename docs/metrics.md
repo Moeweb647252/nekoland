@@ -1168,6 +1168,49 @@ accept/read/flush 轮次不算空闲唤醒。
 - 备份：`/opt/nekoland/backup-20261209T012815Z` 保存旧
   `nekoland`/`nekoland-session`、greetd 配置、`.profile` 和旧用户单元。
 
+## 控制中心/OSK 图标、布局与本地化修复 — 2026-12-09
+
+- 根因：
+  - 控制中心没有接入 `nekoland-ui::IconCache`：网络行画成胶囊/圆点，
+    勿扰和键盘只有圆点，声音写死“声”，亮度标题误写“显示”且没有图标。
+  - OSK 功能键依赖 `⌫` `⏎` `⇧` `⋯` 等字体字形；真机字体没有这些码位，
+    全部渲染成方框。浮动键盘高度仍按屏幕 38% 计算，480 宽键盘在高分屏
+    上被拉成 1:2 的细长键。
+  - 控制中心右列在只有键盘、没有旋转锁时仍按两个半宽格排；
+    顶部时钟用 `jiff::strftime %a`，永远输出英文星期。
+- 实现：
+  - 控制中心接入共享 `IconCache`；Wi-Fi/蓝牙/勿扰/键盘/亮度/声音全部使用
+    随包 Material Symbols SVG，控件登记 `icon_rect`。
+  - 右列按可用模块重排：只有一个半高格时占满整行；亮度与声音共用
+    “标题行 + 控件行”的几何，音量圆钮和滑轨同中心。
+  - OSK 功能键改用 SVG 图标（退格、回车、Shift、Tab、Esc、字母/符号层、
+    四向键、形态菜单），默认标签改为中文或 ASCII。`us`/`us-wide` 增加
+    Ctrl、Alt、Super、Esc、Tab 和左右/上下方向键；split 切分点同步。
+  - 浮动键盘高度按 `width / 2.1` 限制，单键高度上限 72 px。
+  - OSK 缓存键包含主题、字号、字体、壁纸和明暗；命中区覆盖形态菜单和
+    长按候选框。
+  - 时钟按星期映射本地化为“周一/星期一”等；`Shell` 保留调用方传入的
+    真实/手动时钟模式，真实时钟按分钟粒度更新，避免秒级重绘。
+- 验证：
+  - `cargo test --workspace -- --test-threads=1` 全绿；
+  - `cargo clippy --workspace --all-targets -- -D warnings` 全绿；
+  - `cargo fmt --all -- --check` 全绿；
+  - 新增控制中心图标/单格占满、OSK 完整键位/宽高比/图标标签、
+    时钟星期本地化、`Shell` 时钟模式回归测试；
+  - `tests/golden/canvas.png`、`tests/golden/overview.png` 因顶栏时钟
+    变为中文星期而更新，diff 仅限顶栏。
+- 真机：
+  - 部署产物 stripped `15,749,936` bytes，sha256
+    `59ac79c6b655fe5bc31ec87d63769e010a3cc79bff4f43d4d0601aecd654ed06`；
+    `/usr/bin/nekoland` 与运行进程一致（PID `5387`）。
+  - DSI-1 `1200x2000@90`；时钟 dump 为 `12月9日 星期三 04:32`。
+  - 截图 `target/test-artifacts/tablet-clock-fixed-20261209.png`、
+    `tablet-cc-final2-20261209.png`（控制中心 + OSK）、
+    `tablet-final-clean-20261209.png`。
+- 说明：真机 `systemd-timesyncd` 未启用，但系统 `date` 正确；
+  本轮修复的是 nekoland 把 monotonic 时间当 Unix 时间的问题，
+  设备时间同步仍建议后续按 spec 09 开启。
+
 ## 设计重构 F-027b / F-031：命中区与共享图标 — 2026-12-09
 
 - 方案：标题栏按钮的视觉/命中矩形统一到 shell

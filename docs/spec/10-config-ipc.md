@@ -59,7 +59,7 @@ accent = "#2f6fe0"
 size = "auto"                # auto | compact | comfortable（07 §2.4）
 wallpaper = ""               # 图片路径；留空就用内置壁纸
 icon_theme = ""              # 应用图标主题；留空就只找 hicolor
-clock_format = "%-m月%-d日 %a %H:%M"   # 星期按 LC_TIME 本地化，中文环境下是“周三”
+clock_format = "%-m月%-d日 %A %H:%M"   # %a/%A 都显示中文星期，例如“周三/星期三”
 
 [osk]
 mode = "auto"                # auto | always | never

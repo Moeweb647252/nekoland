@@ -765,9 +765,9 @@ pub fn sync_ui_surfaces(
         ),
         (With<crate::components::Window>, Without<Unmapped>),
     >,
-    surfaces: Query<(
+    mut surfaces: Query<(
         Entity,
-        &UiSurface,
+        &mut UiSurface,
         Option<&crate::components::UiOffset>,
         Option<&crate::components::UiOpacity>,
         Option<&crate::components::UiScale>,
@@ -794,7 +794,7 @@ pub fn sync_ui_surfaces(
             &title_window_infos,
         );
     }
-    apply_surface_diff(&mut commands, &surfaces, &desired, &mut redraw);
+    apply_surface_diff(&mut commands, &mut surfaces, &desired, &mut redraw);
 }
 
 fn collect_output_infos(
@@ -1204,6 +1204,17 @@ impl ControlCenterMetrics {
     }
 
     pub fn main_rects(self) -> ControlCenterMainRects {
+        self.main_rects_with_availability(true, true)
+    }
+
+    /// The right column has one full-height tile on top and two half-height
+    /// tiles below. When only one of the small tiles exists it spans the row,
+    /// so the label has the same width as the do-not-disturb tile above it.
+    pub fn main_rects_with_availability(
+        self,
+        rotation_available: bool,
+        touchscreen: bool,
+    ) -> ControlCenterMainRects {
         let network = Rect::new(
             self.padding as f64,
             self.padding as f64,
@@ -1219,13 +1230,29 @@ impl ControlCenterMetrics {
         );
         let small_y = dnd.y + dnd.height + self.gap as f64;
         let small_width = (right_width - self.gap) * 0.5;
-        let rotation = Rect::new(dnd.x, small_y, small_width as f64, self.small_height as f64);
-        let osk = Rect::new(
-            rotation.x + rotation.width + self.gap as f64,
-            small_y,
-            small_width as f64,
-            self.small_height as f64,
-        );
+        let (rotation, osk) = match (rotation_available, touchscreen) {
+            (true, true) => (
+                Rect::new(dnd.x, small_y, small_width as f64, self.small_height as f64),
+                Rect::new(
+                    dnd.x + small_width as f64 + self.gap as f64,
+                    small_y,
+                    small_width as f64,
+                    self.small_height as f64,
+                ),
+            ),
+            (true, false) => (
+                Rect::new(dnd.x, small_y, right_width as f64, self.small_height as f64),
+                Rect::new(dnd.x, small_y, 0.0, 0.0),
+            ),
+            (false, true) => (
+                Rect::new(dnd.x, small_y, 0.0, 0.0),
+                Rect::new(dnd.x, small_y, right_width as f64, self.small_height as f64),
+            ),
+            (false, false) => (
+                Rect::new(dnd.x, small_y, 0.0, 0.0),
+                Rect::new(dnd.x, small_y, 0.0, 0.0),
+            ),
+        };
         let display = Rect::new(
             self.padding as f64,
             network.y + network.height + self.gap as f64,
@@ -1793,9 +1820,9 @@ fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &Ou
 
 fn apply_surface_diff(
     commands: &mut Commands,
-    surfaces: &Query<(
+    surfaces: &mut Query<(
         Entity,
-        &UiSurface,
+        &mut UiSurface,
         Option<&crate::components::UiOffset>,
         Option<&crate::components::UiOpacity>,
         Option<&crate::components::UiScale>,
@@ -1803,44 +1830,29 @@ fn apply_surface_diff(
     desired: &[SurfaceSpec],
     redraw: &mut ResMut<crate::ops::RedrawRequest>,
 ) {
-    let mut existing: Vec<(Entity, Entity, SurfaceKind)> = surfaces
-        .iter()
-        .map(|(entity, surface, _, _, _)| (surface.output, entity, surface.kind))
-        .collect();
+    let mut existing: std::collections::HashMap<(Entity, SurfaceKind), Entity> =
+        std::collections::HashMap::with_capacity(surfaces.iter().len());
+    let mut duplicates: Vec<(Entity, Entity)> = Vec::new();
+    for (entity, surface, _, _, _) in surfaces.iter() {
+        if let Some(previous) = existing.insert((surface.output, surface.kind), entity) {
+            duplicates.push((surface.output, previous));
+        }
+    }
     for (output, kind, rect, density, opened_by) in desired {
-        if let Some((_, entity, _)) = existing
-            .iter()
-            .find(|(surface_output, _, surface_kind)| {
-                *surface_output == *output && *surface_kind == *kind
-            })
-            .copied()
-        {
-            if let Some(surface) = surfaces
-                .iter()
-                .find(|(candidate, _, _, _, _)| *candidate == entity)
-                .map(|(_, surface, _, _, _)| surface)
-            {
+        if let Some(entity) = existing.remove(&(*output, *kind)) {
+            if let Ok((_, mut surface, offset, opacity, scale)) = surfaces.get_mut(entity) {
                 let next_rect = if matches!(kind, SurfaceKind::Menu(_)) {
                     surface.rect
                 } else {
                     *rect
                 };
-                if surface.rect != next_rect
-                    || surface.density != *density
-                    || surface.opened_by != *opened_by
-                {
-                    commands.entity(entity).insert(UiSurface {
-                        rect: next_rect,
-                        density: *density,
-                        opened_by: *opened_by,
-                        ..*surface
-                    });
-                }
-            }
-            if let Some((_, _, offset, opacity, scale)) = surfaces
-                .iter()
-                .find(|(candidate, _, _, _, _)| *candidate == entity)
-            {
+                let updated = UiSurface {
+                    rect: next_rect,
+                    density: *density,
+                    opened_by: *opened_by,
+                    ..*surface
+                };
+                surface.set_if_neq(updated);
                 if offset.is_none() {
                     commands
                         .entity(entity)
@@ -1857,7 +1869,6 @@ fn apply_surface_diff(
                         .insert(crate::components::UiScale::default());
                 }
             }
-            existing.retain(|(_, candidate, _)| *candidate != entity);
         } else {
             commands.spawn((
                 UiSurface {
@@ -1873,7 +1884,11 @@ fn apply_surface_diff(
             ));
         }
     }
-    for (output, entity, _) in existing {
+    for ((output, _), entity) in existing {
+        redraw.queue(output);
+        commands.entity(entity).despawn();
+    }
+    for (output, entity) in duplicates {
         redraw.queue(output);
         commands.entity(entity).despawn();
     }

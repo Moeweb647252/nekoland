@@ -65,28 +65,45 @@ pub(super) fn build_osk(
     let density = nekoland_shell::ui::Density::resolve(&config, touchscreen, true);
     let screen = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
     let geometry = nekoland_shell::osk::geometry(screen, &osk);
+    let modifiers = osk.typed_modifiers();
     let view = OskView {
         width: display_size.width as f32,
         height: display_size.height as f32,
         form: osk.form,
         keyboard: geometry.keyboard,
-        panels: geometry.panels,
+        panels: geometry.panels.clone(),
         candidate: geometry.candidate,
         drag: geometry.drag,
         form_button: geometry.form_button,
-        form_options: geometry.form_options,
-        keys: geometry.keys,
+        form_options: geometry.form_options.clone(),
+        keys: geometry.keys.clone(),
         pressed: osk.pressed,
         alternate: osk.alternate,
         candidates: osk.candidates,
         candidate_selected: osk.candidate_selected,
         ime_name: osk.ime_name,
+        modifiers,
         sensitive: osk.sensitive,
     };
+    let dark_bar = state
+        .ui
+        .cache
+        .wallpaper_luma(&config.ui.wallpaper)
+        .is_none_or(|luma| luma < 140);
+    let theme = nekoland_ui::Theme::resolve(&config, dark_bar);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     view.hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
-    let theme = nekoland_ui::Theme::resolve(&config, true);
+    density.hash(&mut hasher);
+    config.ui.theme.hash(&mut hasher);
+    config.ui.size.hash(&mut hasher);
+    config.ui.accent.hash(&mut hasher);
+    config.ui.font.hash(&mut hasher);
+    config.ui.font_cjk.hash(&mut hasher);
+    config.ui.wallpaper.hash(&mut hasher);
+    config.ui.wallpaper_color.hash(&mut hasher);
+    dark_bar.hash(&mut hasher);
+    let entity = ensure_osk_surface(state, output, display_size, &geometry, &view)?;
     let input = OskInput {
         view,
         hash: hasher.finish(),
@@ -94,7 +111,6 @@ pub(super) fn build_osk(
         scale,
         theme,
     };
-    let entity = ensure_osk_surface(state, output, display_size, geometry.keyboard)?;
     refresh_osk(state, output, entity, &input);
     osk_elements(state, entity, scale)
 }
@@ -103,7 +119,8 @@ fn ensure_osk_surface(
     state: &mut Nekoland,
     output: Entity,
     display_size: ShellSize,
-    keyboard: ShellRect,
+    geometry: &nekoland_shell::osk::OskGeometry,
+    view: &OskView,
 ) -> Option<Entity> {
     let entity = {
         let Nekoland {
@@ -129,9 +146,29 @@ fn ensure_osk_surface(
     let rect = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
     crate::bridge::set_ui_rect(state, entity, rect);
     if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.hit_rect = Some(keyboard);
+        let mut hit = geometry.keyboard;
+        for option in &geometry.form_options {
+            hit = union(hit, option.rect);
+        }
+        if let Some(alternate) = &view.alternate {
+            let width = (alternate.options.len() as f64 * 52.0).max(120.0);
+            let anchor = alternate.anchor;
+            hit = union(
+                hit,
+                ShellRect::new(anchor.x, anchor.y - 8.0 - 48.0, width, 48.0),
+            );
+        }
+        surface.hit_rect = Some(hit);
     }
     Some(entity)
+}
+
+fn union(a: ShellRect, b: ShellRect) -> ShellRect {
+    let left = a.x.min(b.x);
+    let top = a.y.min(b.y);
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+    ShellRect::new(left, top, right - left, bottom - top)
 }
 
 fn refresh_osk(state: &mut Nekoland, output: Entity, entity: Entity, input: &OskInput) {

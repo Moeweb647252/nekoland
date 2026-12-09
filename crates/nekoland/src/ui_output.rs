@@ -277,9 +277,9 @@ impl OutputUi {
             scale,
             events,
             false,
-            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
+            |ui, density, theme, widgets, clicked, icons, _track_hover| {
                 nekoland_ui::paint_control_center(
-                    ui, view, density, theme, widgets, clicked, false,
+                    ui, view, density, theme, widgets, clicked, false, icons,
                 );
             },
         )
@@ -521,8 +521,8 @@ impl OutputUi {
             scale,
             events,
             false,
-            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_osk(ui, view, density, theme, widgets, clicked);
+            |ui, density, theme, widgets, clicked, icons, _track_hover| {
+                nekoland_ui::paint_osk(ui, view, density, theme, widgets, clicked, icons);
             },
         )
     }

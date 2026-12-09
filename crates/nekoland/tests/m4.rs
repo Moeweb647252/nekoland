@@ -165,7 +165,7 @@ fn osk_uses_key_events_without_text_input() {
     let dump = wait_for_osk(&compositor);
     tap_key(&compositor, &dump, "l");
     tap_key(&compositor, &dump, "s");
-    tap_key(&compositor, &dump, "⏎");
+    tap_key(&compositor, &dump, "回车");
     wait_for_file_contains(&report, "38");
     wait_for_file_contains(&report, "31");
     wait_for_file_contains(&report, "28");
@@ -337,7 +337,7 @@ fn backspace_repeat_emits_key_events() {
         .msg(nekoland_ipc::Command::Osk(nekoland_ipc::OskCommand::Show))
         .unwrap();
     let dump = wait_for_osk(&compositor);
-    let (x, y) = key_center(&dump, "⌫");
+    let (x, y) = key_center(&dump, "退格");
     compositor
         .inject_touch(TouchCommand::Down { slot: 0, x, y })
         .unwrap();
@@ -436,7 +436,7 @@ fn osk_form_switches_to_docked_us_wide_and_persists() {
         Some(480 - 28)
     );
 
-    tap_widget(&compositor, &dump, "⋯");
+    tap_widget(&compositor, &dump, "键盘形态");
     let dump = wait_for_widget(&compositor, "停靠");
     tap_widget(&compositor, &dump, "停靠");
 
@@ -450,6 +450,13 @@ fn osk_form_switches_to_docked_us_wide_and_persists() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(dump["osk"]["layout"].as_str(), Some("us-wide"));
+    compositor.clock_advance(16).unwrap();
+    let shot = compositor.runtime_dir().join("osk-docked.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-artifacts/osk-docked.png");
+    let _ = std::fs::copy(&shot, artifact);
+    common::read_png(&shot).unwrap();
     let state = compositor
         .runtime_dir()
         .join(".local/state/nekoland/osk.toml");
@@ -488,7 +495,7 @@ fn split_form_draws_two_panels_and_keeps_work_area() {
         .msg(nekoland_ipc::Command::Osk(nekoland_ipc::OskCommand::Show))
         .unwrap();
     let dump = wait_for_osk(&compositor);
-    tap_widget(&compositor, &dump, "⋯");
+    tap_widget(&compositor, &dump, "键盘形态");
     let dump = wait_for_widget(&compositor, "分离");
     tap_widget(&compositor, &dump, "分离");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -517,5 +524,8 @@ fn split_form_draws_two_panels_and_keeps_work_area() {
     );
     let shot = compositor.runtime_dir().join("osk-split.png");
     compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-artifacts/osk-split.png");
+    let _ = std::fs::copy(&shot, artifact);
     common::read_png(&shot).unwrap();
 }

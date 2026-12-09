@@ -180,7 +180,6 @@ fn control_center_input(
         focus_visible: panel_state.focus_visible,
     };
     view.height = nekoland_ui::control_center_height(&view);
-    let view_hash = control_center_view_hash(&config, &view, scale);
     let color = nekoland_ui::parse_hex_color(&config.ui.wallpaper_color)
         .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
     let dark_bar = state
@@ -188,6 +187,7 @@ fn control_center_input(
         .cache
         .wallpaper_luma(&config.ui.wallpaper)
         .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140);
+    let view_hash = control_center_view_hash(&config, &view, scale, dark_bar);
     let theme = nekoland_ui::Theme::resolve(&config, dark_bar);
     let _ = display_size;
     ControlCenterInput {
@@ -229,9 +229,12 @@ pub(super) fn network_password_field(world: &bevy_ecs::prelude::World) -> (Optio
 struct ControlCenterRenderKey<'a> {
     view: &'a ControlCenterState,
     scale_bits: u64,
+    dark_bar: bool,
     theme: nekoland_shell::config::Theme,
     size: nekoland_shell::config::UiSize,
     accent: &'a str,
+    font: &'a str,
+    font_cjk: &'a str,
     wallpaper: &'a std::path::Path,
     wallpaper_color: &'a str,
 }
@@ -240,14 +243,18 @@ fn control_center_view_hash(
     config: &nekoland_shell::config::Config,
     view: &ControlCenterState,
     scale: f64,
+    dark_bar: bool,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     ControlCenterRenderKey {
         view,
         scale_bits: scale.to_bits(),
+        dark_bar,
         theme: config.ui.theme,
         size: config.ui.size,
         accent: &config.ui.accent,
+        font: &config.ui.font,
+        font_cjk: &config.ui.font_cjk,
         wallpaper: &config.ui.wallpaper,
         wallpaper_color: &config.ui.wallpaper_color,
     }

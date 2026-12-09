@@ -13,6 +13,7 @@ fn bench_shell() -> (Shell, UpdateOutput) {
         nekoland_config::Config::default(),
         OskState::default(),
         Vec::new(),
+        nekoland_shell::time::ClockMode::Manual,
     );
     let output = shell.spawn_output(
         OutputInfo {

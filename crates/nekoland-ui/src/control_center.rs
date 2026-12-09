@@ -10,7 +10,7 @@ use nekoland_shell::{
     ui::Density,
 };
 
-use crate::{Metrics, Theme, Widget, touch_target};
+use crate::{IconCache, Metrics, Theme, Widget, touch_target};
 
 pub const CONTROL_CENTER_WIDTH: f32 = 320.0;
 
@@ -83,6 +83,7 @@ pub fn control_center_height(state: &ControlCenterState) -> f32 {
     .height
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn paint_control_center(
     ui: &mut Ui,
     state: &ControlCenterState,
@@ -91,6 +92,7 @@ pub fn paint_control_center(
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
     track_hover: bool,
+    icons: &mut IconCache,
 ) {
     let _ = track_hover;
     if ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -109,9 +111,9 @@ pub fn paint_control_center(
         StrokeKind::Inside,
     );
     let focus_targets = match state.page {
-        QuickPage::Main => paint_main(ui, state, metrics, theme, widgets, clicked),
-        QuickPage::Network => paint_network(ui, state, metrics, theme, widgets, clicked),
-        QuickPage::Bluetooth => paint_bluetooth(ui, state, metrics, theme, widgets, clicked),
+        QuickPage::Main => paint_main(ui, state, metrics, theme, widgets, clicked, icons),
+        QuickPage::Network => paint_network(ui, state, metrics, theme, widgets, clicked, icons),
+        QuickPage::Bluetooth => paint_bluetooth(ui, state, metrics, theme, widgets, clicked, icons),
     };
     let text_edit_focused = ui.ctx().text_edit_focused();
     if !text_edit_focused {
@@ -193,14 +195,7 @@ fn handle_keyboard_focus(
 }
 
 fn paint_focus_ring(ui: &mut Ui, target: &FocusTarget, theme: Theme) {
-    let id = Id::unique((
-        "control-center-focus",
-        target.radius,
-        target.rect.min.x.to_bits(),
-        target.rect.min.y.to_bits(),
-        target.rect.max.x.to_bits(),
-        target.rect.max.y.to_bits(),
-    ));
+    let id = Id::unique(("control-center-focus", target.action_label()));
     let response = ui.interact(target.rect, id, Sense::focusable_noninteractive());
     if !response.has_focus() {
         response.request_focus();
@@ -213,6 +208,24 @@ fn paint_focus_ring(ui: &mut Ui, target: &FocusTarget, theme: Theme) {
     );
 }
 
+impl FocusTarget {
+    fn action_label(&self) -> &'static str {
+        match &self.action {
+            UiAction::ToggleWifi => "wifi",
+            UiAction::ToggleBluetooth => "bluetooth",
+            UiAction::ToggleDoNotDisturb => "do-not-disturb",
+            UiAction::ToggleRotationLock => "rotation",
+            UiAction::CycleOsk => "osk",
+            UiAction::ToggleMute => "mute",
+            UiAction::NetworkBack => "back",
+            UiAction::ConnectNetwork(_) => "network",
+            UiAction::SetBrightness(_) => "brightness",
+            UiAction::SetVolume(_) => "volume",
+            _ => "control",
+        }
+    }
+}
+
 fn paint_main(
     ui: &mut Ui,
     state: &ControlCenterState,
@@ -220,6 +233,7 @@ fn paint_main(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
 ) -> Vec<FocusTarget> {
     let layout = nekoland_shell::ui::ControlCenterMetrics::of(
         state.page,
@@ -227,7 +241,7 @@ fn paint_main(
         state.password_ssid.is_some(),
         state.density,
     );
-    let rects = layout.main_rects();
+    let rects = layout.main_rects_with_availability(state.rotation_available, state.touchscreen);
     let network = rect(rects.network);
     let dnd = rect(rects.dnd);
     let rotation = rect(rects.rotation);
@@ -267,11 +281,16 @@ fn paint_main(
         state.system.network.enabled,
         UiAction::ToggleWifi,
         UiAction::NetworkPage,
-        "wifi",
+        if state.system.network.enabled {
+            "wifi"
+        } else {
+            "wifi_off"
+        },
         metrics,
         theme,
         widgets,
         clicked,
+        icons,
     );
     if state.system.network.available {
         focus_targets.push(FocusTarget {
@@ -280,17 +299,20 @@ fn paint_main(
             action: UiAction::ToggleWifi,
         });
     }
-    widgets.push(Widget {
-        action: UiAction::NetworkPage,
-        action_label: "control-center.page".to_owned(),
-        text: "网络列表".to_owned(),
-        rect: network,
-        icon_rect: None,
-    });
     let bluetooth_row = Rect::from_min_size(
         Pos2::new(first_row.left(), first_row.top() + layout.row_height),
         first_row.size(),
     );
+    widgets.push(Widget {
+        action: UiAction::NetworkPage,
+        action_label: "control-center.page".to_owned(),
+        text: "网络列表".to_owned(),
+        rect: Rect::from_min_max(
+            Pos2::new(first_row.left() + 48.0, first_row.top()),
+            Pos2::new(first_row.right(), first_row.bottom()),
+        ),
+        icon_rect: None,
+    });
     let bluetooth_toggle = paint_network_row(
         ui,
         bluetooth_row,
@@ -304,11 +326,16 @@ fn paint_main(
         state.system.bluetooth.enabled,
         UiAction::ToggleBluetooth,
         UiAction::BluetoothPage,
-        "bluetooth",
+        if state.system.bluetooth.enabled {
+            "bluetooth"
+        } else {
+            "bluetooth_disabled"
+        },
         metrics,
         theme,
         widgets,
         clicked,
+        icons,
     );
     if state.system.bluetooth.available {
         focus_targets.push(FocusTarget {
@@ -325,10 +352,12 @@ fn paint_main(
         state.system.do_not_disturb,
         true,
         UiAction::ToggleDoNotDisturb,
+        "bedtime",
         metrics,
         theme,
         widgets,
         clicked,
+        icons,
     );
     focus_targets.push(FocusTarget {
         rect: dnd,
@@ -343,10 +372,12 @@ fn paint_main(
             state.rotation_locked,
             true,
             UiAction::ToggleRotationLock,
+            "screen_lock_rotation",
             metrics,
             theme,
             widgets,
             clicked,
+            icons,
         );
         focus_targets.push(FocusTarget {
             rect: rotation,
@@ -367,10 +398,12 @@ fn paint_main(
             state.osk_mode != OskMode::Never,
             true,
             UiAction::CycleOsk,
+            "keyboard",
             metrics,
             theme,
             widgets,
             clicked,
+            icons,
         );
         focus_targets.push(FocusTarget {
             rect: osk,
@@ -382,18 +415,21 @@ fn paint_main(
     paint_slider(
         ui,
         display,
-        "显示",
+        "亮度",
         state.system.backlight.percent,
         state.system.backlight.available,
         UiAction::SetBrightness(0),
         "brightness",
+        "light_mode",
         metrics,
         theme,
         widgets,
         clicked,
+        icons,
     );
-    let mute = Rect::from_min_size(
-        Pos2::new(sound.left() + 12.0, sound.center().y - 14.0),
+    let line_y = sound.top() + metrics.bar_font + 24.0;
+    let mute = Rect::from_center_size(
+        Pos2::new(sound.left() + 12.0 + 14.0, line_y),
         Vec2::splat(28.0),
     );
     let mute_hit = touch_target(mute, metrics.control_height, sound);
@@ -411,22 +447,23 @@ fn paint_main(
             theme.accent
         },
     );
-    ui.painter().text(
-        mute.center(),
-        Align2::CENTER_CENTER,
+    paint_centered_icon(
+        ui,
+        icons,
         if state.system.volume.muted {
-            "×"
+            "volume_off"
         } else {
-            "声"
+            "volume_up"
         },
-        FontId::proportional(13.0),
+        mute.center(),
+        18.0,
         if state.system.volume.muted {
             theme.text_2
         } else {
             theme.contrast_text()
         },
     );
-    if mute_response.clicked() {
+    if mute_response.clicked() && state.system.volume.available {
         clicked.push(UiAction::ToggleMute);
     }
     widgets.push(Widget {
@@ -434,7 +471,7 @@ fn paint_main(
         action_label: "control-center.mute".to_owned(),
         text: "静音".to_owned(),
         rect: mute,
-        icon_rect: None,
+        icon_rect: Some(Rect::from_center_size(mute.center(), Vec2::splat(18.0))),
     });
     if state.system.volume.available {
         focus_targets.push(FocusTarget {
@@ -443,21 +480,31 @@ fn paint_main(
             action: UiAction::ToggleMute,
         });
     }
-    let slider_rect = Rect::from_min_size(
-        Pos2::new(mute.right() + 12.0, sound.top() + 18.0),
-        Vec2::new(sound.right() - mute.right() - 24.0, 30.0),
+    let header = Rect::from_min_size(
+        Pos2::new(sound.left() + 12.0, sound.top() + 8.0),
+        Vec2::new(sound.width() - 24.0, metrics.bar_font + 4.0),
+    );
+    let slider_rect = Rect::from_center_size(
+        Pos2::new(
+            (mute.right() + 12.0 + sound.right() - 12.0) * 0.5,
+            sound.top() + metrics.bar_font + 24.0,
+        ),
+        Vec2::new(sound.right() - 12.0 - mute.right() - 12.0, 30.0),
     );
     paint_slider_rect(
         ui,
+        header,
         slider_rect,
         "声音",
         state.system.volume.percent,
         state.system.volume.available,
         "volume",
+        "volume_up",
         metrics,
         theme,
         widgets,
         clicked,
+        icons,
         |value| UiAction::SetVolume((value * 100.0).round() as u8),
     );
     focus_targets
@@ -470,6 +517,7 @@ fn paint_bluetooth(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
 ) -> Vec<FocusTarget> {
     let layout = nekoland_shell::ui::ControlCenterMetrics::of(
         state.page,
@@ -485,13 +533,7 @@ fn paint_bluetooth(
         Id::unique(("control-center", "bt-back")),
         Sense::click(),
     );
-    ui.painter().text(
-        Pos2::new(back.left() + 4.0, back.center().y),
-        Align2::LEFT_CENTER,
-        "‹",
-        FontId::proportional(24.0),
-        theme.text,
-    );
+    paint_centered_icon(ui, icons, "chevron_left", back.center(), 20.0, theme.text);
     if response.clicked() {
         clicked.push(UiAction::NetworkBack);
     }
@@ -576,6 +618,7 @@ fn paint_network(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
 ) -> Vec<FocusTarget> {
     let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
     let layout = nekoland_shell::ui::ControlCenterMetrics::of(
@@ -592,13 +635,7 @@ fn paint_network(
         Id::unique(("control-center", "back")),
         Sense::click(),
     );
-    ui.painter().text(
-        Pos2::new(back.left() + 4.0, back.center().y),
-        Align2::LEFT_CENTER,
-        "‹",
-        FontId::proportional(24.0),
-        theme.text,
-    );
+    paint_centered_icon(ui, icons, "chevron_left", back.center(), 20.0, theme.text);
     if back_response.clicked() {
         clicked.push(UiAction::NetworkBack);
     }
@@ -742,18 +779,43 @@ fn paint_network_row(
     enabled: bool,
     toggle_action: UiAction,
     page_action: UiAction,
-    _name: &str,
+    name: &'static str,
     metrics: Metrics,
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
 ) -> Rect {
     let toggle = Rect::from_min_size(
         Pos2::new(rect.left() + 6.0, rect.center().y - 18.0),
         Vec2::new(36.0, 36.0),
     );
     let toggle_hit = touch_target(toggle, metrics.control_height, rect);
-    paint_toggle(ui, toggle, enabled, available, theme);
+    ui.painter().circle_filled(
+        toggle.center(),
+        toggle.width() * 0.5,
+        if !available {
+            theme.surface_2
+        } else if enabled {
+            theme.accent
+        } else {
+            theme.surface_3
+        },
+    );
+    paint_centered_icon(
+        ui,
+        icons,
+        name,
+        toggle.center(),
+        22.0,
+        if available && enabled {
+            theme.contrast_text()
+        } else if available {
+            theme.text
+        } else {
+            theme.text_3
+        },
+    );
     let toggle_response = ui.interact(
         toggle_hit,
         Id::unique(("control-center-row-toggle", title)),
@@ -767,7 +829,7 @@ fn paint_network_row(
         action_label: "control-center.toggle".to_owned(),
         text: title.to_owned(),
         rect: toggle,
-        icon_rect: None,
+        icon_rect: Some(Rect::from_center_size(toggle.center(), Vec2::splat(20.0))),
     });
     let text_rect = Rect::from_min_max(
         Pos2::new(toggle.right() + 10.0, rect.top()),
@@ -816,33 +878,35 @@ fn paint_slider(
     available: bool,
     _action: UiAction,
     name: &'static str,
+    icon_name: &'static str,
     metrics: Metrics,
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
 ) {
-    let slider = Rect::from_min_size(
-        Pos2::new(
-            rect.left() + 12.0,
-            rect.top() + rect.height() * 0.5 + metrics.bar_font * 0.5,
-        ),
-        Vec2::new(
-            rect.width() - 24.0,
-            (rect.bottom() - metrics.panel_padding).max(0.0)
-                - (rect.top() + rect.height() * 0.5 + metrics.bar_font * 0.5),
-        ),
+    let header = Rect::from_min_size(
+        Pos2::new(rect.left() + 12.0, rect.top() + 8.0),
+        Vec2::new(rect.width() - 24.0, metrics.bar_font + 4.0),
+    );
+    let slider = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.top() + metrics.bar_font + 24.0),
+        Vec2::new(rect.width() - 24.0, 30.0),
     );
     paint_slider_rect(
         ui,
+        header,
         slider,
         label,
         value,
         available,
         name,
+        icon_name,
         metrics,
         theme,
         widgets,
         clicked,
+        icons,
         |value| UiAction::SetBrightness((value * 100.0).round() as u8),
     );
 }
@@ -850,20 +914,47 @@ fn paint_slider(
 #[allow(clippy::too_many_arguments)]
 fn paint_slider_rect(
     ui: &mut Ui,
+    header: Rect,
     rect: Rect,
     label: &str,
     value: f64,
     available: bool,
     name: &'static str,
+    icon_name: &'static str,
     metrics: Metrics,
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
     action: impl Fn(f32) -> UiAction,
 ) {
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(header.left() + 9.0, header.center().y),
+        Vec2::splat(16.0),
+    );
+    paint_centered_icon(
+        ui,
+        icons,
+        if icon_name == "volume_up" {
+            if value <= 0.0 {
+                "volume_off"
+            } else {
+                "volume_up"
+            }
+        } else {
+            icon_name
+        },
+        icon_rect.center(),
+        icon_rect.width(),
+        if available {
+            theme.text_2
+        } else {
+            theme.text_3
+        },
+    );
     ui.painter().text(
-        Pos2::new(rect.left(), rect.top() - 8.0),
-        Align2::LEFT_BOTTOM,
+        Pos2::new(icon_rect.right() + 6.0, header.center().y),
+        Align2::LEFT_CENTER,
         label,
         FontId::proportional(metrics.bar_font - 1.0),
         if available {
@@ -873,7 +964,7 @@ fn paint_slider_rect(
         },
     );
     let track = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.center().y + 4.0),
+        Pos2::new(rect.center().x, rect.center().y),
         Vec2::new(rect.width(), 6.0),
     );
     ui.painter().rect_filled(
@@ -918,8 +1009,8 @@ fn paint_slider_rect(
         action: action(value.clamp(0.0, 1.0) as f32),
         action_label: format!("control-center.slider.{name}"),
         text: label.to_owned(),
-        rect: track,
-        icon_rect: None,
+        rect: response.rect,
+        icon_rect: Some(icon_rect),
     });
 }
 
@@ -931,10 +1022,12 @@ fn toggle_tile(
     enabled: bool,
     available: bool,
     action: UiAction,
+    icon_name: &'static str,
     metrics: Metrics,
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
 ) {
     let response = ui.interact(
         rect,
@@ -952,10 +1045,14 @@ fn toggle_tile(
         FontId::proportional(metrics.bar_font - 1.0),
         if available { theme.text } else { theme.text_3 },
     );
-    let dot = Pos2::new(rect.left() + 18.0, rect.top() + 18.0);
-    ui.painter().circle_filled(
-        dot,
-        6.0,
+    let icon_center = Pos2::new(rect.left() + 18.0, rect.top() + 18.0);
+    let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(20.0));
+    paint_centered_icon(
+        ui,
+        icons,
+        icon_name,
+        icon_center,
+        20.0,
         if enabled && available {
             theme.accent
         } else {
@@ -967,7 +1064,7 @@ fn toggle_tile(
         action_label: "control-center.tile".to_owned(),
         text: label.to_owned(),
         rect,
-        icon_rect: None,
+        icon_rect: Some(icon_rect),
     });
     if response.clicked() && available {
         clicked.push(action);
@@ -999,6 +1096,25 @@ fn paint_toggle(ui: &mut Ui, rect: Rect, on: bool, available: bool, theme: Theme
 fn module(ui: &mut Ui, rect: Rect, theme: Theme) {
     ui.painter()
         .rect_filled(rect, CornerRadius::same(12), theme.surface_2);
+}
+
+fn paint_centered_icon(
+    ui: &mut Ui,
+    icons: &mut IconCache,
+    name: &'static str,
+    center: Pos2,
+    size: f32,
+    color: egui::Color32,
+) {
+    let pixels = (size * ui.ctx().pixels_per_point()).ceil().max(8.0) as u32;
+    if let Some(texture) = icons.texture(ui.ctx(), name, pixels) {
+        ui.painter().image(
+            texture,
+            Rect::from_center_size(center, Vec2::splat(size)),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            color,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1068,6 +1184,7 @@ mod tests {
                 view.height = layout.height;
                 let (widgets, _) =
                     crate::run_ui_frame(layout.width, layout.height, |ui, widgets, clicked| {
+                        let mut icons = IconCache::default();
                         paint_control_center(
                             ui,
                             &view,
@@ -1076,12 +1193,14 @@ mod tests {
                             widgets,
                             clicked,
                             false,
+                            &mut icons,
                         );
                     });
                 assert!(
                     widgets
                         .iter()
-                        .all(|widget| widget.rect.max.y <= layout.height + 0.01),
+                        .all(|widget| widget.icon_rect.unwrap_or(widget.rect).max.y
+                            <= layout.height + 0.01),
                     "{page:?}/{density:?}: controls escaped {height}: {widgets:?}",
                     height = layout.height
                 );
@@ -1142,6 +1261,7 @@ mod tests {
                 },
             );
             let mut widgets = Vec::new();
+            let mut icons = IconCache::default();
             let output = ctx.run_ui(input, |ui| {
                 paint_control_center(
                     ui,
@@ -1151,6 +1271,7 @@ mod tests {
                     &mut widgets,
                     &mut clicks,
                     false,
+                    &mut icons,
                 );
             });
             output.drop_without_applying_deltas();
@@ -1161,6 +1282,92 @@ mod tests {
                 .any(|action| matches!(action, UiAction::ToggleDoNotDisturb)),
             "tile was not clicked: {clicks:?}"
         );
+    }
+
+    #[test]
+    fn a_single_small_tile_spans_the_right_column() {
+        let layout = nekoland_shell::ui::ControlCenterMetrics::of(
+            QuickPage::Main,
+            0,
+            false,
+            Density::Comfortable,
+        );
+        let rects = layout.main_rects_with_availability(false, true);
+        assert_eq!(rects.osk.width, rects.dnd.width);
+        assert_eq!(rects.osk.x, rects.dnd.x);
+        assert_eq!((rects.rotation.width, rects.rotation.height), (0.0, 0.0));
+
+        let rects = layout.main_rects_with_availability(true, false);
+        assert_eq!(rects.rotation.width, rects.dnd.width);
+        assert_eq!(rects.rotation.x, rects.dnd.x);
+        assert_eq!((rects.osk.width, rects.osk.height), (0.0, 0.0));
+    }
+
+    #[test]
+    fn module_icons_have_geometry_and_follow_availability() {
+        let view = state();
+        let ctx = egui::Context::default();
+        let mut widgets = Vec::new();
+        let mut icons = IconCache::default();
+        let viewport = egui::ViewportId::from_hash_of("control-center-icons");
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(view.width, 280.0),
+            )),
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport,
+            egui::ViewportInfo {
+                inner_rect: input.screen_rect,
+                ..Default::default()
+            },
+        );
+        let output = ctx.run_ui(input, |ui| {
+            paint_control_center(
+                ui,
+                &view,
+                view.density,
+                Theme::resolve(&Default::default(), true),
+                &mut widgets,
+                &mut Vec::new(),
+                false,
+                &mut icons,
+            );
+        });
+        output.drop_without_applying_deltas();
+        for action in [
+            UiAction::ToggleWifi,
+            UiAction::ToggleBluetooth,
+            UiAction::ToggleDoNotDisturb,
+            UiAction::ToggleMute,
+            UiAction::SetBrightness(0),
+            UiAction::SetVolume(0),
+        ] {
+            let widget = widgets
+                .iter()
+                .find(|widget| widget.action == action)
+                .unwrap_or_else(|| panic!("missing widget for {action:?}"));
+            assert!(
+                widget.icon_rect.is_some(),
+                "missing icon rectangle for {action:?}"
+            );
+        }
+        let brightness = widgets
+            .iter()
+            .find(|widget| widget.text == "亮度")
+            .expect("brightness label");
+        let volume = widgets
+            .iter()
+            .find(|widget| widget.text == "声音")
+            .expect("volume label");
+        assert!(
+            brightness.rect.left() <= volume.rect.left() + 24.0,
+            "slider headers should share the module inset: {brightness:?} vs {volume:?}"
+        );
+        assert!(brightness.icon_rect.unwrap().center().x < brightness.rect.left() + 20.0);
     }
 
     fn key_actions(state: &ControlCenterState, events: &[egui::Event]) -> Vec<UiAction> {
@@ -1183,6 +1390,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        let mut icons = IconCache::default();
         let output = ctx.run_ui(input, |ui| {
             paint_control_center(
                 ui,
@@ -1192,6 +1400,7 @@ mod tests {
                 &mut Vec::new(),
                 &mut clicked,
                 false,
+                &mut icons,
             );
         });
         output.drop_without_applying_deltas();
@@ -1275,6 +1484,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        let mut icons = IconCache::default();
         let output = ctx.run_ui(input, |ui| {
             paint_control_center(
                 ui,
@@ -1284,6 +1494,7 @@ mod tests {
                 &mut Vec::new(),
                 &mut clicked,
                 false,
+                &mut icons,
             );
         });
         output.drop_without_applying_deltas();
@@ -1341,6 +1552,7 @@ mod tests {
                     ..Default::default()
                 },
             );
+            let mut icons = IconCache::default();
             let output = ctx.run_ui(input, |ui| {
                 paint_control_center(
                     ui,
@@ -1350,6 +1562,7 @@ mod tests {
                     &mut Vec::new(),
                     &mut clicked,
                     false,
+                    &mut icons,
                 );
             });
             output.drop_without_applying_deltas();

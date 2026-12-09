@@ -61,9 +61,10 @@ impl Shell {
         config: nekoland_config::Config,
         saved: crate::osk::OskState,
         user_layouts: Vec<crate::osk::OskLayout>,
+        clock_mode: crate::time::ClockMode,
     ) -> Self {
         let mut app = crate::shell_app();
-        app.insert_resource(FrameClock::default());
+        app.insert_resource(FrameClock::new(clock_mode));
         app.insert_resource(crate::ShellConfig(config.clone()));
         let now = app.world().resource::<FrameClock>().now;
         let active = app
@@ -566,6 +567,11 @@ impl Shell {
             ..TargetStates::default()
         };
         let rect = crate::geometry::Rect::from_size(size, at);
+        let client_size = if parented {
+            Size::new(0.0, 0.0)
+        } else {
+            Size::new(size.width.max(1.0), (size.height - title_height).max(1.0))
+        };
         {
             let mut entity_mut = self.app.world_mut().entity_mut(entity);
             entity_mut.insert((
@@ -573,7 +579,7 @@ impl Shell {
                 TargetRect(rect),
                 decoration,
                 LastConfigured {
-                    rect,
+                    size: client_size,
                     states,
                     decoration,
                     bounds,
@@ -590,11 +596,6 @@ impl Shell {
             .world_mut()
             .resource_mut::<crate::policy::LayoutRectDirty>()
             .0 = true;
-        let client_size = if parented {
-            Size::new(0.0, 0.0)
-        } else {
-            Size::new(size.width, (size.height - title_height).max(1.0))
-        };
         Some((client_size, bounds, at))
     }
 
@@ -1439,7 +1440,22 @@ mod tests {
             nekoland_config::Config::default(),
             crate::osk::OskState::default(),
             Vec::new(),
+            crate::time::ClockMode::Manual,
         )
+    }
+
+    #[test]
+    fn shell_keeps_the_requested_clock_mode() {
+        let shell = Shell::new(
+            nekoland_config::Config::default(),
+            crate::osk::OskState::default(),
+            Vec::new(),
+            crate::time::ClockMode::Real,
+        );
+        assert_eq!(
+            shell.world().resource::<FrameClock>().mode,
+            crate::time::ClockMode::Real
+        );
     }
 
     fn output_shell() -> (Shell, Entity) {

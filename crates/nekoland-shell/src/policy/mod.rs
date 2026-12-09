@@ -864,6 +864,7 @@ mod tests {
             crate::config::Config::default(),
             crate::osk::OskState::default(),
             Vec::new(),
+            crate::time::ClockMode::Manual,
         );
         let output = shell.spawn_output(
             crate::components::OutputInfo {
@@ -915,6 +916,7 @@ mod tests {
             crate::config::Config::default(),
             crate::osk::OskState::default(),
             Vec::new(),
+            crate::time::ClockMode::Manual,
         );
         let battery = shell
             .world()

@@ -16,6 +16,7 @@ const DEFAULT_NUMBERS: &str = include_str!("../assets/osk/numbers.toml");
 const DEFAULT_PHONE: &str = include_str!("../assets/osk/phone.toml");
 const DOUBLE_SHIFT_MS: u64 = 300;
 const FLOATING_WIDTH: f64 = 480.0;
+const FLOATING_MAX_ASPECT: f64 = 2.1;
 const GESTURE_EDGE: f64 = 16.0;
 const DRAG_BAR_HEIGHT: f64 = 32.0;
 const KEY_PADDING: f64 = 8.0;
@@ -94,6 +95,9 @@ pub struct OskKeyId {
 pub enum OskKeyAction {
     Char(String),
     Shift,
+    Control,
+    Alt,
+    Super,
     Backspace,
     Enter,
     Tab,
@@ -113,6 +117,9 @@ impl OskKeyAction {
     pub fn parse(text: &str) -> Self {
         match text {
             "shift" => Self::Shift,
+            "control" => Self::Control,
+            "alt" => Self::Alt,
+            "super" => Self::Super,
             "backspace" => Self::Backspace,
             "enter" => Self::Enter,
             "tab" => Self::Tab,
@@ -148,6 +155,10 @@ impl OskKeyAction {
             Self::Keysym(name) => Some(name),
             _ => None,
         }
+    }
+
+    pub fn is_modifier(&self) -> bool {
+        matches!(self, Self::Shift | Self::Control | Self::Alt | Self::Super)
     }
 }
 
@@ -195,18 +206,21 @@ impl KeySpec {
 
 fn default_label(key: &str) -> String {
     match key {
-        "shift" => "⇧".to_owned(),
-        "backspace" => "⌫".to_owned(),
-        "enter" => "⏎".to_owned(),
-        "tab" => "⇥".to_owned(),
+        "shift" => "Shift".to_owned(),
+        "control" => "Ctrl".to_owned(),
+        "alt" => "Alt".to_owned(),
+        "super" => "Super".to_owned(),
+        "backspace" => "退格".to_owned(),
+        "enter" => "回车".to_owned(),
+        "tab" => "Tab".to_owned(),
         "space" => "空格".to_owned(),
-        "left" => "←".to_owned(),
-        "right" => "→".to_owned(),
-        "up" => "↑".to_owned(),
-        "down" => "↓".to_owned(),
-        "escape" => "Esc".to_owned(),
+        "left" => "左".to_owned(),
+        "right" => "右".to_owned(),
+        "up" => "上".to_owned(),
+        "down" => "下".to_owned(),
+        "escape" => "Escape".to_owned(),
         "ime" => "中/英".to_owned(),
-        "hide" => "⌄".to_owned(),
+        "hide" => "收起".to_owned(),
         other if other.starts_with("layer:") => other.trim_start_matches("layer:").to_uppercase(),
         other if other.starts_with("keysym:") => other.trim_start_matches("keysym:").to_owned(),
         other => other.to_owned(),
@@ -337,6 +351,9 @@ pub struct Osk {
     pub layer: u8,
     pub shift: bool,
     pub caps_lock: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub super_key: bool,
     last_shift: Option<Duration>,
     pub pressed: Option<OskKeyId>,
     pub alternate: Option<AlternatePopup>,
@@ -382,6 +399,9 @@ impl Default for Osk {
             layer: 0,
             shift: false,
             caps_lock: false,
+            control: false,
+            alt: false,
+            super_key: false,
             last_shift: None,
             pressed: None,
             alternate: None,
@@ -447,6 +467,10 @@ impl Osk {
         } else {
             self.ime_name = name.to_owned();
         }
+    }
+
+    pub fn typed_modifiers(&self) -> OskModifiers {
+        self.modifier_state()
     }
 
     pub fn apply_config(&mut self, config: &nekoland_config::Config) {
@@ -710,7 +734,15 @@ impl Osk {
                     text
                 };
                 self.shift = false;
-                OskOutcome::Commit(commit)
+                let modifiers = self.modifier_state();
+                if modifiers.control || modifiers.alt || modifiers.super_key {
+                    OskOutcome::KeyboardShortcut {
+                        keysym: commit,
+                        modifiers,
+                    }
+                } else {
+                    OskOutcome::Commit(commit)
+                }
             }
             OskKeyAction::Shift => {
                 let double = self.last_shift.is_some_and(|last| {
@@ -724,6 +756,18 @@ impl Osk {
                 }
                 self.last_shift = Some(now);
                 OskOutcome::Nothing
+            }
+            OskKeyAction::Control => {
+                self.control = !self.control;
+                OskOutcome::ModifiersChanged(self.modifier_state())
+            }
+            OskKeyAction::Alt => {
+                self.alt = !self.alt;
+                OskOutcome::ModifiersChanged(self.modifier_state())
+            }
+            OskKeyAction::Super => {
+                self.super_key = !self.super_key;
+                OskOutcome::ModifiersChanged(self.modifier_state())
             }
             OskKeyAction::Layer(layer) => {
                 if let Some(index) = self.layout.layer_index(&layer) {
@@ -745,6 +789,16 @@ impl Osk {
         }
     }
 
+    pub fn modifier_state(&self) -> OskModifiers {
+        OskModifiers {
+            shift: self.shift,
+            control: self.control,
+            alt: self.alt,
+            super_key: self.super_key,
+            caps_lock: self.caps_lock,
+        }
+    }
+
     pub fn set_alternate_selected(&mut self, selected: usize) {
         if let Some(popup) = self.alternate.as_mut()
             && !popup.options.is_empty()
@@ -757,13 +811,27 @@ impl Osk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OskOutcome {
     Commit(String),
+    KeyboardShortcut {
+        keysym: String,
+        modifiers: OskModifiers,
+    },
     KeyTap(String),
     Ime,
     Candidate(usize),
     CandidatePagePrevious,
     CandidatePageNext,
     Hide,
+    ModifiersChanged(OskModifiers),
     Nothing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct OskModifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub super_key: bool,
+    pub caps_lock: bool,
 }
 
 fn apply_purpose(purpose: OskPurpose, text: String) -> String {
@@ -801,20 +869,23 @@ pub struct OskGeometry {
 
 pub fn keyboard_rect(screen: Rect, osk: &Osk) -> Rect {
     let landscape = screen.width >= screen.height;
-    let height = (screen.height
-        * if landscape {
-            osk.height_landscape
-        } else {
-            osk.height_portrait
-        })
-    .clamp(160.0, (screen.height - GESTURE_EDGE).max(160.0));
     let bottom = screen.y + screen.height - GESTURE_EDGE;
     match osk.form {
         OskForm::Docked | OskForm::Split => {
+            let height = (screen.height
+                * if landscape {
+                    osk.height_landscape
+                } else {
+                    osk.height_portrait
+                })
+            .clamp(160.0, (screen.height - GESTURE_EDGE).max(160.0));
             Rect::new(screen.x, bottom - height, screen.width, height)
         }
         OskForm::Floating => {
             let width = FLOATING_WIDTH.min(screen.width);
+            let height = (width / FLOATING_MAX_ASPECT)
+                .min((bottom - screen.y).max(160.0))
+                .max(160.0);
             let default_x = screen.x + (screen.width - width) * 0.5;
             let default_y = bottom - height;
             let (x, y) = osk.position.map_or((default_x, default_y), |position| {
@@ -980,6 +1051,7 @@ fn layout_rows(
     let row_gap = 5.0;
     let row_height =
         ((body.height - row_gap * (rows.saturating_sub(1)) as f64) / rows as f64).max(1.0);
+    let row_height = row_height.min(72.0);
     for (row_index, row) in layer.rows.iter().enumerate() {
         let (start, end) = match split {
             None => (0, row.len()),
@@ -1182,6 +1254,53 @@ mod tests {
     }
 
     #[test]
+    fn floating_keyboard_keeps_a_usable_aspect_and_key_shape() {
+        let osk = Osk::default();
+        let geometry = geometry(screen(), &osk);
+        assert!(geometry.keyboard.width / geometry.keyboard.height >= 1.8);
+        assert!(geometry.keys.iter().all(|key| key.rect.height <= 72.0));
+        assert!(
+            geometry
+                .keys
+                .iter()
+                .filter(|key| key.label.chars().count() == 1)
+                .all(|key| key.rect.width > key.rect.height * 0.55)
+        );
+    }
+
+    #[test]
+    fn base_layer_exposes_the_full_editing_key_set() {
+        let mut osk = Osk::default();
+        osk.set_form(OskForm::Docked);
+        let geometry = geometry(screen(), &osk);
+        for label in [
+            "Escape", "Tab", "Ctrl", "Alt", "Super", "左", "右", "上", "下",
+        ] {
+            assert!(
+                geometry.keys.iter().any(|key| key.label == label),
+                "missing {label} in the wide base layer"
+            );
+        }
+        assert!(matches!(
+            osk.release_key(
+                OskKeyId {
+                    layer: 0,
+                    row: 4,
+                    column: geometry
+                        .keys
+                        .iter()
+                        .find(|key| key.label == "Ctrl")
+                        .expect("ctrl key")
+                        .id
+                        .column,
+                },
+                Duration::ZERO
+            ),
+            OskOutcome::ModifiersChanged(_)
+        ));
+    }
+
+    #[test]
     fn docked_keyboard_spans_the_output_and_stops_above_the_gesture_edge() {
         let mut osk = Osk::default();
         osk.set_form(OskForm::Docked);
@@ -1193,8 +1312,8 @@ mod tests {
             screen().height - GESTURE_EDGE
         );
         assert_eq!(geometry.panels, vec![geometry.keyboard]);
-        assert!(geometry.keys.iter().any(|key| key.label == "⇥"));
-        assert!(geometry.keys.iter().any(|key| key.label == "←"));
+        assert!(geometry.keys.iter().any(|key| key.label == "Tab"));
+        assert!(geometry.keys.iter().any(|key| key.label == "左"));
     }
 
     #[test]

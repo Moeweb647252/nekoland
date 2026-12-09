@@ -46,7 +46,7 @@ size = "auto"
 icon_theme = ""
 wallpaper = ""
 wallpaper_color = "#202124"
-clock_format = "%-m月%-d日 %a %H:%M"
+clock_format = "%-m月%-d日 %A %H:%M"
 
 [osk]
 mode = "auto"

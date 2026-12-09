@@ -8,7 +8,7 @@ use nekoland_shell::{
     ui::Density,
 };
 
-use crate::{Metrics, Theme, Widget};
+use crate::{IconCache, Metrics, Theme, Widget};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OskView {
@@ -27,6 +27,7 @@ pub struct OskView {
     pub candidates: Vec<String>,
     pub candidate_selected: i32,
     pub ime_name: String,
+    pub modifiers: nekoland_shell::osk::OskModifiers,
     pub sensitive: bool,
 }
 
@@ -64,7 +65,25 @@ impl Hash for OskView {
         self.candidates.hash(state);
         self.candidate_selected.hash(state);
         self.ime_name.hash(state);
+        self.modifiers.hash(state);
         self.sensitive.hash(state);
+    }
+}
+
+impl OskView {
+    pub fn ime_label(&self) -> String {
+        let name = self.ime_name.trim();
+        if name.is_empty() {
+            return String::new();
+        }
+        let lowered = name.to_lowercase();
+        if lowered.contains("pinyin") || lowered.contains("拼音") {
+            "拼音".to_owned()
+        } else if lowered.contains("english") || lowered.contains("keyboard - english") {
+            "英文".to_owned()
+        } else {
+            name.to_owned()
+        }
     }
 }
 
@@ -82,6 +101,7 @@ pub fn paint_osk(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     _clicked: &mut Vec<UiAction>,
+    icons: &mut IconCache,
 ) {
     let metrics = Metrics::of(density);
     for panel in &view.panels {
@@ -109,17 +129,18 @@ pub fn paint_osk(
     });
 
     let form_button = to_egui(view.form_button);
-    ui.painter().text(
+    paint_osk_icon(
+        ui,
+        icons,
+        "more_horiz",
         form_button.center(),
-        Align2::CENTER_CENTER,
-        "⋯",
-        FontId::proportional(metrics.bar_font + 4.0),
+        14.0,
         theme.text_2,
     );
     widgets.push(Widget {
         action: UiAction::OskFormMenu,
         action_label: "osk.form-menu".to_owned(),
-        text: "⋯".to_owned(),
+        text: "键盘形态".to_owned(),
         rect: form_button,
         icon_rect: None,
     });
@@ -129,10 +150,21 @@ pub fn paint_osk(
         ui.painter()
             .rect_filled(candidate, CornerRadius::same(8), theme.surface_2);
         let mut x = candidate.left() + 8.0;
+        let ime_label = view.ime_label();
+        let ime_width = if ime_label.is_empty() {
+            0.0
+        } else {
+            (ime_label.chars().count() as f32 * (metrics.bar_font - 2.0) * 0.9 + 16.0)
+                .min(candidate.width() * 0.45)
+        };
+        let candidate_right = candidate.right() - 10.0 - ime_width;
         for (index, item) in view.candidates.iter().take(8).enumerate() {
             let width = (item.chars().count() as f32 * metrics.bar_font * 0.8 + 18.0).max(32.0);
             let rect =
                 Rect::from_min_size(Pos2::new(x, candidate.top() + 4.0), Vec2::new(width, 32.0));
+            if rect.right() > candidate_right {
+                break;
+            }
             if index as i32 == view.candidate_selected {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(6), theme.accent);
@@ -156,15 +188,15 @@ pub fn paint_osk(
                 icon_rect: None,
             });
             x += width + 4.0;
-            if x > candidate.right() - 32.0 {
+            if x > candidate_right {
                 break;
             }
         }
-        if !view.ime_name.is_empty() {
+        if !ime_label.is_empty() {
             ui.painter().text(
                 Pos2::new(candidate.right() - 10.0, candidate.center().y),
                 Align2::RIGHT_CENTER,
-                &view.ime_name,
+                ime_label,
                 FontId::proportional(metrics.bar_font - 2.0),
                 theme.text_2,
             );
@@ -174,26 +206,49 @@ pub fn paint_osk(
     for key in &view.keys {
         let rect = to_egui(key.rect);
         let pressed = view.pressed == Some(key.id) || key.pressed;
+        let active = pressed
+            || match key.label.as_str() {
+                "Shift" => view.modifiers.shift,
+                "Ctrl" => view.modifiers.control,
+                "Alt" => view.modifiers.alt,
+                "Super" => view.modifiers.super_key,
+                _ => false,
+            };
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(8),
-            if pressed {
+            if active {
                 theme.accent
             } else {
                 theme.surface_3
             },
         );
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            &key.label,
-            FontId::proportional(metrics.bar_font),
-            if pressed {
-                theme.contrast_text()
-            } else {
-                theme.text
-            },
-        );
+        if let Some(name) = key_icon(&key.label) {
+            paint_osk_icon(
+                ui,
+                icons,
+                name,
+                rect.center(),
+                (rect.height() * 0.32).clamp(16.0, 26.0),
+                if active {
+                    theme.contrast_text()
+                } else {
+                    theme.text
+                },
+            );
+        } else {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                &key.label,
+                FontId::proportional(metrics.bar_font),
+                if active {
+                    theme.contrast_text()
+                } else {
+                    theme.text
+                },
+            );
+        }
         widgets.push(Widget {
             action: UiAction::OskKey(key.id),
             action_label: "osk.key".to_owned(),
@@ -301,6 +356,43 @@ fn form_label(form: OskForm) -> &'static str {
     }
 }
 
+fn key_icon(label: &str) -> Option<&'static str> {
+    match label {
+        "退格" => Some("backspace"),
+        "回车" => Some("keyboard_return"),
+        "Shift" => Some("shift"),
+        "Tab" => Some("tab"),
+        "Escape" => Some("escape"),
+        "Letters" | "letters" => Some("text_fields"),
+        "Symbols" => Some("numbers"),
+        "左" => Some("arrow_left"),
+        "右" => Some("arrow_right"),
+        "上" => Some("arrow_up"),
+        "下" => Some("arrow_down"),
+        "收起" => Some("keyboard_hide"),
+        _ => None,
+    }
+}
+
+fn paint_osk_icon(
+    ui: &mut Ui,
+    icons: &mut IconCache,
+    name: &'static str,
+    center: Pos2,
+    size: f32,
+    color: egui::Color32,
+) {
+    let pixels = (size * ui.ctx().pixels_per_point()).ceil().max(8.0) as u32;
+    if let Some(texture) = icons.texture(ui.ctx(), name, pixels) {
+        ui.painter().image(
+            texture,
+            Rect::from_center_size(center, Vec2::splat(size)),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            color,
+        );
+    }
+}
+
 fn to_egui(rect: ShellRect) -> Rect {
     Rect::from_min_size(
         Pos2::new(rect.x as f32, rect.y as f32),
@@ -364,6 +456,7 @@ mod tests {
             candidates: Vec::new(),
             candidate_selected: -1,
             ime_name: String::new(),
+            modifiers: Default::default(),
             sensitive: false,
         }
     }
@@ -394,6 +487,7 @@ mod tests {
             ..Default::default()
         };
         let output = ctx.run_ui(input, |ui| {
+            let mut icons = IconCache::default();
             paint_osk(
                 ui,
                 view,
@@ -401,6 +495,7 @@ mod tests {
                 Theme::resolve(&Default::default(), true),
                 &mut widgets,
                 &mut clicked,
+                &mut icons,
             );
         });
         output.drop_without_applying_deltas();
@@ -469,5 +564,32 @@ mod tests {
         for label in ["浮动", "停靠", "分离"] {
             assert!(widgets.iter().any(|widget| widget.text == label));
         }
+    }
+
+    #[test]
+    fn function_keys_use_bundled_icons_instead_of_glyph_fallbacks() {
+        for (label, icon) in [
+            ("退格", "backspace"),
+            ("回车", "keyboard_return"),
+            ("Shift", "shift"),
+            ("Tab", "tab"),
+            ("Escape", "escape"),
+            ("Letters", "text_fields"),
+            ("左", "arrow_left"),
+        ] {
+            assert_eq!(key_icon(label), Some(icon), "{label} must use {icon}");
+            assert!(crate::icons::svg(icon).is_some(), "{icon}.svg is missing");
+        }
+    }
+
+    #[test]
+    fn ime_names_are_localized_for_the_candidate_bar() {
+        let mut state = view(OskForm::Docked, false);
+        state.ime_name = "Keyboard - English (US)".to_owned();
+        assert_eq!(state.ime_label(), "英文");
+        state.ime_name = "拼音".to_owned();
+        assert_eq!(state.ime_label(), "拼音");
+        state.ime_name = "mozc".to_owned();
+        assert_eq!(state.ime_label(), "mozc");
     }
 }

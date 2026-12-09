@@ -238,19 +238,69 @@ pub(super) fn format_duration(duration: Duration) -> String {
 }
 
 fn top_bar_clock(state: &Nekoland, config: &nekoland_shell::config::Config) -> String {
-    if let Some(clock) = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::time::FrameClock>()
-        && clock.mode == nekoland_shell::time::ClockMode::Manual
-    {
+    if state.clock.kind == crate::cli::ClockKind::Manual {
         let timestamp = jiff::Zoned::UNIX_EPOCH
-            + jiff::SignedDuration::from_secs(clock.now.as_secs().min(i64::MAX as u64) as i64);
-        timestamp.strftime(&config.ui.clock_format).to_string()
+            + jiff::SignedDuration::from_secs(
+                state.clock_now().as_secs().min(i64::MAX as u64) as i64
+            );
+        format_clock(&timestamp, &config.ui.clock_format)
     } else {
-        jiff::Zoned::now()
-            .strftime(&config.ui.clock_format)
-            .to_string()
+        format_clock(
+            &minute_precision(jiff::Zoned::now()),
+            &config.ui.clock_format,
+        )
+    }
+}
+
+fn minute_precision(timestamp: jiff::Zoned) -> jiff::Zoned {
+    timestamp
+        .with()
+        .second(0)
+        .millisecond(0)
+        .microsecond(0)
+        .nanosecond(0)
+        .build()
+        .unwrap_or(timestamp)
+}
+
+fn format_clock(timestamp: &jiff::Zoned, format: &str) -> String {
+    let english = timestamp.strftime("%a").to_string();
+    let full = timestamp.strftime("%A").to_string();
+    let (weekday, weekday_full) = match english.as_str() {
+        "Mon" => ("周一", "星期一"),
+        "Tue" => ("周二", "星期二"),
+        "Wed" => ("周三", "星期三"),
+        "Thu" => ("周四", "星期四"),
+        "Fri" => ("周五", "星期五"),
+        "Sat" => ("周六", "星期六"),
+        "Sun" => ("周日", "星期日"),
+        _ => return timestamp.strftime(format).to_string(),
+    };
+    timestamp
+        .strftime(format)
+        .to_string()
+        .replace(&full, weekday_full)
+        .replace(&english, weekday)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_clock;
+
+    #[test]
+    fn clock_weekdays_are_localized_for_both_strftime_directives() {
+        let timestamp = jiff::civil::date(2026, 12, 10)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .expect("UTC date");
+        assert_eq!(
+            format_clock(&timestamp, "%-m月%-d日 %a %H:%M"),
+            "12月10日 周四 12:00"
+        );
+        assert_eq!(
+            format_clock(&timestamp, "%-m月%-d日 %A %H:%M"),
+            "12月10日 星期四 12:00"
+        );
     }
 }
 

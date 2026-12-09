@@ -355,7 +355,12 @@ impl Nekoland {
         let user_layouts = crate::osk_state::load_user_layouts()
             .into_values()
             .collect();
-        let mut shell = nekoland_shell::Shell::new(config.clone(), saved_osk, user_layouts);
+        let clock_mode = match options.clock {
+            ClockKind::Real => nekoland_shell::time::ClockMode::Real,
+            ClockKind::Manual => nekoland_shell::time::ClockMode::Manual,
+        };
+        let mut shell =
+            nekoland_shell::Shell::new(config.clone(), saved_osk, user_layouts, clock_mode);
 
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)

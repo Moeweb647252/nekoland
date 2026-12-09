@@ -10,6 +10,7 @@ fn make_shell() -> (Shell, bevy_ecs::entity::Entity, bevy_ecs::entity::Entity) {
         nekoland_config::Config::default(),
         nekoland_shell::osk::OskState::default(),
         Vec::new(),
+        nekoland_shell::time::ClockMode::Manual,
     );
     let output = shell.spawn_output(
         OutputInfo {

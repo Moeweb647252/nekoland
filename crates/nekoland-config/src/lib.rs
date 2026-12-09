@@ -313,7 +313,7 @@ impl Default for UiConfig {
             icon_theme: String::new(),
             wallpaper: PathBuf::new(),
             wallpaper_color: "#202124".to_owned(),
-            clock_format: "%-m月%-d日 %a %H:%M".to_owned(),
+            clock_format: "%-m月%-d日 %A %H:%M".to_owned(),
             size: UiSize::Auto,
         }
     }

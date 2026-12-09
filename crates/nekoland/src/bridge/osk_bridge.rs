@@ -63,6 +63,16 @@ fn apply_internal_osk_outcome(
                 edit_internal_field(state, InternalEdit::Backspace);
                 return true;
             }
+            OskOutcome::KeyboardShortcut { keysym, modifiers }
+                if modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.super_key
+                    && keysym.eq_ignore_ascii_case("v") =>
+            {
+                return false;
+            }
+            OskOutcome::KeyboardShortcut { .. } => return false,
+            OskOutcome::ModifiersChanged(_) => return true,
             _ => {}
         }
     }
@@ -95,6 +105,22 @@ fn apply_fcitx_osk_outcome(
                 if keysym != smithay::input::keyboard::Keysym::new(0) {
                     send_fcitx_keysym(state, keysym);
                 }
+                return true;
+            }
+            OskOutcome::KeyboardShortcut {
+                keysym,
+                modifiers: _,
+            } => {
+                if let Some(ch) = keysym.chars().next()
+                    && keysym.chars().count() == 1
+                {
+                    apply_osk_modifiers(state, self_modifiers(outcome));
+                    send_fcitx_keysym(state, smithay::input::keyboard::Keysym::from_char(ch));
+                }
+                return true;
+            }
+            OskOutcome::ModifiersChanged(_) => {
+                apply_osk_modifiers(state, self_modifiers(outcome));
                 return true;
             }
             OskOutcome::Ime => {
@@ -137,6 +163,23 @@ fn apply_direct_osk_outcome(state: &mut Nekoland, outcome: nekoland_shell::osk::
         OskOutcome::KeyTap(name) => {
             inject_keysym_name(state, &name);
         }
+        OskOutcome::KeyboardShortcut { keysym, modifiers } => {
+            apply_osk_modifiers(state, modifiers);
+            if keysym.chars().count() == 1
+                && let Some(ch) = keysym.chars().next()
+            {
+                crate::bridge::app::inject_keysym(
+                    state,
+                    smithay::input::keyboard::Keysym::from_char(ch),
+                );
+            } else {
+                inject_keysym_name(state, &keysym);
+            }
+            clear_osk_modifiers(state);
+        }
+        OskOutcome::ModifiersChanged(modifiers) => {
+            apply_osk_modifiers(state, modifiers);
+        }
         OskOutcome::Ime => {
             crate::dbus::send(
                 state,
@@ -166,6 +209,42 @@ fn apply_direct_osk_outcome(state: &mut Nekoland, outcome: nekoland_shell::osk::
         OskOutcome::Hide => {}
         OskOutcome::Nothing => {}
     }
+}
+
+fn self_modifiers(outcome: &nekoland_shell::osk::OskOutcome) -> nekoland_shell::osk::OskModifiers {
+    match outcome {
+        nekoland_shell::osk::OskOutcome::KeyboardShortcut { modifiers, .. }
+        | nekoland_shell::osk::OskOutcome::ModifiersChanged(modifiers) => *modifiers,
+        _ => Default::default(),
+    }
+}
+
+fn apply_osk_modifiers(state: &mut Nekoland, modifiers: nekoland_shell::osk::OskModifiers) {
+    let Some(keyboard) = state.seat.get_keyboard() else {
+        return;
+    };
+    let mut current = keyboard.modifier_state();
+    current.ctrl = modifiers.control;
+    current.alt = modifiers.alt;
+    current.logo = modifiers.super_key;
+    current.shift = modifiers.shift;
+    current.caps_lock = modifiers.caps_lock;
+    keyboard.set_modifier_state(current);
+    keyboard.advertise_modifier_state(state);
+}
+
+fn clear_osk_modifiers(state: &mut Nekoland) {
+    let Some(keyboard) = state.seat.get_keyboard() else {
+        return;
+    };
+    let mut current = keyboard.modifier_state();
+    current.ctrl = false;
+    current.alt = false;
+    current.logo = false;
+    current.shift = false;
+    current.caps_lock = false;
+    keyboard.set_modifier_state(current);
+    keyboard.advertise_modifier_state(state);
 }
 
 pub(super) fn send_fcitx_keysym(state: &mut Nekoland, keysym: smithay::input::keyboard::Keysym) {
