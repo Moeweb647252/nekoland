@@ -270,14 +270,25 @@ impl UiRuntime {
     }
 
     fn prune_surfaces(&mut self, world: &bevy_ecs::prelude::World) {
-        let valid: std::collections::HashSet<Entity> = world
-            .try_query::<(Entity, &UiSurface)>()
-            .map(|mut query| query.iter(world).map(|(entity, _)| entity).collect())
-            .unwrap_or_default();
-        self.surfaces.retain(|entity, _| valid.contains(entity));
-        self.ui_touches.retain(|entity, _| valid.contains(entity));
-        self.surface_by_kind
-            .retain(|_, entity| valid.contains(entity));
+        let UiRuntime {
+            surfaces,
+            ui_touches,
+            surface_by_kind,
+            outputs,
+            ..
+        } = self;
+        surfaces.retain(|entity, surface| {
+            let keep = world.get::<UiSurface>(*entity).is_some();
+            if !keep
+                && let SurfaceKind::TitleBar(window) = surface.key.kind
+                && let Some(output_ui) = outputs.get_mut(&surface.output)
+            {
+                output_ui.release_title_bar(window);
+            }
+            keep
+        });
+        ui_touches.retain(|entity, _| surfaces.contains_key(entity));
+        surface_by_kind.retain(|_, entity| surfaces.contains_key(entity));
     }
 
     pub fn surface(&self, entity: Entity) -> Option<&SurfaceRuntime> {

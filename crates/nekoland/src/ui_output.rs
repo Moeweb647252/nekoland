@@ -1,9 +1,13 @@
 //! Per-output egui context shared by every compositor-drawn surface.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
+use bevy_ecs::prelude::Entity;
 use egui::{ClippedPrimitive, Pos2, RawInput, Rect, TexturesDelta, Vec2, ViewportId, ViewportInfo};
-use nekoland_shell::{UiAction, ui::Density};
+use nekoland_shell::{
+    UiAction,
+    ui::{Density, SurfaceKind},
+};
 
 use crate::{ui_renderer::UiPainter, ui_runtime::SurfaceKey};
 
@@ -47,6 +51,11 @@ pub struct OutputUi {
     time: f64,
     gl_max_texture_side: usize,
     max_texture_side: usize,
+    title_bar_slots: HashMap<Entity, u32>,
+    free_title_bar_slots: Vec<u32>,
+    next_title_bar_slot: u32,
+    #[cfg(test)]
+    last_viewport_count: usize,
 }
 
 impl OutputUi {
@@ -65,6 +74,33 @@ impl OutputUi {
             time: 0.0,
             gl_max_texture_side,
             max_texture_side,
+            title_bar_slots: HashMap::new(),
+            free_title_bar_slots: Vec::new(),
+            next_title_bar_slot: 0,
+            #[cfg(test)]
+            last_viewport_count: 0,
+        }
+    }
+
+    pub fn release_title_bar(&mut self, window: Entity) {
+        if let Some(slot) = self.title_bar_slots.remove(&window) {
+            self.free_title_bar_slots.push(slot);
+        }
+    }
+
+    fn viewport_id_for(&mut self, key: SurfaceKey) -> ViewportId {
+        match key.kind {
+            SurfaceKind::TitleBar(window) => {
+                let slot = *self.title_bar_slots.entry(window).or_insert_with(|| {
+                    self.free_title_bar_slots.pop().unwrap_or_else(|| {
+                        let slot = self.next_title_bar_slot;
+                        self.next_title_bar_slot = self.next_title_bar_slot.saturating_add(1);
+                        slot
+                    })
+                });
+                ViewportId::from_hash_of(("title-bar-slot", key.output, slot))
+            }
+            _ => ViewportId::from_hash_of(key),
         }
     }
 
@@ -98,6 +134,10 @@ impl OutputUi {
             time: 0.0,
             gl_max_texture_side: MAX_UI_ATLAS_SIDE,
             max_texture_side: MAX_UI_ATLAS_SIDE,
+            title_bar_slots: HashMap::new(),
+            free_title_bar_slots: Vec::new(),
+            next_title_bar_slot: 0,
+            last_viewport_count: 0,
         }
     }
 
@@ -164,8 +204,9 @@ impl OutputUi {
             bool,
         ),
     ) -> (PaintResult, Vec<UiAction>) {
+        let viewport = self.viewport_id_for(key);
         self.run_at(
-            ViewportId::from_hash_of(key),
+            viewport,
             size,
             density,
             theme,
@@ -232,6 +273,10 @@ impl OutputUi {
             )
         });
         self.icons = icons;
+        #[cfg(test)]
+        {
+            self.last_viewport_count = out.viewport_output.len();
+        }
         let repaint_delay = out
             .viewport_output
             .get(&viewport)
@@ -713,5 +758,43 @@ mod tests {
         assert_eq!(clamp_ui_atlas_side(16_384, 2), 512);
         assert_eq!(clamp_ui_atlas_side(1024, 8), 1024);
         assert_eq!(clamp_ui_atlas_side(256, 8), 512);
+    }
+
+    #[test]
+    fn closed_title_bars_reuse_pooled_egui_viewports_without_leaking() {
+        let mut world = bevy_ecs::prelude::World::new();
+        let output_entity = world.spawn_empty().id();
+        let mut output = OutputUi::new_without_painter();
+        let theme = nekoland_ui::Theme::resolve(&Default::default(), true);
+
+        for index in 0..80 {
+            let window = world.spawn_empty().id();
+            let key = SurfaceKey {
+                output: output_entity,
+                kind: SurfaceKind::TitleBar(window),
+            };
+            let view = nekoland_ui::TitleBarView {
+                window,
+                width: 400.0,
+                height: 36.0,
+                title: format!("Window {index}"),
+                icon: None,
+                icon_path: None,
+                focused: true,
+                maximized: false,
+            };
+            let mut events = Vec::new();
+            let (mut paint, _) =
+                output.title_bar(key, &view, Density::Comfortable, theme, 1.0, &mut events);
+            paint.textures_delta.clear();
+            output.release_title_bar(window);
+        }
+
+        // ROOT (implicit in egui) + 1 reused title bar slot = at most 2 viewports, never 80+.
+        assert!(
+            output.last_viewport_count <= 2,
+            "closing 80 title bars leaked {} egui viewports",
+            output.last_viewport_count,
+        );
     }
 }
