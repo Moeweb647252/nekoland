@@ -11,7 +11,9 @@ const NM_DEVICE_PATH: &str = "/org/freedesktop/NetworkManager/Devices/1";
 const NM_AP_PATH: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
 const SENSOR_PATH: &str = "/net/hadess/SensorProxy";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
-const LOGIND_SESSION: &str = "/org/freedesktop/login1/session/auto";
+const LOGIND_AUTO_SESSION: &str = "/org/freedesktop/login1/session/auto";
+const LOGIND_LOCAL_SESSION: &str = "/org/freedesktop/login1/session/_31";
+const LOGIND_REMOTE_SESSION: &str = "/org/freedesktop/login1/session/_33";
 const CONTROL_PATH: &str = "/net/nekoland/TestControl";
 const FCITX_PATH: &str = "/controller";
 
@@ -43,6 +45,7 @@ struct MockState {
     suspended: bool,
     powered_off: bool,
     rebooted: bool,
+    terminated_session: Option<String>,
     last_wifi_ssid: Option<String>,
     last_wifi_password: Option<String>,
     current_ime: String,
@@ -65,6 +68,7 @@ impl Default for MockState {
             suspended: false,
             powered_off: false,
             rebooted: false,
+            terminated_session: None,
             last_wifi_ssid: None,
             last_wifi_password: None,
             current_ime: "pinyin".to_owned(),
@@ -310,6 +314,41 @@ struct LoginManager(Shared);
 
 #[interface(name = "org.freedesktop.login1.Manager")]
 impl LoginManager {
+    #[zbus(name = "GetSession")]
+    async fn get_session(&self, id: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+        if id == "1" {
+            return Ok(OwnedObjectPath::try_from(LOGIND_LOCAL_SESSION).unwrap());
+        }
+        Err(zbus::fdo::Error::UnknownObject(
+            "unknown session".to_owned(),
+        ))
+    }
+
+    #[zbus(name = "ListSessions")]
+    async fn list_sessions(&self) -> Vec<(String, u32, String, String, OwnedObjectPath)> {
+        vec![
+            (
+                "1".to_owned(),
+                unsafe { libc::getuid() },
+                "misaka".to_owned(),
+                "seat0".to_owned(),
+                OwnedObjectPath::try_from(LOGIND_LOCAL_SESSION).unwrap(),
+            ),
+            (
+                "3".to_owned(),
+                1000,
+                "misaka".to_owned(),
+                String::new(),
+                OwnedObjectPath::try_from(LOGIND_REMOTE_SESSION).unwrap(),
+            ),
+        ]
+    }
+
+    #[zbus(name = "TerminateSession")]
+    async fn terminate_session(&self, id: String) {
+        self.0.0.lock().unwrap().terminated_session = Some(id);
+    }
+
     async fn suspend(&self, _interactive: bool) {
         self.0.0.lock().unwrap().suspended = true;
     }
@@ -327,6 +366,26 @@ struct LoginSession(Shared);
 
 #[interface(name = "org.freedesktop.login1.Session")]
 impl LoginSession {
+    #[zbus(property)]
+    fn seat(&self) -> String {
+        "seat0".to_owned()
+    }
+
+    #[zbus(property)]
+    fn class(&self) -> String {
+        "user".to_owned()
+    }
+
+    #[zbus(property)]
+    fn remote(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn active(&self) -> bool {
+        true
+    }
+
     async fn set_brightness(&self, _subsystem: String, _name: String, brightness: u32) {
         self.0.0.lock().unwrap().brightness = brightness;
     }
@@ -503,6 +562,16 @@ impl Control {
         self.0.0.lock().unwrap().rebooted
     }
 
+    fn terminated_session(&self) -> String {
+        self.0
+            .0
+            .lock()
+            .unwrap()
+            .terminated_session
+            .clone()
+            .unwrap_or_default()
+    }
+
     fn accelerometer_claimed(&self) -> bool {
         self.0.0.lock().unwrap().accelerometer_claimed
     }
@@ -582,7 +651,8 @@ fn main() -> anyhow::Result<()> {
             .serve_at("/org/bluez/hci0", BluetoothAdapter(shared.clone()))
             .serve_at(SENSOR_PATH, SensorProxy(shared.clone()))
             .serve_at(LOGIND_PATH, LoginManager(shared.clone()))
-            .serve_at(LOGIND_SESSION, LoginSession(shared.clone()))
+            .serve_at(LOGIND_AUTO_SESSION, LoginSession(shared.clone()))
+            .serve_at(LOGIND_LOCAL_SESSION, LoginSession(shared.clone()))
             .serve_at(FCITX_PATH, FcitxController(shared.clone()))
             .serve_at(CONTROL_PATH, Control(shared))
             .build()

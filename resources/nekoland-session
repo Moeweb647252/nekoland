@@ -5,6 +5,9 @@
 # Ported from niri's resources/niri-session (only the systemd branch).
 # niri is licensed under GPL-3.0.
 
+exec >>/tmp/nekoland-session.log 2>&1
+set -x
+
 # Re-run through the login shell so variables set in profile files reach the
 # session.
 if [ -n "$SHELL" ] &&
@@ -23,28 +26,38 @@ if ! hash systemctl >/dev/null 2>&1; then
     exit 1
 fi
 
-# Make sure there's no already running session.
-if systemctl --user -q is-active nekoland.service; then
-    echo 'A nekoland session is already running.'
-    exit 1
-fi
-
 # Reset failed state of all user units.
 systemctl --user reset-failed
 
-# Import the whole login environment. Among other things this carries
-# XDG_SESSION_ID, which nekoland uses to find its logind session from inside
-# the user manager.
-if hash dbus-update-activation-environment 2>/dev/null; then
-    # --systemd also updates the systemd user environment.
-    dbus-update-activation-environment --systemd --all
-else
-    systemctl --user import-environment
+# Resolve the session logind assigned to this script instead of trusting the
+# stale XDG_SESSION_ID that --all can carry over from a previous login.
+echo "XDG_SESSION_ID=$XDG_SESSION_ID"
+loginctl show-session "$XDG_SESSION_ID" \
+    -p Id -p User -p Seat -p TTY -p Class -p Active -p Remote 2>&1
+
+if [ -z "$XDG_SESSION_ID" ] ||
+   ! loginctl show-session "$XDG_SESSION_ID" -p Id >/dev/null 2>&1; then
+    echo 'nekoland-session has no live logind session; refusing to start.'
+    exit 1
 fi
 
-# Start nekoland and wait for it to terminate. This process stays in the
-# login session and keeps it alive meanwhile.
-systemctl --user --wait start nekoland.service
+if hash dbus-update-activation-environment 2>/dev/null; then
+    dbus-update-activation-environment --systemd \
+        XDG_SESSION_ID XDG_SESSION_TYPE XDG_SEAT XDG_VTNR
+else
+    systemctl --user import-environment \
+        XDG_SESSION_ID XDG_SESSION_TYPE XDG_SEAT XDG_VTNR
+fi
+
+systemctl --user set-environment XDG_SESSION_ID="$XDG_SESSION_ID"
+systemctl --user set-environment XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
+systemctl --user set-environment XDG_SEAT="${XDG_SEAT:-seat0}"
+systemctl --user set-environment XDG_VTNR="${XDG_VTNR:-1}"
+
+# Linger can leave nekoland.service active before a display-manager login.
+# Restart it so the service inherits this session's XDG_SESSION_ID instead of
+# an id logind has already removed, then stay in the session until it exits.
+systemctl --user --wait restart nekoland.service
 
 # Force stop of graphical-session.target.
 systemctl --user start --job-mode=replace-irreversibly nekoland-shutdown.target
