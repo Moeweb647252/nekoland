@@ -1146,6 +1146,25 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 性能 P-22 — 2026-12-10
+
+- 删除 `nekoland` 未使用的直接依赖 `unicode-segmentation`；该 crate 仍由
+  `nekoland-shell` 的 grapheme 输入处理使用。
+- `tracing-subscriber` 去掉 `env-filter`，改用无正则的
+  `filter::Targets`；`RUST_LOG` 仍支持 target 过滤语法（含
+  `nekoland=debug,warn` 这样的尾随默认级别），锁文件中的
+  `matchers`/`regex-automata` 依赖随之移除。
+- `jiff` 关闭默认特性，只保留 `std`、`tz-system`、`tzdb-zoneinfo`。
+- 新增继承 release 的 `dist` 构建档：`lto = true`、`strip = "symbols"`，
+  平板部署使用 `cargo build --profile dist`。
+- `loader` 在字体加载/重载、壁纸与模糊壁纸解码后于 gnu 目标调用一次
+  `malloc_trim(0)`，降低多 arena 临时缓冲滞留。
+- 验证：`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace -- --test-threads=1` 全绿；
+  `cargo build -p nekoland --profile dist --target
+  aarch64-unknown-linux-gnu` 通过。`dist` 产物为 `14,110,824` bytes
+  （约 `13.5 MiB`，`file` 报告 stripped），未剥离的 release 为 `92 MiB`。
+
 ### 真机部署 — 2026-12-09 窗口列表 / Launchpad
 
 - 部署方式：沿用 spec 09 §9 的 `greetd` → `/usr/bin/nekoland-session` →

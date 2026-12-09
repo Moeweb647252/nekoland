@@ -24,7 +24,45 @@ fn run() -> anyhow::Result<()> {
 }
 
 fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    use tracing_subscriber::{filter::Targets, prelude::*};
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|value| parse_log_filter(&value))
+        .unwrap_or_else(|| Targets::new().with_default(tracing::level_filters::LevelFilter::INFO));
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::level_filters::LevelFilter::TRACE)
+        .finish()
+        .with(filter)
+        .try_init();
+}
+
+fn parse_log_filter(value: &str) -> Option<tracing_subscriber::filter::Targets> {
+    value.parse().ok().or_else(|| {
+        // `Targets` requires a level for each target; `nekoland=debug,warn`
+        // means "nekoland at debug, everyone else at warn".
+        let (targets, default) = value.rsplit_once(',')?;
+        let default = default
+            .parse::<tracing::level_filters::LevelFilter>()
+            .ok()?;
+        format!("{targets},{default}").parse().ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_log_filter;
+
+    #[test]
+    fn rust_log_accepts_a_trailing_default_level() {
+        use tracing_subscriber::filter::{LevelFilter, Targets};
+
+        let filter = parse_log_filter("nekoland=debug,warn").expect("target syntax");
+        assert_eq!(
+            filter,
+            Targets::new()
+                .with_default(LevelFilter::WARN)
+                .with_target("nekoland", LevelFilter::DEBUG)
+        );
+        assert!(parse_log_filter("warn").is_some());
+    }
 }

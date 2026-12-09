@@ -20,7 +20,7 @@ fontdb = "0.16"
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 glam = "0.33"
 glow = "0.17"
-jiff = "0.2"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2"
 memmap2 = "0.9"
 png = "0.18"
@@ -45,7 +45,7 @@ tempfile = "3"
 thiserror = "2"
 toml = "0.9"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["std", "fmt"] }
 unicode-segmentation = "1"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable", "staging"] }
@@ -61,3 +61,8 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
+
+[profile.dist]
+inherits = "release"
+lto = true
+strip = "symbols"
