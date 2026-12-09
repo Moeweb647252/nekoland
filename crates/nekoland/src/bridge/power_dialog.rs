@@ -37,9 +37,10 @@ pub(super) fn build_power_dialog(
         .map(|config| config.0.clone())
         .unwrap_or_default();
     let density = nekoland_shell::ui::Density::resolve_popup(&config, true);
+    let panel = nekoland_shell::ui::power_dialog_panel(display_size, menu.confirm.is_some());
     let view = PowerDialogView {
-        width: display_size.width as f32,
-        height: display_size.height as f32,
+        width: panel.width as f32,
+        height: panel.height as f32,
         density,
         confirm: menu.confirm,
         focus: menu.focus,
@@ -75,8 +76,11 @@ pub(super) fn build_power_dialog(
             }
         }
     };
-    let rect = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
-    crate::bridge::set_ui_rect(state, entity, rect);
+    crate::bridge::set_ui_rect(state, entity, panel);
+    state.ui.power_dim_buffer.resize((
+        display_size.width.round().max(1.0) as i32,
+        display_size.height.round().max(1.0) as i32,
+    ));
     refresh_power_dialog(
         state,
         output,
@@ -180,16 +184,24 @@ fn power_dialog_elements(
     let texture = surface.texture()?.clone();
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
+    let opacity = composite.opacity.0.clamp(0.0, 1.0);
+    let dim = SolidColorRenderElement::from_buffer(
+        &state.ui.power_dim_buffer,
+        Point::from((0, 0)),
+        scale,
+        opacity,
+        smithay::backend::renderer::element::Kind::Unspecified,
+    );
     let element = super::ui_texture::ui_surface_element(
         surface.element_id.clone(),
         context_id,
         texture,
         rect,
         scale,
-        composite.opacity.0.clamp(0.0, 1.0),
+        opacity,
         Transform::Flipped180,
     );
     Some(PowerDialogFrame {
-        elements: vec![NekoElement::UiTexture(element)],
+        elements: vec![dim.into(), NekoElement::UiTexture(element)],
     })
 }

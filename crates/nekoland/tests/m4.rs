@@ -70,11 +70,39 @@ fn widget_center(dump: &serde_json::Value, text: &str) -> (f64, f64) {
         .iter()
         .find(|widget| widget["text"].as_str() == Some(text))
         .unwrap_or_else(|| panic!("widget {text:?} missing"));
+    let (origin_x, origin_y) = ui_origin(dump, widget);
     let rect = &widget["rect"];
     (
-        rect["x"].as_i64().unwrap() as f64 + rect["width"].as_i64().unwrap() as f64 / 2.0,
-        rect["y"].as_i64().unwrap() as f64 + rect["height"].as_i64().unwrap() as f64 / 2.0,
+        origin_x
+            + rect["x"].as_i64().unwrap() as f64
+            + rect["width"].as_i64().unwrap() as f64 / 2.0,
+        origin_y
+            + rect["y"].as_i64().unwrap() as f64
+            + rect["height"].as_i64().unwrap() as f64 / 2.0,
     )
+}
+
+fn ui_origin(dump: &serde_json::Value, node: &serde_json::Value) -> (f64, f64) {
+    let layer = node["layer"].as_str().unwrap_or_default();
+    let kind = if layer.starts_with("Menu(") {
+        "Menu"
+    } else {
+        layer
+    };
+    dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"].as_str() == Some(kind))
+        })
+        .map(|surface| {
+            (
+                surface["rect"]["x"].as_f64().unwrap_or(0.0),
+                surface["rect"]["y"].as_f64().unwrap_or(0.0),
+            )
+        })
+        .unwrap_or((0.0, 0.0))
 }
 
 fn tap_widget(compositor: &Compositor, dump: &serde_json::Value, text: &str) {
@@ -101,6 +129,25 @@ fn wait_for_widget(compositor: &Compositor, text: &str) -> serde_json::Value {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("widget {text:?} never appeared");
+}
+
+fn assert_osk_texture_fits_content(dump: &serde_json::Value) {
+    let surface = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| surfaces.iter().find(|surface| surface["kind"] == "Osk"))
+        .unwrap_or_else(|| panic!("OSK surface missing: {dump:#?}"));
+    let pixels_w = surface["pixels"][0].as_u64().expect("OSK texture width");
+    let pixels_h = surface["pixels"][1].as_u64().expect("OSK texture height");
+    assert!(
+        pixels_w * pixels_h <= 640 * 480 / 2,
+        "floating OSK still allocates nearly the whole screen: {pixels_w}x{pixels_h}"
+    );
+    assert_eq!(
+        surface["rect"]["width"].as_i64(),
+        Some(pixels_w as i64),
+        "OSK surface rectangle and texture must agree: {surface:#?}"
+    );
+    assert_eq!(surface["rect"]["height"].as_i64(), Some(pixels_h as i64));
 }
 
 #[test]
@@ -315,10 +362,13 @@ fn long_press_selects_alternate_and_downward_swipe_hides() {
         assert!(Instant::now() < deadline, "alternate popup did not appear");
         std::thread::sleep(Duration::from_millis(10));
     };
-    let option_x =
-        option["x"].as_i64().unwrap() as f64 + option["width"].as_i64().unwrap() as f64 / 2.0;
-    let option_y =
-        option["y"].as_i64().unwrap() as f64 + option["height"].as_i64().unwrap() as f64 / 2.0;
+    let (origin_x, origin_y) = ui_origin(&dump, &serde_json::json!({ "layer": "Osk" }));
+    let option_x = origin_x
+        + option["x"].as_i64().unwrap() as f64
+        + option["width"].as_i64().unwrap() as f64 / 2.0;
+    let option_y = origin_y
+        + option["y"].as_i64().unwrap() as f64
+        + option["height"].as_i64().unwrap() as f64 / 2.0;
     compositor
         .inject_touch(TouchCommand::Motion {
             slot: 0,
@@ -485,6 +535,7 @@ fn osk_form_switches_to_docked_us_wide_and_persists() {
         dump["outputs"][0]["work_area"]["height"].as_i64(),
         Some(480 - 28)
     );
+    assert_osk_texture_fits_content(&dump);
 
     tap_widget(&compositor, &dump, "键盘形态");
     let dump = wait_for_widget(&compositor, "停靠");

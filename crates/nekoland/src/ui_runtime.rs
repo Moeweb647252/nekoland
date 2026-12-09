@@ -54,6 +54,14 @@ pub struct RenderedSurface {
     pub texture_size: (u32, u32),
 }
 
+pub struct SurfaceStats {
+    pub entity: Entity,
+    pub output: Entity,
+    pub kind: SurfaceKind,
+    pub rect: Rect,
+    pub pixels: (u32, u32),
+}
+
 impl Default for RenderedSurface {
     fn default() -> Self {
         Self {
@@ -147,6 +155,7 @@ pub struct UiRuntime {
     pub font_selection: nekoland_ui::FontSelection,
     pub fonts_loaded: bool,
     pub modal_dim_buffer: SolidColorBuffer,
+    pub power_dim_buffer: SolidColorBuffer,
     pub lock_buffer: SolidColorBuffer,
     pub cursor_texture: Option<crate::bridge::cursor::CursorTextureCache>,
     app_names: HashMap<String, String>,
@@ -168,6 +177,10 @@ impl Default for UiRuntime {
             font_selection: nekoland_ui::FontSelection::default(),
             fonts_loaded: false,
             modal_dim_buffer: SolidColorBuffer::new((1, 1), Color32F::new(0.0, 0.0, 0.0, 0.4)),
+            power_dim_buffer: SolidColorBuffer::new(
+                (1, 1),
+                Color32F::new(0.0, 0.0, 0.0, 150.0 / 255.0),
+            ),
             lock_buffer: SolidColorBuffer::new((1, 1), Color32F::new(0.0, 0.0, 0.0, 1.0)),
             cursor_texture: None,
             app_names: HashMap::new(),
@@ -678,16 +691,15 @@ impl UiRuntime {
             .collect()
     }
 
-    pub fn surface_stats(&self) -> Vec<(Entity, Entity, SurfaceKind, Rect)> {
+    pub fn surface_stats(&self) -> Vec<SurfaceStats> {
         self.surfaces
             .values()
-            .map(|surface| {
-                (
-                    surface.entity,
-                    surface.output,
-                    surface.key.kind,
-                    surface.rect,
-                )
+            .map(|surface| SurfaceStats {
+                entity: surface.entity,
+                output: surface.output,
+                kind: surface.key.kind,
+                rect: surface.rect,
+                pixels: surface.rendered.physical_size,
             })
             .collect()
     }

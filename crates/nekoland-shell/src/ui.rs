@@ -1694,7 +1694,7 @@ fn push_power_dialog(
     desired.push((
         ctx.output,
         SurfaceKind::PowerDialog,
-        Rect::new(0.0, 0.0, ctx.logical.width, ctx.logical.height),
+        power_dialog_panel(ctx.logical, state.power_menu.confirm.is_some()),
         Density::resolve_popup(ctx.config, true),
         InputKind::Touch,
     ));

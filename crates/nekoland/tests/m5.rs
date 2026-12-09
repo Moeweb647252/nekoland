@@ -664,7 +664,7 @@ fn touching_outside_the_power_dialog_closes_it() {
             nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Release),
         ))
         .unwrap();
-    wait_for_json(&compositor, |dump| {
+    let dump = wait_for_json(&compositor, |dump| {
         dump["ui_stats"]["surfaces"]
             .as_array()
             .is_some_and(|surfaces| {
@@ -673,6 +673,25 @@ fn touching_outside_the_power_dialog_closes_it() {
                     .any(|surface| surface["kind"] == "PowerDialog")
             })
     });
+    let panel = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"] == "PowerDialog")
+        })
+        .expect("power dialog surface");
+    let panel_rect = &panel["rect"];
+    assert_eq!(
+        panel["pixels"][0].as_u64(),
+        panel_rect["width"].as_u64(),
+        "power dialog texture must cover only the panel: {panel:#?}"
+    );
+    assert_eq!(panel["pixels"][1].as_u64(), panel_rect["height"].as_u64());
+    assert!(
+        panel_rect["width"].as_u64().unwrap() < 640 && panel_rect["height"].as_u64().unwrap() < 480,
+        "power dialog must not allocate a full-screen texture: {panel:#?}"
+    );
 
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Down {

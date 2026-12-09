@@ -55,22 +55,8 @@ pub fn paint_power_dialog(
         clicked.push(UiAction::CancelPower);
     }
     let metrics = Metrics::of(view.density);
-    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
-    let panel = power_dialog_panel(view);
-    let background = ui.interact(
-        screen,
-        Id::unique("power-dialog-background"),
-        Sense::click(),
-    );
-    if background.clicked()
-        && ui
-            .input(|input| input.pointer.interact_pos())
-            .is_some_and(|position| !panel.contains(position))
-    {
-        clicked.push(UiAction::CancelPower);
-    }
+    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
     let painter = ui.painter().clone();
-    painter.rect_filled(screen, 0, egui::Color32::from_black_alpha(150));
     if let Some(action) = view.confirm {
         painter.rect_filled(panel, CornerRadius::same(16), theme.surface_1);
         painter.rect_stroke(
@@ -126,7 +112,6 @@ pub fn paint_power_dialog(
         return;
     }
 
-    let panel = power_dialog_panel(view);
     painter.rect_filled(panel, CornerRadius::same(16), theme.surface_1);
     painter.rect_stroke(
         panel,
@@ -167,17 +152,6 @@ pub fn paint_power_dialog(
         FontId::proportional(metrics.bar_font + 2.0),
         theme.text_2,
     );
-}
-
-fn power_dialog_panel(view: &PowerDialogView) -> Rect {
-    let panel = nekoland_shell::ui::power_dialog_panel(
-        nekoland_shell::geometry::Size::new(view.width as f64, view.height as f64),
-        view.confirm.is_some(),
-    );
-    Rect::from_min_size(
-        Pos2::new(panel.x as f32, panel.y as f32),
-        Vec2::new(panel.width as f32, panel.height as f32),
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,16 +215,28 @@ mod tests {
     use super::*;
     use nekoland_shell::ui::PowerAction;
 
+    fn power_dialog_panel_bounds(view: &PowerDialogView) -> Rect {
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height))
+    }
+
+    fn panel_view(confirm: Option<PowerAction>, focus: usize) -> PowerDialogView {
+        let panel = nekoland_shell::ui::power_dialog_panel(
+            nekoland_shell::geometry::Size::new(800.0, 600.0),
+            confirm.is_some(),
+        );
+        PowerDialogView {
+            width: panel.width as f32,
+            height: panel.height as f32,
+            density: Density::Comfortable,
+            confirm,
+            focus,
+        }
+    }
+
     #[test]
     fn power_dialog_registers_every_action_option() {
-        let view = PowerDialogView {
-            width: 800.0,
-            height: 600.0,
-            density: Density::Comfortable,
-            confirm: None,
-            focus: 0,
-        };
-        let (widgets, _) = crate::run_ui_frame(800.0, 600.0, |ui, widgets, clicked| {
+        let view = panel_view(None, 0);
+        let (widgets, _) = crate::run_ui_frame(view.width, view.height, |ui, widgets, clicked| {
             paint_power_dialog(
                 ui,
                 &view,
@@ -272,7 +258,7 @@ mod tests {
                 "power dialog is missing {action:?}"
             );
         }
-        let panel = power_dialog_panel(&view);
+        let panel = power_dialog_panel_bounds(&view);
         assert!(
             widgets
                 .iter()
@@ -284,14 +270,8 @@ mod tests {
 
     #[test]
     fn confirmation_dialog_registers_confirm_and_cancel() {
-        let view = PowerDialogView {
-            width: 800.0,
-            height: 600.0,
-            density: Density::Comfortable,
-            confirm: Some(PowerAction::PowerOff),
-            focus: 0,
-        };
-        let (widgets, _) = crate::run_ui_frame(800.0, 600.0, |ui, widgets, clicked| {
+        let view = panel_view(Some(PowerAction::PowerOff), 0);
+        let (widgets, _) = crate::run_ui_frame(view.width, view.height, |ui, widgets, clicked| {
             paint_power_dialog(
                 ui,
                 &view,
@@ -309,6 +289,12 @@ mod tests {
             widgets
                 .iter()
                 .any(|widget| widget.action == UiAction::CancelPower)
+        );
+        let panel = power_dialog_panel_bounds(&view);
+        assert!(
+            widgets
+                .iter()
+                .all(|widget| panel.contains_rect(widget.rect))
         );
     }
 

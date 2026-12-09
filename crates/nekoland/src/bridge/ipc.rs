@@ -982,17 +982,18 @@ impl Nekoland {
                 })
             }).collect::<Vec<_>>(),
             "surfaces": self.ui.surface_stats().into_iter().map(
-                |(entity, output, kind, rect)| {
+                |surface| {
                     serde_json::json!({
-                        "id": entity.to_bits(),
-                        "output": output.to_bits(),
-                        "kind": kind.name(),
+                        "id": surface.entity.to_bits(),
+                        "output": surface.output.to_bits(),
+                        "kind": surface.kind.name(),
                         "rect": Rect::new(
-                            rect.x as i32,
-                            rect.y as i32,
-                            rect.width as i32,
-                            rect.height as i32,
+                            surface.rect.x as i32,
+                            surface.rect.y as i32,
+                            surface.rect.width as i32,
+                            surface.rect.height as i32,
                         ),
+                        "pixels": [surface.pixels.0, surface.pixels.1],
                     })
                 }
             ).collect::<Vec<_>>(),

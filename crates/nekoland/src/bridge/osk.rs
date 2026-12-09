@@ -14,6 +14,7 @@ struct OskInput {
     theme: nekoland_ui::Theme,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_osk(
     state: &mut Nekoland,
     output: Entity,
@@ -65,20 +66,45 @@ pub(super) fn build_osk(
     let density = nekoland_shell::ui::Density::resolve(&config, touchscreen, true);
     let screen = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
     let geometry = nekoland_shell::osk::geometry(screen, &osk);
+    let hit = osk_hit_rect(&geometry, osk.alternate.as_ref());
+    let bounds = osk_bounds(display_size, &geometry, osk.alternate.as_ref());
     let modifiers = osk.typed_modifiers();
     let view = OskView {
-        width: display_size.width as f32,
-        height: display_size.height as f32,
+        width: bounds.width as f32,
+        height: bounds.height as f32,
         form: osk.form,
-        keyboard: geometry.keyboard,
-        panels: geometry.panels.clone(),
-        candidate: geometry.candidate,
-        drag: geometry.drag,
-        form_button: geometry.form_button,
-        form_options: geometry.form_options.clone(),
-        keys: geometry.keys.clone(),
+        keyboard: shift_rect(geometry.keyboard, bounds),
+        panels: geometry
+            .panels
+            .iter()
+            .map(|panel| shift_rect(*panel, bounds))
+            .collect(),
+        candidate: shift_rect(geometry.candidate, bounds),
+        drag: shift_rect(geometry.drag, bounds),
+        form_button: shift_rect(geometry.form_button, bounds),
+        form_options: geometry
+            .form_options
+            .iter()
+            .map(|option| nekoland_shell::osk::OskFormOption {
+                form: option.form,
+                rect: shift_rect(option.rect, bounds),
+            })
+            .collect(),
+        keys: geometry
+            .keys
+            .iter()
+            .map(|key| nekoland_shell::osk::OskKeyVisual {
+                id: key.id,
+                rect: shift_rect(key.rect, bounds),
+                label: key.label.clone(),
+                pressed: key.pressed,
+            })
+            .collect(),
         pressed: osk.pressed,
-        alternate: osk.alternate,
+        alternate: osk.alternate.map(|mut alternate| {
+            alternate.anchor = shift_rect(alternate.anchor, bounds);
+            alternate
+        }),
         candidates: osk.candidates,
         candidate_selected: osk.candidate_selected,
         ime_name: osk.ime_name,
@@ -103,7 +129,7 @@ pub(super) fn build_osk(
     config.ui.wallpaper.hash(&mut hasher);
     config.ui.wallpaper_color.hash(&mut hasher);
     dark_bar.hash(&mut hasher);
-    let entity = ensure_osk_surface(state, output, display_size, &geometry, &view)?;
+    let entity = ensure_osk_surface(state, output, bounds, hit)?;
     let input = OskInput {
         view,
         hash: hasher.finish(),
@@ -118,9 +144,8 @@ pub(super) fn build_osk(
 fn ensure_osk_surface(
     state: &mut Nekoland,
     output: Entity,
-    display_size: ShellSize,
-    geometry: &nekoland_shell::osk::OskGeometry,
-    view: &OskView,
+    bounds: ShellRect,
+    hit: ShellRect,
 ) -> Option<Entity> {
     let entity = {
         let Nekoland {
@@ -143,24 +168,78 @@ fn ensure_osk_surface(
             }
         }
     };
-    let rect = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
-    crate::bridge::set_ui_rect(state, entity, rect);
+    crate::bridge::set_ui_rect(state, entity, bounds);
     if let Some(surface) = state.ui.surface_mut(entity) {
-        let mut hit = geometry.keyboard;
-        for option in &geometry.form_options {
-            hit = union(hit, option.rect);
-        }
-        if let Some(alternate) = &view.alternate {
-            let width = (alternate.options.len() as f64 * 52.0).max(120.0);
-            let anchor = alternate.anchor;
-            hit = union(
-                hit,
-                ShellRect::new(anchor.x, anchor.y - 8.0 - 48.0, width, 48.0),
-            );
-        }
         surface.hit_rect = Some(hit);
     }
     Some(entity)
+}
+
+fn osk_hit_rect(
+    geometry: &nekoland_shell::osk::OskGeometry,
+    alternate: Option<&nekoland_shell::osk::AlternatePopup>,
+) -> ShellRect {
+    let mut hit = geometry.keyboard;
+    for option in &geometry.form_options {
+        hit = union(hit, option.rect);
+    }
+    if let Some(alternate) = alternate {
+        let width = (alternate.options.len() as f64 * 52.0).max(120.0);
+        let anchor = alternate.anchor;
+        hit = union(
+            hit,
+            ShellRect::new(anchor.x, anchor.y - 8.0 - 48.0, width, 48.0),
+        );
+    }
+    hit
+}
+
+fn osk_bounds(
+    display_size: ShellSize,
+    geometry: &nekoland_shell::osk::OskGeometry,
+    alternate: Option<&nekoland_shell::osk::AlternatePopup>,
+) -> ShellRect {
+    let mut bounds = geometry.keyboard;
+    for panel in &geometry.panels {
+        bounds = union(bounds, *panel);
+    }
+    for option in &geometry.form_options {
+        bounds = union(
+            bounds,
+            ShellRect::new(
+                option.rect.x - 4.0,
+                option.rect.y - 4.0,
+                option.rect.width + 8.0,
+                option.rect.height + 8.0,
+            ),
+        );
+    }
+    if let Some(alternate) = alternate {
+        let width = (alternate.options.len() as f64 * 52.0).max(120.0);
+        let anchor = alternate.anchor;
+        bounds = union(
+            bounds,
+            ShellRect::new(anchor.x, anchor.y - 8.0 - 48.0, width, 96.0),
+        );
+    }
+    let left = (bounds.x - 2.0).floor().max(0.0);
+    let top = (bounds.y - 2.0).floor().max(0.0);
+    let right = (bounds.x + bounds.width + 2.0)
+        .ceil()
+        .min(display_size.width);
+    let bottom = (bounds.y + bounds.height + 2.0)
+        .ceil()
+        .min(display_size.height);
+    ShellRect::new(left, top, (right - left).max(1.0), (bottom - top).max(1.0))
+}
+
+fn shift_rect(rect: ShellRect, origin: ShellRect) -> ShellRect {
+    ShellRect::new(
+        rect.x - origin.x,
+        rect.y - origin.y,
+        rect.width,
+        rect.height,
+    )
 }
 
 fn union(a: ShellRect, b: ShellRect) -> ShellRect {
