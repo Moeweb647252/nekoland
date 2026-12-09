@@ -16,7 +16,7 @@ use smithay::{
     },
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::wayland_server::Resource,
-    utils::{Buffer, Point, Scale, Size, Transform},
+    utils::{Buffer, Point, Scale, Size},
     wayland::compositor::with_states,
 };
 
@@ -119,14 +119,12 @@ fn default_arrow_element(state: &mut Nekoland, loc: ShellPoint, scale: f64) -> O
         CURSOR_LOGICAL_SIZE,
     );
     Some(NekoElement::UiTexture(
-        super::ui_texture::ui_surface_element(
+        super::ui_texture::ui_cursor_element(
             cache.id.clone(),
             state.backend.renderer_ref().context_id(),
             cache.texture.clone(),
             dest,
             scale,
-            1.0,
-            Transform::Normal,
         ),
     ))
 }

@@ -44,6 +44,28 @@ pub(crate) fn ui_surface_element(
         output_scale,
         alpha,
         transform,
+        Kind::Unspecified,
+    )
+}
+
+/// Composite a compositor-rendered cursor texture marked with `Kind::Cursor` so
+/// `DrmCompositor` can promote it to the hardware DRM cursor plane (13 R-PERF-1).
+pub(crate) fn ui_cursor_element(
+    id: Id,
+    context_id: ContextId<GlesTexture>,
+    texture: GlesTexture,
+    dest: nekoland_shell::geometry::Rect,
+    output_scale: f64,
+) -> UiTextureElement {
+    composited_texture(
+        id,
+        context_id,
+        texture,
+        dest,
+        output_scale,
+        1.0,
+        Transform::Normal,
+        Kind::Cursor,
     )
 }
 
@@ -101,6 +123,7 @@ pub(crate) fn ui_texture_inner(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn composited_texture<T: Texture>(
     id: Id,
     context_id: ContextId<T>,
@@ -109,6 +132,7 @@ fn composited_texture<T: Texture>(
     output_scale: f64,
     alpha: f32,
     transform: Transform,
+    kind: Kind,
 ) -> RescaleRenderElement<TextureRenderElement<T>> {
     let texture_size = texture.size();
     let texture_width = texture_size.w.max(1);
@@ -130,7 +154,7 @@ fn composited_texture<T: Texture>(
         None,
         Some(inner_size),
         None,
-        Kind::Unspecified,
+        kind,
     );
     let scale = Scale::<f64>::from((
         width / f64::from(texture_width) / output_scale,
@@ -239,6 +263,7 @@ mod tests {
                 output_scale,
                 1.0,
                 Transform::Flipped180,
+                Kind::Unspecified,
             );
             let geometry = element.geometry(Scale::from(output_scale));
             assert_eq!(
@@ -341,5 +366,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cursor_texture_element_reports_kind_cursor() {
+        let element = composited_texture(
+            Id::new(),
+            ContextId::<FakeTexture>::new(),
+            FakeTexture {
+                width: 36,
+                height: 36,
+            },
+            nekoland_shell::geometry::Rect::new(10.0, 20.0, 24.0, 24.0),
+            1.5,
+            1.0,
+            Transform::Normal,
+            Kind::Cursor,
+        );
+        assert_eq!(element.kind(), Kind::Cursor);
     }
 }
