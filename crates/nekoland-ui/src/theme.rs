@@ -204,21 +204,15 @@ impl FontSet {
         insert("inter-bold", self.bold.as_ref());
         insert("cjk", self.cjk_regular.as_ref());
         insert("cjk-bold", self.cjk_bold.as_ref());
-        let regular = [
-            ("inter", true),
-            ("cjk", true),
-            ("inter-bold", false),
-            ("cjk-bold", false),
-        ];
         let mut normal = Vec::new();
-        let mut strong = Vec::new();
-        for (name, preferred) in regular {
-            if !defs.font_data.contains_key(name) {
-                continue;
-            }
-            if preferred {
+        for name in ["inter", "cjk"] {
+            if defs.font_data.contains_key(name) {
                 normal.push(name.to_owned());
-            } else {
+            }
+        }
+        let mut strong = Vec::new();
+        for name in ["inter-bold", "cjk-bold", "cjk"] {
+            if defs.font_data.contains_key(name) {
                 strong.push(name.to_owned());
             }
         }
@@ -266,4 +260,29 @@ pub(crate) fn visuals(theme: Theme, density: Density) -> egui::Visuals {
 
 pub fn theme_visuals(theme: Theme, density: Density) -> egui::Visuals {
     visuals(theme, density)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bold_family_falls_back_to_cjk_regular_when_cjk_bold_is_omitted() {
+        let face = FontFace {
+            bytes: Arc::new(Vec::<u8>::new()),
+            index: 0,
+        };
+        let fonts = FontSet {
+            regular: Some(face.clone()),
+            bold: Some(face.clone()),
+            cjk_regular: Some(face),
+            cjk_bold: None,
+        };
+        let defs = fonts.definitions();
+        let bold_chain = defs
+            .families
+            .get(&FontFamily::Name("bold".into()))
+            .expect("bold family registered");
+        assert_eq!(bold_chain, &vec!["inter-bold".to_owned(), "cjk".to_owned()]);
+    }
 }

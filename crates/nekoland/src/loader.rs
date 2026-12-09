@@ -1,11 +1,33 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
 };
 
 use crate::state::Nekoland;
 
-const TEST_FONT: &[u8] = include_bytes!("../tests/fonts/DejaVuSans.ttf");
+/// Upper bound above which a *separate* CJK bold TTC file (e.g. 20 MiB
+/// `NotoSansCJK-Bold.ttc`) is skipped in favor of sharing `cjk_regular`
+/// (spec 13 R-PERF-6).
+const MAX_SEPARATE_CJK_BOLD_BYTES: u64 = 8 * 1024 * 1024;
+
+type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+fn load_test_font_bytes() -> Option<Vec<u8>> {
+    if let Some(value) = std::env::var_os("NEKOLAND_TEST_FONT") {
+        let candidate = PathBuf::from(&value);
+        if candidate.is_file()
+            && let Ok(bytes) = std::fs::read(&candidate)
+        {
+            return Some(bytes);
+        }
+    }
+    let repo_font = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/DejaVuSans.ttf");
+    if let Ok(bytes) = std::fs::read(&repo_font) {
+        return Some(bytes);
+    }
+    std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").ok()
+}
 
 /// A decoded image, ready to be imported into the renderer on the main thread.
 #[derive(Debug, Clone)]
@@ -93,8 +115,7 @@ pub fn start(state: &mut Nekoland, font: String, font_cjk: String) -> anyhow::Re
         .name("loader".to_owned())
         .spawn(move || {
             let mut fonts_config = initial_fonts;
-            let font_selection = select_fonts(&fonts_config);
-            let ui_fonts = load_ui_fonts(&fonts_config);
+            let (ui_fonts, font_selection) = load_fonts(&fonts_config);
             if result_tx
                 .send(LoaderEvent::Ready {
                     ui_fonts,
@@ -131,9 +152,10 @@ fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<Load
         LoaderRequest::ReloadFonts { font, font_cjk } => {
             fonts.font = font;
             fonts.font_cjk = font_cjk;
+            let (ui_fonts, font_selection) = load_fonts(fonts);
             Some(LoaderEvent::Fonts {
-                ui_fonts: load_ui_fonts(fonts),
-                font_selection: select_fonts(fonts),
+                ui_fonts,
+                font_selection,
             })
         }
         LoaderRequest::LoadImage {
@@ -265,16 +287,20 @@ impl Nekoland {
     }
 }
 
-fn load_ui_fonts(config: &FontConfig) -> nekoland_ui::FontSet {
+fn load_fonts(config: &FontConfig) -> (nekoland_ui::FontSet, nekoland_ui::FontSelection) {
     let mut db = fontdb::Database::new();
     if config.test_font {
-        db.load_font_data(TEST_FONT.to_vec());
+        if let Some(bytes) = load_test_font_bytes() {
+            db.load_font_data(bytes);
+        }
         db.set_sans_serif_family("DejaVu Sans");
         db.load_system_fonts();
     } else {
         db.load_system_fonts();
         if db.is_empty() {
-            db.load_font_data(TEST_FONT.to_vec());
+            if let Some(bytes) = load_test_font_bytes() {
+                db.load_font_data(bytes);
+            }
             db.set_sans_serif_family("DejaVu Sans");
         } else {
             db.set_sans_serif_family(config.font.clone());
@@ -285,39 +311,78 @@ fn load_ui_fonts(config: &FontConfig) -> nekoland_ui::FontSet {
     } else {
         config.font.as_str()
     };
-    let regular = bytes_for(&db, requested, false);
-    let bold = bytes_for(&db, requested, true);
-    let cjk_regular = bytes_for_family(&db, &config.font_cjk, false);
-    let cjk_bold = bytes_for_family(&db, &config.font_cjk, true);
-    nekoland_ui::FontSet {
+    let mut mmaps: HashMap<PathBuf, FontBytes> = HashMap::new();
+    let (regular, latin_path) = face_and_path(&db, &mut mmaps, requested, false);
+    let (bold, latin_bold_path) = face_and_path(&db, &mut mmaps, requested, true);
+    let (cjk_regular, cjk_path) = face_and_path_family(&db, &mut mmaps, &config.font_cjk, false);
+    let cjk_bold_path = path_for_family(&db, &config.font_cjk, true);
+    let load_cjk_bold = match (&cjk_path, &cjk_bold_path) {
+        (Some(regular_path), Some(bold_path)) if regular_path != bold_path => {
+            std::fs::metadata(bold_path)
+                .map(|meta| meta.len() <= MAX_SEPARATE_CJK_BOLD_BYTES)
+                .unwrap_or(false)
+        }
+        _ => true,
+    };
+    let (cjk_bold, cjk_bold_selected) = if load_cjk_bold {
+        face_and_path_family(&db, &mut mmaps, &config.font_cjk, true)
+    } else {
+        (None, None)
+    };
+    let set = nekoland_ui::FontSet {
         regular: regular.or_else(|| cjk_regular.clone()),
         bold: bold.or_else(|| cjk_bold.clone()),
         cjk_regular,
         cjk_bold,
-    }
+    };
+    let selection = nekoland_ui::FontSelection {
+        latin: latin_path,
+        latin_bold: latin_bold_path,
+        cjk: cjk_path,
+        cjk_bold: cjk_bold_selected,
+    };
+    (set, selection)
 }
 
-fn bytes_for(db: &fontdb::Database, family: &str, bold: bool) -> Option<nekoland_ui::FontFace> {
-    bytes_for_families(
+fn face_and_path(
+    db: &fontdb::Database,
+    mmaps: &mut HashMap<PathBuf, FontBytes>,
+    family: &str,
+    bold: bool,
+) -> (Option<nekoland_ui::FontFace>, Option<PathBuf>) {
+    face_and_path_families(
         db,
+        mmaps,
         &[fontdb::Family::Name(family), fontdb::Family::SansSerif],
         bold,
     )
 }
 
-fn bytes_for_family(
+fn face_and_path_family(
     db: &fontdb::Database,
+    mmaps: &mut HashMap<PathBuf, FontBytes>,
     family: &str,
     bold: bool,
-) -> Option<nekoland_ui::FontFace> {
-    bytes_for_families(db, &[fontdb::Family::Name(family)], bold)
+) -> (Option<nekoland_ui::FontFace>, Option<PathBuf>) {
+    face_and_path_families(db, mmaps, &[fontdb::Family::Name(family)], bold)
 }
 
-fn bytes_for_families(
+fn map_font_file(mmaps: &mut HashMap<PathBuf, FontBytes>, path: &Path) -> Option<FontBytes> {
+    if let Some(existing) = mmaps.get(path) {
+        return Some(existing.clone());
+    }
+    let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(path).ok()?) }.ok()?;
+    let arc: FontBytes = Arc::new(map);
+    mmaps.insert(path.to_path_buf(), arc.clone());
+    Some(arc)
+}
+
+fn face_and_path_families(
     db: &fontdb::Database,
+    mmaps: &mut HashMap<PathBuf, FontBytes>,
     families: &[fontdb::Family],
     bold: bool,
-) -> Option<nekoland_ui::FontFace> {
+) -> (Option<nekoland_ui::FontFace>, Option<PathBuf>) {
     use fontdb::{Query, Stretch, Style};
     let query = Query {
         families,
@@ -329,67 +394,27 @@ fn bytes_for_families(
         stretch: Stretch::Normal,
         style: Style::Normal,
     };
-    let id = db.query(&query)?;
-    let index = db.face(id)?.index;
-    let source = db.face(id)?.source.clone();
-    match source {
-        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
-            let map = unsafe { memmap2::Mmap::map(&std::fs::File::open(&path).ok()?) }.ok()?;
-            Some(nekoland_ui::FontFace {
-                bytes: std::sync::Arc::new(map),
-                index,
-            })
-        }
-        fontdb::Source::Binary(bytes) => Some(nekoland_ui::FontFace { bytes, index }),
-    }
-}
-
-fn select_fonts(config: &FontConfig) -> nekoland_ui::FontSelection {
-    let mut db = fontdb::Database::new();
-    if config.test_font {
-        db.load_font_data(TEST_FONT.to_vec());
-        db.set_sans_serif_family("DejaVu Sans");
-        db.load_system_fonts();
-    } else {
-        db.load_system_fonts();
-        if db.is_empty() {
-            db.load_font_data(TEST_FONT.to_vec());
-            db.set_sans_serif_family("DejaVu Sans");
-        }
-    }
-    let requested = if config.test_font {
-        "DejaVu Sans"
-    } else {
-        config.font.as_str()
+    let Some(id) = db.query(&query) else {
+        return (None, None);
     };
-    nekoland_ui::FontSelection {
-        latin: path_for(&db, requested, false),
-        latin_bold: path_for(&db, requested, true),
-        cjk: path_for_family(&db, &config.font_cjk, false),
-        cjk_bold: path_for_family(&db, &config.font_cjk, true),
+    let Some(face) = db.face(id) else {
+        return (None, None);
+    };
+    let index = face.index;
+    match face.source.clone() {
+        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+            let loaded =
+                map_font_file(mmaps, &path).map(|bytes| nekoland_ui::FontFace { bytes, index });
+            (loaded, Some(path))
+        }
+        fontdb::Source::Binary(bytes) => (Some(nekoland_ui::FontFace { bytes, index }), None),
     }
 }
 
-fn path_for(db: &fontdb::Database, family: &str, bold: bool) -> Option<std::path::PathBuf> {
-    path_for_families(
-        db,
-        &[fontdb::Family::Name(family), fontdb::Family::SansSerif],
-        bold,
-    )
-}
-
-fn path_for_family(db: &fontdb::Database, family: &str, bold: bool) -> Option<std::path::PathBuf> {
-    path_for_families(db, &[fontdb::Family::Name(family)], bold)
-}
-
-fn path_for_families(
-    db: &fontdb::Database,
-    families: &[fontdb::Family],
-    bold: bool,
-) -> Option<std::path::PathBuf> {
+fn path_for_family(db: &fontdb::Database, family: &str, bold: bool) -> Option<PathBuf> {
     use fontdb::{Query, Stretch, Style};
     let query = Query {
-        families,
+        families: &[fontdb::Family::Name(family)],
         weight: if bold {
             fontdb::Weight::BOLD
         } else {
@@ -740,16 +765,31 @@ mod tests {
     #[test]
     fn missing_cjk_family_is_not_silently_replaced_by_latin() {
         let mut db = fontdb::Database::new();
-        db.load_font_data(TEST_FONT.to_vec());
+        db.load_font_data(load_test_font_bytes().expect("test font exists"));
         db.set_sans_serif_family("DejaVu Sans");
+        let mut mmaps = HashMap::new();
         assert!(
-            bytes_for(&db, "DejaVu Sans", false).is_some(),
+            face_and_path(&db, &mut mmaps, "DejaVu Sans", false)
+                .0
+                .is_some(),
             "the test needs a usable Latin face"
         );
         assert_eq!(
-            bytes_for_family(&db, "Noto Sans CJK SC", false),
+            face_and_path_family(&db, &mut mmaps, "Noto Sans CJK SC", false).0,
             None,
             "a missing CJK family must not fall back to the Latin family",
+        );
+    }
+
+    #[test]
+    fn duplicate_font_file_mappings_share_one_mmap_arc() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/DejaVuSans.ttf");
+        let mut mmaps = HashMap::new();
+        let first = map_font_file(&mut mmaps, &path).expect("first mmap");
+        let second = map_font_file(&mut mmaps, &path).expect("second mmap");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "faces from the same font file must share one Mmap allocation"
         );
     }
 
