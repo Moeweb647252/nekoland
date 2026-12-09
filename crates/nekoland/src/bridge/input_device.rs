@@ -297,10 +297,17 @@ impl Nekoland {
                 }
             }
             InputEvent::PointerAxis { event } => {
-                let dx = event.amount(Axis::Horizontal).unwrap_or_default()
-                    + event.amount_v120(Axis::Horizontal).unwrap_or_default() / 120.0;
-                let dy = event.amount(Axis::Vertical).unwrap_or_default()
-                    + event.amount_v120(Axis::Vertical).unwrap_or_default() / 120.0;
+                // `amount()` (finger/continuous) and `amount_v120()`
+                // (wheel/wheel-tilt) are alternative representations of the
+                // same scroll. Never add them together.
+                let dx = axis_delta(
+                    event.amount(Axis::Horizontal),
+                    event.amount_v120(Axis::Horizontal),
+                );
+                let dy = axis_delta(
+                    event.amount(Axis::Vertical),
+                    event.amount_v120(Axis::Vertical),
+                );
                 let output = self
                     .pointer_output
                     .or_else(|| self.outputs.first().map(|(entity, _)| *entity));
@@ -1141,9 +1148,15 @@ impl Nekoland {
     }
 }
 
+fn axis_delta(amount: Option<f64>, steps_v120: Option<f64>) -> f64 {
+    amount
+        .or_else(|| steps_v120.map(|steps| steps / 120.0 * 15.0))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::letter_keyboard_candidate;
+    use super::{axis_delta, letter_keyboard_candidate};
 
     #[test]
     fn physical_keyboard_requires_letters_and_excludes_touchscreens() {
@@ -1151,5 +1164,12 @@ mod tests {
         assert!(!letter_keyboard_candidate(true, true, true));
         assert!(!letter_keyboard_candidate(true, false, false));
         assert!(!letter_keyboard_candidate(false, false, true));
+    }
+
+    #[test]
+    fn pointer_axis_uses_one_representation_not_the_sum() {
+        assert_eq!(axis_delta(Some(16.0), Some(120.0)), 16.0);
+        assert_eq!(axis_delta(None, Some(120.0)), 15.0);
+        assert_eq!(axis_delta(None, None), 0.0);
     }
 }

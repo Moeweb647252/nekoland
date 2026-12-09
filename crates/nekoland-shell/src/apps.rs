@@ -38,6 +38,25 @@ pub struct AppList {
     pub entries: Vec<AppEntry>,
 }
 
+impl AppList {
+    pub fn icon_path(&self, app_id: &str) -> Option<PathBuf> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == app_id)
+            .and_then(|entry| entry.icon_path.clone())
+    }
+
+    /// Resolve an xdg-toplevel-icon icon name against entries already scanned
+    /// on the loader thread. This avoids a synchronous icon-theme lookup from
+    /// the render path.
+    pub fn icon_path_for_name(&self, icon: &str) -> Option<PathBuf> {
+        self.entries
+            .iter()
+            .find(|entry| entry.icon.as_deref() == Some(icon))
+            .and_then(|entry| entry.icon_path.clone())
+    }
+}
+
 #[derive(Message, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AppListMsg(pub Vec<AppEntry>);
 
@@ -191,5 +210,20 @@ mod tests {
         assert_eq!(list.entries.len(), 2);
         assert!(list.entries[0].hidden);
         assert!(!launchpad.hide_app(&mut list, "a"));
+    }
+
+    #[test]
+    fn icon_name_lookup_reuses_the_scanned_icon_path() {
+        let mut first = entry("a", "A", &[]);
+        first.icon = Some("shared-icon".to_owned());
+        first.icon_path = Some(PathBuf::from("/icons/shared.png"));
+        let list = AppList {
+            entries: vec![first, entry("b", "B", &[])],
+        };
+        assert_eq!(
+            list.icon_path_for_name("shared-icon"),
+            Some(PathBuf::from("/icons/shared.png"))
+        );
+        assert_eq!(list.icon_path_for_name("missing"), None);
     }
 }

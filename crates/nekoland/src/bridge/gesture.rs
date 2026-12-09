@@ -39,13 +39,10 @@ pub(crate) fn pointer_motion_from_touchpad(state: &mut Nekoland, output: Entity,
     pointer.frame(state);
 }
 
-pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity) {
-    let Some(focus) = focus_under(
-        state,
-        output,
-        state.pointer_location.x,
-        state.pointer_location.y,
-    ) else {
+pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity, x: f64, y: f64) {
+    state.pointer_location.x = x;
+    state.pointer_location.y = y;
+    let Some(focus) = focus_under(state, output, x, y) else {
         return;
     };
     let Some(pointer) = state.seat.get_pointer() else {

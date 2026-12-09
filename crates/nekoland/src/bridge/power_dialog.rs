@@ -158,7 +158,7 @@ fn refresh_power_dialog(
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -180,24 +180,16 @@ fn power_dialog_elements(
     let texture = surface.texture()?.clone();
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
-    let element = TextureRenderElement::from_static_texture(
+    let element = super::ui_texture::ui_surface_element(
         surface.element_id.clone(),
         context_id,
-        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
-        1,
+        rect,
+        scale,
+        composite.opacity.0.clamp(0.0, 1.0),
         Transform::Flipped180,
-        Some(composite.opacity.0.clamp(0.0, 1.0)),
-        None,
-        Some(logical_size),
-        None,
-        smithay::backend::renderer::element::Kind::Unspecified,
     );
     Some(PowerDialogFrame {
-        elements: vec![NekoElement::Texture(element)],
+        elements: vec![NekoElement::UiTexture(element)],
     })
 }

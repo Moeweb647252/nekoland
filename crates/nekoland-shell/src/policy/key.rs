@@ -28,6 +28,8 @@ pub fn handle_key_actions(
     mut menu: ResMut<crate::ui::TopBarMenu>,
     mut launchpad: ResMut<crate::apps::Launchpad>,
     mut window_list: ResMut<crate::components::WindowListState>,
+    mut internal_focus: ResMut<crate::system::InternalFocus>,
+    mut osk: ResMut<crate::osk::Osk>,
 ) {
     for KeyAction(action) in actions.read() {
         let focused = match focus.0 {
@@ -47,6 +49,8 @@ pub fn handle_key_actions(
                     &mut menu,
                     &mut launchpad,
                     &mut window_list,
+                    &mut internal_focus,
+                    &mut osk,
                 );
             }
             BindingAction::WindowList => {
@@ -151,7 +155,7 @@ pub fn handle_key_presses(
                 let count = stages
                     .get(output)
                     .ok()
-                    .map(|(_, stage)| stage.0.recents.len())
+                    .map(|(_, stage)| stage.0.switcher_candidate_count())
                     .unwrap_or(0);
                 switcher.step(
                     modifier,

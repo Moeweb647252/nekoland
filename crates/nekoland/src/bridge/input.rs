@@ -355,6 +355,16 @@ fn handle_internal_key(
             return true;
         }
     }
+    if key_state == KeyState::Pressed
+        && !egui_modifiers.ctrl
+        && !egui_modifiers.alt
+        && !egui_modifiers.command
+        && let Some(text) = modified.key_char()
+        && !text.is_control()
+    {
+        text_event_to(state, output, entity, text.to_string());
+        return true;
+    }
     let egui_key = egui::Key::from_name(&name);
     if let Some(key) = egui_key {
         key_event_to(

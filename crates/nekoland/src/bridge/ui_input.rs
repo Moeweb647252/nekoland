@@ -1,7 +1,14 @@
 use super::*;
 
-pub(crate) fn touch_long_press(state: &mut Nekoland, output: Entity, slot: u32, x: f64, y: f64) {
-    let Some(surface) = state.ui.top_bar(output) else {
+pub(crate) fn touch_long_press(
+    state: &mut Nekoland,
+    _output: Entity,
+    entity: Entity,
+    slot: u32,
+    x: f64,
+    y: f64,
+) {
+    let Some(surface) = state.ui.surface(entity) else {
         return;
     };
     let entity = surface.entity;

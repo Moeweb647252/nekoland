@@ -197,7 +197,7 @@ fn refresh_osk(state: &mut Nekoland, output: Entity, entity: Entity, input: &Osk
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -214,24 +214,16 @@ fn osk_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<OskF
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
     let rect = surface.rect;
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
     Some(OskFrame {
-        elements: vec![NekoElement::Texture(
-            TextureRenderElement::from_static_texture(
+        elements: vec![NekoElement::UiTexture(
+            super::ui_texture::ui_surface_element(
                 surface.element_id.clone(),
                 context_id,
-                Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
                 texture,
-                1,
+                rect,
+                scale,
+                1.0,
                 Transform::Flipped180,
-                None,
-                None,
-                Some(logical_size),
-                None,
-                smithay::backend::renderer::element::Kind::Unspecified,
             ),
         )],
     })

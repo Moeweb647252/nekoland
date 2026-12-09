@@ -6,7 +6,7 @@ use nekoland_shell::{
     ui::{MenuDetail, MenuModel, TopBarMenuKind, WifiMenuState},
 };
 
-use crate::{Metrics, Theme, Widget};
+use crate::{Metrics, Theme, Widget, touch_target};
 
 pub fn paint_menu(
     ui: &mut Ui,
@@ -125,6 +125,7 @@ pub fn paint_menu(
             action: row.action.clone(),
             text: row.label.clone(),
             rect,
+            icon_rect: None,
         });
         if (response.clicked() || response.secondary_clicked()) && row.enabled {
             clicked.push(row.action.clone());
@@ -147,6 +148,11 @@ fn paint_wifi(
     let toggle = Rect::from_min_size(
         Pos2::new(panel.left() + 14.0, panel.top() + 12.0),
         Vec2::new(44.0, 24.0),
+    );
+    let toggle_hit = touch_target(
+        toggle,
+        metrics.control_height,
+        Rect::from_min_size(panel.min, Vec2::new(panel.width(), 48.0)),
     );
     painter.rect_filled(
         toggle,
@@ -173,12 +179,17 @@ fn paint_wifi(
             theme.text_3
         },
     );
-    let toggle_response = ui.interact(toggle, Id::unique(("wifi-menu", "toggle")), Sense::click());
+    let toggle_response = ui.interact(
+        toggle_hit,
+        Id::unique(("wifi-menu", "toggle")),
+        Sense::click(),
+    );
     widgets.push(Widget {
         action: UiAction::ToggleWifi,
         action_label: "wifi.toggle".to_owned(),
         text: "Wi-Fi".to_owned(),
         rect: toggle,
+        icon_rect: None,
     });
     if toggle_response.clicked() && wifi.available {
         clicked.push(UiAction::ToggleWifi);
@@ -205,11 +216,11 @@ fn paint_wifi(
         },
     );
 
-    let mut y = panel.top() + 48.0;
+    let mut y = panel.top() + model.wifi_rows_top();
     for row in wifi.rows.iter().take(6) {
         let rect = Rect::from_min_size(
             Pos2::new(panel.left() + 8.0, y),
-            Vec2::new(panel.width() - 16.0, 38.0),
+            Vec2::new(panel.width() - 16.0, model.wifi_row_height()),
         );
         let response = ui.interact(
             rect,
@@ -247,11 +258,12 @@ fn paint_wifi(
             action_label: "wifi.network".to_owned(),
             text: row.ssid.clone(),
             rect,
+            icon_rect: None,
         });
         if response.clicked() {
             clicked.push(UiAction::ConnectNetwork(row.ssid.clone()));
         }
-        y += 42.0;
+        y += model.wifi_row_step();
     }
 
     if let Some(ssid) = &wifi.password_ssid {
@@ -285,4 +297,162 @@ fn menu_name(menu: TopBarMenuKind) -> &'static str {
 
 fn regular_font(size: f32) -> FontId {
     FontId::proportional(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekoland_shell::ui::{
+        MenuAnchor, MenuModel, MenuRow, PowerAction, TopBarMenuKind, WifiMenuRow, WifiMenuState,
+    };
+
+    #[test]
+    fn menu_rows_register_within_the_model_size() {
+        let model = MenuModel {
+            kind: TopBarMenuKind::System,
+            density: nekoland_shell::ui::Density::Comfortable,
+            opened_by: nekoland_shell::ui::InputKind::Touch,
+            anchor: MenuAnchor { x: 0.0, y: 0.0 },
+            rows: vec![
+                MenuRow::new(
+                    "锁定屏幕",
+                    "",
+                    UiAction::ActivatePower(PowerAction::Lock),
+                    true,
+                ),
+                MenuRow::new(
+                    "重启",
+                    "",
+                    UiAction::ActivatePower(PowerAction::Reboot),
+                    true,
+                ),
+            ],
+            detail: None,
+        };
+        let (widgets, _) =
+            crate::run_ui_frame(model.width(), model.height(), |ui, widgets, clicked| {
+                paint_menu(
+                    ui,
+                    &model,
+                    Theme::resolve(&Default::default(), true),
+                    widgets,
+                    clicked,
+                );
+            });
+        assert_eq!(
+            widgets
+                .iter()
+                .filter(|widget| matches!(widget.action, UiAction::ActivatePower(_)))
+                .count(),
+            2
+        );
+        assert!(
+            widgets.iter().all(|widget| {
+                widget.rect.max.x <= model.width() && widget.rect.max.y <= model.height()
+            }),
+            "menu rows escaped the panel: {widgets:?}"
+        );
+    }
+
+    #[test]
+    fn wifi_menu_registers_network_rows_and_password_entry() {
+        let model = MenuModel {
+            kind: TopBarMenuKind::Wifi,
+            density: nekoland_shell::ui::Density::Comfortable,
+            opened_by: nekoland_shell::ui::InputKind::Touch,
+            anchor: MenuAnchor { x: 0.0, y: 0.0 },
+            rows: Vec::new(),
+            detail: Some(MenuDetail::Wifi(WifiMenuState {
+                available: true,
+                enabled: true,
+                scanning: false,
+                connecting: None,
+                error: None,
+                rows: vec![WifiMenuRow {
+                    ssid: "NekoNet".to_owned(),
+                    strength: 80,
+                    connected: false,
+                    secured: true,
+                    saved: false,
+                }],
+                password_ssid: Some("NekoNet".to_owned()),
+                password: String::new(),
+            })),
+        };
+        let (widgets, _) =
+            crate::run_ui_frame(model.width(), model.height(), |ui, widgets, clicked| {
+                paint_menu(
+                    ui,
+                    &model,
+                    Theme::resolve(&Default::default(), true),
+                    widgets,
+                    clicked,
+                );
+            });
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::ToggleWifi)
+        );
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::ConnectNetwork("NekoNet".to_owned()))
+        );
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::FocusPassword)
+        );
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::SubmitNetworkPassword)
+        );
+    }
+
+    #[test]
+    fn wifi_menu_height_covers_six_rows_and_the_password_field() {
+        let model = MenuModel {
+            kind: TopBarMenuKind::Wifi,
+            density: nekoland_shell::ui::Density::Compact,
+            opened_by: nekoland_shell::ui::InputKind::Touch,
+            anchor: MenuAnchor { x: 0.0, y: 0.0 },
+            rows: Vec::new(),
+            detail: Some(MenuDetail::Wifi(WifiMenuState {
+                available: true,
+                enabled: true,
+                scanning: false,
+                connecting: None,
+                error: None,
+                rows: (0..6)
+                    .map(|index| WifiMenuRow {
+                        ssid: format!("NekoNet-{index}"),
+                        strength: 80,
+                        connected: false,
+                        secured: true,
+                        saved: false,
+                    })
+                    .collect(),
+                password_ssid: Some("NekoNet-0".to_owned()),
+                password: String::new(),
+            })),
+        };
+        let (widgets, _) =
+            crate::run_ui_frame(model.width(), model.height(), |ui, widgets, clicked| {
+                paint_menu(
+                    ui,
+                    &model,
+                    Theme::resolve(&Default::default(), true),
+                    widgets,
+                    clicked,
+                );
+            });
+        assert!(
+            widgets.iter().all(|widget| {
+                widget.rect.max.x <= model.width() && widget.rect.max.y <= model.height()
+            }),
+            "Wi-Fi rows or password field escaped the reserved menu height: {widgets:?}"
+        );
+    }
 }

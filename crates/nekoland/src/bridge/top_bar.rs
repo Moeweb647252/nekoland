@@ -365,7 +365,7 @@ fn refresh_top_bar_texture(
     }
     if !actions.is_empty() {
         for action in actions {
-            state.ui.push_action(output, action);
+            state.ui.push_action(output, entity, action);
         }
         state.ui.request_redraw(entity);
     }
@@ -403,23 +403,15 @@ fn top_bar_elements(
         ShellRect::new(0.0, 0.0, display_size.width, height),
         composite,
     );
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
-    let element = TextureRenderElement::from_static_texture(
+    let element = super::ui_texture::ui_surface_element(
         id,
         context_id,
-        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
-        1,
+        rect,
+        scale,
+        composite.opacity.0.clamp(0.0, 1.0),
         Transform::Flipped180,
-        Some(composite.opacity.0.clamp(0.0, 1.0)),
-        None,
-        Some(logical_size),
-        None,
-        smithay::backend::renderer::element::Kind::Unspecified,
     );
-    let elements = vec![NekoElement::Texture(element)];
+    let elements = vec![NekoElement::UiTexture(element)];
     TopBarFrame { elements }
 }

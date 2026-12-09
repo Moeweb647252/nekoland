@@ -128,6 +128,22 @@ impl MenuModel {
         }
     }
 
+    /// Wi-Fi rows are not the same height as ordinary menu rows: the signal
+    /// detail needs a little more room, and the visual row is separated from
+    /// the next one. Keep the step here so the surface reservation and the UI
+    /// painter cannot drift apart.
+    pub fn wifi_rows_top(&self) -> f32 {
+        48.0
+    }
+
+    pub fn wifi_row_height(&self) -> f32 {
+        38.0
+    }
+
+    pub fn wifi_row_step(&self) -> f32 {
+        42.0
+    }
+
     pub fn height(&self) -> f32 {
         let metrics = UiMetrics::of(self.density);
         match &self.detail {
@@ -135,9 +151,10 @@ impl MenuModel {
                 metrics.menu_row_height * 2.0 + if time.is_some() { 28.0 } else { 16.0 }
             }
             Some(MenuDetail::Wifi(wifi)) => {
-                48.0 + wifi.rows.len().min(6) as f32 * 42.0
+                self.wifi_rows_top()
+                    + wifi.rows.len().min(6) as f32 * self.wifi_row_step()
                     + if wifi.password_ssid.is_some() {
-                        96.0
+                        super::wifi_password_height(metrics) + 8.0
                     } else {
                         0.0
                     }

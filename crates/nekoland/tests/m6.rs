@@ -706,8 +706,43 @@ fn notifications_replace_keep_actions_and_critical_banners() {
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 1 })
         .unwrap();
-    let dump = wait_for_ui(&compositor, |dump| {
+    let _dump = wait_for_ui(&compositor, |dump| {
         dump["control_center"]["open"].as_bool() == Some(true)
+    });
+    let toggle = _dump["ui"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes.iter().find(|node| {
+                node["layer"].as_str() == Some("TopBar")
+                    && node["action"].as_str() == Some("control-center")
+            })
+        })
+        .cloned()
+        .expect("top bar control center button");
+    let toggle_rect = &toggle["rect"];
+    let top_bar = _dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"].as_str() == Some("TopBar"))
+        })
+        .expect("top bar surface");
+    let x = toggle_rect["x"].as_i64().unwrap() as f64
+        + top_bar["rect"]["x"].as_i64().unwrap() as f64
+        + toggle_rect["width"].as_i64().unwrap() as f64 / 2.0;
+    let y = toggle_rect["y"].as_i64().unwrap() as f64
+        + top_bar["rect"]["y"].as_i64().unwrap() as f64
+        + toggle_rect["height"].as_i64().unwrap() as f64 / 2.0;
+    compositor.clock_advance(400).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 2, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 2 })
+        .unwrap();
+    let dump = wait_for_ui(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
     });
     if dump["notifications"]["banner_id"].is_u64() {
         busctl(
@@ -729,6 +764,14 @@ fn notifications_replace_keep_actions_and_critical_banners() {
             dump["notifications"]["banner_id"].is_null()
         });
     }
+    let dump = wait_for_ui(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui"].as_array().is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .any(|node| node["text"].as_str() == Some("勿扰"))
+            })
+    });
     let dnd = dump["ui"]
         .as_array()
         .unwrap()
@@ -750,10 +793,10 @@ fn notifications_replace_keep_actions_and_critical_banners() {
         + rect["y"].as_i64().unwrap() as f64
         + rect["height"].as_i64().unwrap() as f64 / 2.0;
     compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 2, x, y })
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 3, x, y })
         .unwrap();
     compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 2 })
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 3 })
         .unwrap();
     wait_for_ui(&compositor, |dump| {
         dump["system"]["do_not_disturb"].as_bool() == Some(true)

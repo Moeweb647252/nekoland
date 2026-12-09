@@ -27,6 +27,16 @@ pub enum LoaderEvent {
         font_selection: nekoland_ui::FontSelection,
     },
     Image(DecodedImage),
+    ImageFailed {
+        path: PathBuf,
+        requested: (u32, u32),
+    },
+    IconPath {
+        name: String,
+        theme: String,
+        path: Option<PathBuf>,
+    },
+    Wallpaper(DecodedImage),
     BlurredWallpaper(DecodedImage),
 }
 
@@ -41,6 +51,15 @@ pub enum LoaderRequest {
         width: u32,
         height: u32,
         fit: ImageFit,
+    },
+    ResolveIconPath {
+        name: String,
+        theme: String,
+    },
+    LoadWallpaper {
+        path: PathBuf,
+        width: u32,
+        height: u32,
     },
     LoadBlurredWallpaper {
         path: PathBuf,
@@ -86,47 +105,11 @@ pub fn start(state: &mut Nekoland, font: String, font_cjk: String) -> anyhow::Re
                 return;
             }
             for request in request_rx {
-                match request {
-                    LoaderRequest::ReloadFonts { font, font_cjk } => {
-                        fonts_config.font = font;
-                        fonts_config.font_cjk = font_cjk;
-                        let ui_fonts = load_ui_fonts(&fonts_config);
-                        let font_selection = select_fonts(&fonts_config);
-                        if result_tx
-                            .send(LoaderEvent::Fonts {
-                                ui_fonts,
-                                font_selection,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    LoaderRequest::LoadImage {
-                        path,
-                        width,
-                        height,
-                        fit,
-                    } => {
-                        if let Some(image) = decode_image(&path, width, height, fit)
-                            && result_tx.send(LoaderEvent::Image(image)).is_err()
-                        {
-                            break;
-                        }
-                    }
-                    LoaderRequest::LoadBlurredWallpaper {
-                        path,
-                        width,
-                        height,
-                    } => {
-                        if let Some(image) = decode_blurred_wallpaper(&path, width, height)
-                            && result_tx
-                                .send(LoaderEvent::BlurredWallpaper(image))
-                                .is_err()
-                        {
-                            break;
-                        }
-                    }
+                let Some(event) = handle_request(request, &mut fonts_config) else {
+                    continue;
+                };
+                if result_tx.send(event).is_err() {
+                    break;
                 }
             }
         })?;
@@ -141,6 +124,48 @@ pub fn start(state: &mut Nekoland, font: String, font_cjk: String) -> anyhow::Re
         })
         .map_err(|error| anyhow::anyhow!("failed to install loader channel: {error:?}"))?;
     Ok(())
+}
+
+fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<LoaderEvent> {
+    match request {
+        LoaderRequest::ReloadFonts { font, font_cjk } => {
+            fonts.font = font;
+            fonts.font_cjk = font_cjk;
+            Some(LoaderEvent::Fonts {
+                ui_fonts: load_ui_fonts(fonts),
+                font_selection: select_fonts(fonts),
+            })
+        }
+        LoaderRequest::LoadImage {
+            path,
+            width,
+            height,
+            fit,
+        } => Some(
+            if let Some(image) = decode_image(&path, width, height, fit) {
+                LoaderEvent::Image(image)
+            } else {
+                LoaderEvent::ImageFailed {
+                    path,
+                    requested: (width, height),
+                }
+            },
+        ),
+        LoaderRequest::ResolveIconPath { name, theme } => {
+            let path = crate::apps::find_icon(&name, &theme);
+            Some(LoaderEvent::IconPath { name, theme, path })
+        }
+        LoaderRequest::LoadWallpaper {
+            path,
+            width,
+            height,
+        } => decode_image(&path, width, height, ImageFit::Cover).map(LoaderEvent::Wallpaper),
+        LoaderRequest::LoadBlurredWallpaper {
+            path,
+            width,
+            height,
+        } => decode_blurred_wallpaper(&path, width, height).map(LoaderEvent::BlurredWallpaper),
+    }
 }
 
 pub fn reload_fonts(state: &Nekoland, font: String, font_cjk: String) {
@@ -160,13 +185,21 @@ pub fn request_image(state: &Nekoland, path: &Path, width: u32, height: u32) {
     }
 }
 
+pub fn request_icon_path(state: &Nekoland, name: &str, theme: &str) {
+    if let Some(sender) = &state.services.loader {
+        let _ = sender.send(LoaderRequest::ResolveIconPath {
+            name: name.to_owned(),
+            theme: theme.to_owned(),
+        });
+    }
+}
+
 pub fn request_wallpaper(state: &Nekoland, path: &Path, width: u32, height: u32) {
     if let Some(sender) = &state.services.loader {
-        let _ = sender.send(LoaderRequest::LoadImage {
+        let _ = sender.send(LoaderRequest::LoadWallpaper {
             path: path.to_owned(),
             width: width.max(1),
             height: height.max(1),
-            fit: ImageFit::Cover,
         });
     }
 }
@@ -203,8 +236,21 @@ impl Nekoland {
                     tracing::debug!("ignored unrequested decoded image");
                 }
             }
+            LoaderEvent::ImageFailed { path, requested } => {
+                self.ui.cache.reject_image(&path, requested);
+            }
+            LoaderEvent::IconPath { name, theme, path } => {
+                if self.ui.cache.accept_icon_path(name, theme, path) {
+                    self.queue_all_redraws();
+                }
+            }
+            LoaderEvent::Wallpaper(image) => {
+                if self.ui.cache.accept_wallpaper_image(image) {
+                    self.queue_all_redraws();
+                }
+            }
             LoaderEvent::BlurredWallpaper(image) => {
-                if self.ui.cache.accept_image(image) {
+                if self.ui.cache.accept_wallpaper_image(image) {
                     self.queue_all_redraws();
                 }
             }
@@ -241,8 +287,8 @@ fn load_ui_fonts(config: &FontConfig) -> nekoland_ui::FontSet {
     };
     let regular = bytes_for(&db, requested, false);
     let bold = bytes_for(&db, requested, true);
-    let cjk_regular = bytes_for(&db, &config.font_cjk, false).or_else(|| regular.clone());
-    let cjk_bold = bytes_for(&db, &config.font_cjk, true).or_else(|| bold.clone());
+    let cjk_regular = bytes_for_family(&db, &config.font_cjk, false);
+    let cjk_bold = bytes_for_family(&db, &config.font_cjk, true);
     nekoland_ui::FontSet {
         regular: regular.or_else(|| cjk_regular.clone()),
         bold: bold.or_else(|| cjk_bold.clone()),
@@ -252,10 +298,29 @@ fn load_ui_fonts(config: &FontConfig) -> nekoland_ui::FontSet {
 }
 
 fn bytes_for(db: &fontdb::Database, family: &str, bold: bool) -> Option<nekoland_ui::FontFace> {
-    use fontdb::{Family, Query, Stretch, Style};
-    let families = [Family::Name(family), Family::SansSerif];
+    bytes_for_families(
+        db,
+        &[fontdb::Family::Name(family), fontdb::Family::SansSerif],
+        bold,
+    )
+}
+
+fn bytes_for_family(
+    db: &fontdb::Database,
+    family: &str,
+    bold: bool,
+) -> Option<nekoland_ui::FontFace> {
+    bytes_for_families(db, &[fontdb::Family::Name(family)], bold)
+}
+
+fn bytes_for_families(
+    db: &fontdb::Database,
+    families: &[fontdb::Family],
+    bold: bool,
+) -> Option<nekoland_ui::FontFace> {
+    use fontdb::{Query, Stretch, Style};
     let query = Query {
-        families: &families,
+        families,
         weight: if bold {
             fontdb::Weight::BOLD
         } else {
@@ -300,16 +365,31 @@ fn select_fonts(config: &FontConfig) -> nekoland_ui::FontSelection {
     nekoland_ui::FontSelection {
         latin: path_for(&db, requested, false),
         latin_bold: path_for(&db, requested, true),
-        cjk: path_for(&db, &config.font_cjk, false),
-        cjk_bold: path_for(&db, &config.font_cjk, true),
+        cjk: path_for_family(&db, &config.font_cjk, false),
+        cjk_bold: path_for_family(&db, &config.font_cjk, true),
     }
 }
 
 fn path_for(db: &fontdb::Database, family: &str, bold: bool) -> Option<std::path::PathBuf> {
-    use fontdb::{Family, Query, Stretch, Style};
-    let families = [Family::Name(family), Family::SansSerif];
+    path_for_families(
+        db,
+        &[fontdb::Family::Name(family), fontdb::Family::SansSerif],
+        bold,
+    )
+}
+
+fn path_for_family(db: &fontdb::Database, family: &str, bold: bool) -> Option<std::path::PathBuf> {
+    path_for_families(db, &[fontdb::Family::Name(family)], bold)
+}
+
+fn path_for_families(
+    db: &fontdb::Database,
+    families: &[fontdb::Family],
+    bold: bool,
+) -> Option<std::path::PathBuf> {
+    use fontdb::{Query, Stretch, Style};
     let query = Query {
-        families: &families,
+        families,
         weight: if bold {
             fontdb::Weight::BOLD
         } else {
@@ -644,13 +724,18 @@ mod tests {
     }
 
     #[test]
-    fn test_fonts_include_a_cjk_face() {
-        let fonts = load_ui_fonts(&FontConfig {
-            font: "Inter".to_owned(),
-            font_cjk: "Noto Sans CJK SC".to_owned(),
-            test_font: true,
-        });
-        let face = fonts.cjk_regular.expect("missing CJK font face");
-        assert!(!face.bytes.as_ref().as_ref().is_empty());
+    fn missing_cjk_family_is_not_silently_replaced_by_latin() {
+        let mut db = fontdb::Database::new();
+        db.load_font_data(TEST_FONT.to_vec());
+        db.set_sans_serif_family("DejaVu Sans");
+        assert!(
+            bytes_for(&db, "DejaVu Sans", false).is_some(),
+            "the test needs a usable Latin face"
+        );
+        assert_eq!(
+            bytes_for_family(&db, "Noto Sans CJK SC", false),
+            None,
+            "a missing CJK family must not fall back to the Latin family",
+        );
     }
 }

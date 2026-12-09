@@ -8,16 +8,17 @@ pub(crate) fn osk_long_press(state: &mut Nekoland, slot_bits: u64) {
     if !drag.valid {
         return;
     }
-    let Some(surface) = state.ui.surface(drag.entity) else {
-        return;
-    };
-    if surface.key.kind != ui::SurfaceKind::TopBar {
-        return;
-    }
     let dx = drag.last.x - drag.start.x;
     let dy = drag.last.y - drag.start.y;
     if (dx * dx + dy * dy).sqrt() <= 10.0 {
-        touch_long_press(state, drag.output, slot.0, drag.last.x, drag.last.y);
+        touch_long_press(
+            state,
+            drag.output,
+            drag.entity,
+            slot.0,
+            drag.last.x,
+            drag.last.y,
+        );
         if let Some((_, drag)) = state.ui.ui_touch_mut(slot) {
             drag.valid = false;
             drag.action = ui::UiAction::Consume;

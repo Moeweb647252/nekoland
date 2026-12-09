@@ -1096,6 +1096,119 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 32；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 2026-12-09 第七轮：旋转截图修复与命中区收口
+
+- 分类复核：§3.0 的硬逻辑错误和意料外失误全部已有回归；设计项按
+  F-009/F-010/F-027b/F-031/F-033/F-037 逐条复核，F-032 的刘海/左侧收纳
+  仍按 `docs/plan.md:628` 推迟。复核中发现并修复新的硬逻辑错误 F-038。
+- F-038：DSI-1 `1200x2000@90` 的 IPC 截图只有 1200×1200 内容。根因是
+  headless/TTY capture 使用逻辑方向纹理，却把物理方向 + transform 交给
+  `OutputDamageTracker`，旋转后的场景被裁掉。现在 capture 统一使用
+  `render_size` + `Transform::Normal`；DrmCompositor 的主扫描链路不变。
+  `m2::split_layout_and_rotation_use_physical_mode_size` 增加旋转截图底边
+  非黑断言。
+- 设计收口：顶栏状态项的命中区从内缩的 30/38 px 扩到整条顶栏高度；
+  标题栏标题区从 shell 的 `maximize_hit` 反推，去掉固定 106 px 的右侧留白，
+  紧凑档多出约 42 px 标题宽度；Wi-Fi 菜单行高/步进/密码起点改由
+  `MenuModel` 提供，通知日历按 6 周月份预留 206 px。
+- 验证：`cargo test -p nekoland-ui --lib` 49 passed；
+  `cargo test -p nekoland-shell --lib metrics_tests` 3 passed；
+  `cargo test -p nekoland --test m2 split_layout_and_rotation_use_physical_mode_size`
+  通过。全量测试、clippy、fmt 在部署前重跑。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 真机部署：spec 09 greetd 会话链与 2026-12-09 第七轮产物
+
+- 部署方式：按 spec 09 §9 使用 `greetd` → `/usr/bin/nekoland-session` →
+  用户级 `nekoland.service`；不再走 `.profile`/`neko-getty` 直接 exec。
+  `/etc/greetd/config.toml` 的 `initial_session.command` 是
+  `/usr/bin/nekoland-session`；drop-in
+  `~/.config/systemd/user/nekoland.service.d/yunluo.conf` 为
+  `--backend tty --debug-ipc --socket neko`、`LIBSEAT_BACKEND=seatd`。
+- 产物：aarch64 release，stripped `15,749,936` bytes，sha256
+  `597f187f70c686eeadbcd6e9ce06590533a30ac87aa24267057f87017974df72`。
+  用 zstd 压缩到 `5.04 MiB` 后 scp 到真机，解压安装到 `/usr/bin/nekoland`；
+  运行中 `/proc/<pid>/exe` 的 sha256 与产物一致。
+- 启动链：`greetd.service` active、`nekoland-session` 保持运行、
+  `nekoland.service` active；logind 新会话为 seat0/tty1，cgroup 在
+  `user@1000.service/session.slice`。
+- 输出：DSI-1 `1200x2000@90`，scale 1.0，工作区
+  `[0, 36, 2000, 1164]`，stage canvas。
+- F-038 复测：修复前 IPC 截图 2000×1200 只有左上 1200×1200、右侧
+  800 px 全黑；修复后截图 2000×1200 全幅有内容，顶栏横跨 2000 px。
+  artifact：`target/test-artifacts/tablet-deploy-20261209.png`（修复前）、
+  `target/test-artifacts/tablet-after-fix-20261209.png` 和
+  `target/test-artifacts/tablet-after-fcitx-20261209.png`（修复后）、
+  `target/test-artifacts/tablet-final-20261209.png`（最终部署版）。
+- 交互复测：注入触摸 `(1836, 20)`（视觉矩形 3..33 之外、整条顶栏内）
+  打开控制中心；dump 的 ControlCenter surface 为 `320×358`，位于
+  `(1672, 40)`，截图 `target/test-artifacts/tablet-cc-20261209.png`。
+  最终部署版同一注入再次通过，截图
+  `target/test-artifacts/tablet-final-cc-20261209.png`。
+  Launchpad 和标题栏截图分别为
+  `target/test-artifacts/tablet-launchpad-20261209.png`、
+  `target/test-artifacts/tablet-foot-20261209.png`。
+- 静止唤醒：连续三次 `msg stats`，`loop_iterations` 13 → 16 → 19，
+  每次只增加 3（一条 stats 的 accept/read/flush），没有渲染增长
+  （`rendered` 稳定为 7），`armed_timers` 只有 `Clock`，没有
+  `UiRepaint` 或额外周期 timer。最终部署版的三次数据是
+  `loop_iterations` 24 → 27 → 30。
+- 真机数据：RSS `131,136 KiB`（U6 记录为 135,904 KiB，接近同一水平），
+  `frames.DSI-1.cpu_us_avg` 约 `24 ms`、`cpu_us_max` `142,447 µs`
+  （Panfrost 首次构图），`timer_registration_total` 随 Clock timer 重注册
+  增长（最终统计时刻为 4），静止时没有额外 `UiRepaint` timer。
+- 会话依赖：`fcitx5 5.1.12` 已按 spec 09 安装，restart 后
+  `/usr/bin/fcitx5 -d` 在 nekoland 的 cgroup 中运行，顶栏出现“英”
+  输入法项。`xwayland-satellite` 不在 Debian 软件源里，
+  真机没有该二进制，因此 `xwayland.enable=true` 仍会被启动探测拒绝
+  （`lacks --test-listenfd-support`）；这不是代码回退，需按
+  research/implementation-path.md 的独立二进制安装方式补齐。
+- 备份：`/opt/nekoland/backup-20261209T012815Z` 保存旧
+  `nekoland`/`nekoland-session`、greetd 配置、`.profile` 和旧用户单元。
+
+## 设计重构 F-027b / F-031：命中区与共享图标 — 2026-12-09
+
+- 方案：标题栏按钮的视觉/命中矩形统一到 shell
+  `title_bar_button_rects`；弹出层小控件用 `touch_target` 在面板边界内扩到
+  `control_height`；Launchpad/切换器/标题栏共用 `bridge/icon.rs` 和
+  `UiRenderCache`。
+- 验证：`cargo test -p nekoland-ui --lib` 46 passed；
+  `cargo test -p nekoland-shell --lib` 230 passed；
+  `cargo test -p nekoland --lib` 48 passed；
+  `m0::screenshot_matches_golden_with_tolerance` 通过。新增测试覆盖标题栏
+  命中槽、Banner 命中槽、切换器图标矩形、拖动登记几何、图片缓存失败重试和
+  壁纸生命周期。
+- 合理性：视觉尺寸不改，命中区只在面板/标题栏边界内扩大；共享图标路径避免
+  三套纹理缓存。F-027 已在第六轮接入 xdg-toplevel-icon buffer；F-032 仍缺
+  刘海和左侧菜单收纳，按 `docs/plan.md:628` 推迟。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 设计重构 F-027：xdg-toplevel-icon 与清除语义 — 2026-12-09
+
+- 方案：`set_icon` 只标记 pending，toplevel commit 后读 current 状态；SHM
+  像素用 `ptr::copy_nonoverlapping` 先复制，再按四种 ARGB/XRGB 格式转 RGBA；
+  限制 `256×256`，懒导入窗口纹理。标题栏和切换器优先用像素图标；没有像素
+  时由 loader 线程按 XDG 主题解析 icon name 并缓存正负结果，最后回退
+  desktop `Icon=`。`sync_window` 的 icon 参数改为保留/清除/设置三态。
+- 验证：`cargo test --workspace` 通过；`cargo clippy --workspace --all-targets
+  -- -D warnings`、`cargo fmt --check` 通过。单测数：ui 46、shell 232、bin 52；
+  m3 32，其中 `xdg_toplevel_icon_is_composited_into_the_title_bar` 用真实
+  xdg-toplevel-icon SHM buffer 截图断言标题栏图标中心为 `250,20,200`；
+  `xdg_toplevel_icon_name_resolves_through_the_icon_theme` 用临时
+  `hicolor/64x64/apps/*.svg` 验证 name-only 主题查找。
+- 合理性：xdg 像素优先、icon name 主题解析、desktop 回退、`set_icon(NULL)`
+  清除和 double-buffer 语义一致；图标在标题栏纹理之上合成。实际截图见
+  `target/test-artifacts/xdg-toplevel-icon.png` 和
+  `target/test-artifacts/xdg-toplevel-icon-name.png`。F-032 的刘海/左侧收纳
+  仍按 plan 推迟，不在本轮实现。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ## 设计重构 B-28：shell 不再伪造 UiActionMsg — 2026-12-08
 
 - 方案：`UiActionMsg` 只保留为 egui `UiOutput` 的入站 Message；shell 内部

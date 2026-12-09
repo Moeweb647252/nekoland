@@ -45,19 +45,8 @@ pub(super) fn build_launchpad(
         .get_resource::<nekoland_shell::ShellConfig>()
         .map(|config| config.0.clone())
         .unwrap_or_default();
-    let touchscreen = state
-        .shell
-        .world()
-        .get_resource::<InputDevices>()
-        .is_some_and(|devices| {
-            devices
-                .touchscreens
-                .values()
-                .any(|mapped| *mapped == output)
-        });
-    let density = nekoland_shell::ui::Density::resolve(
+    let density = nekoland_shell::ui::Density::resolve_popup(
         &config,
-        touchscreen,
         launchpad.opened_by == nekoland_shell::ui::InputKind::Touch,
     );
     let width = display_size.width as f32;
@@ -136,10 +125,15 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
     if !dirty {
         return;
     }
-    let mut events = state
+    let (mut events, mut drag) = state
         .ui
         .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
+        .map(|surface| {
+            (
+                std::mem::take(surface.events_mut()),
+                std::mem::take(surface.launchpad_drag()),
+            )
+        })
         .unwrap_or_default();
     let Some(ui_output) = state.ui.output_ui_mut(output) else {
         return;
@@ -156,8 +150,13 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
         input.density,
         input.theme,
         input.scale as f32,
+        &mut drag,
         &mut events,
     );
+    let drag = drag;
+    if let Some(surface) = state.ui.surface_mut(entity) {
+        surface.launchpad_drag = drag;
+    }
     let repaint_delay = layout.repaint_delay;
     let paint_us = {
         let Nekoland {
@@ -188,7 +187,7 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -201,31 +200,21 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
 }
 
 fn launchpad_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<LaunchpadFrame> {
-    let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
     let composite = super::render::ui_surface_presentation(state, entity).unwrap_or_default();
     let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
+    let element = super::ui_texture::ui_surface_element(
+        surface.element_id.clone(),
+        state.backend.renderer_ref().context_id(),
+        texture,
+        rect,
+        scale,
+        composite.opacity.0.clamp(0.0, 1.0).max(0.001),
+        Transform::Flipped180,
+    );
     Some(LaunchpadFrame {
-        elements: vec![NekoElement::Texture(
-            TextureRenderElement::from_static_texture(
-                surface.element_id.clone(),
-                context_id,
-                Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
-                texture,
-                1,
-                Transform::Flipped180,
-                Some(composite.opacity.0.clamp(0.0, 1.0).max(0.001)),
-                None,
-                Some(logical_size),
-                None,
-                smithay::backend::renderer::element::Kind::Unspecified,
-            ),
-        )],
+        elements: vec![NekoElement::UiTexture(element)],
     })
 }
 
@@ -255,112 +244,22 @@ fn launchpad_icons(
                 .iter()
                 .find(|app| &app.id == id)
                 .and_then(|app| app.icon_path.clone())
-                .map(|path| (path, widget.rect)),
+                .map(|path| (path, widget.icon_rect.unwrap_or(widget.rect))),
             _ => None,
         })
         .collect();
     let mut elements = Vec::new();
     for (path, rect) in visible {
-        if let Some(element) = launchpad_icon_element(state, &path, rect, origin, scale, composite)
-        {
+        let composite_scale = f64::from(composite.scale.0).max(1e-4);
+        let dest = ShellRect::new(
+            origin.x + f64::from(rect.min.x) * composite_scale,
+            origin.y + f64::from(rect.min.y) * composite_scale,
+            f64::from(rect.width()) * composite_scale,
+            f64::from(rect.height()) * composite_scale,
+        );
+        if let Some(element) = super::icon_element(state, &path, dest, scale, composite.opacity.0) {
             elements.push(element);
         }
     }
     elements
-}
-
-fn launchpad_icon_element(
-    state: &mut Nekoland,
-    path: &Path,
-    rect: egui::Rect,
-    origin: ShellRect,
-    scale: f64,
-    composite: nekoland_shell::ui::UiComposite,
-) -> Option<NekoElement> {
-    let width = (rect.width() as f64 * scale).ceil().max(1.0) as u32;
-    let height = (rect.height() as f64 * scale).ceil().max(1.0) as u32;
-    if state.ui.cache.request_image(path, width, height) {
-        crate::loader::request_image(state, path, width, height);
-    }
-    let use_count = state.ui.cache.next_use();
-    let mut image = state
-        .ui
-        .cache
-        .images
-        .remove(&(path.to_owned(), width, height))?;
-    image.last_used = use_count;
-    if image.texture.is_none()
-        && let Some(rgba) = image.rgba.take()
-    {
-        let (image_width, image_height) = (image.width, image.height);
-        image.texture = state
-            .backend
-            .renderer()
-            .import_memory(
-                &rgba,
-                Fourcc::Abgr8888,
-                Size::<i32, smithay::utils::Buffer>::from((
-                    image_width as i32,
-                    image_height as i32,
-                )),
-                false,
-            )
-            .ok();
-    }
-    state
-        .ui
-        .cache
-        .images
-        .insert((path.to_owned(), width, height), image);
-    let image = state
-        .ui
-        .cache
-        .images
-        .get(&(path.to_owned(), width, height))?;
-    let texture = image.texture.as_ref().cloned()?;
-    let composite_scale = f64::from(composite.scale.0).max(1e-4);
-    let icon = egui::Rect::from_min_size(
-        egui::pos2(
-            (origin.x + rect.min.x as f64 * composite_scale) as f32,
-            (origin.y + rect.min.y as f64 * composite_scale) as f32,
-        ),
-        egui::vec2(
-            (rect.width() as f64 * composite_scale) as f32,
-            (rect.height() as f64 * composite_scale) as f32,
-        ),
-    );
-    let source_aspect = image.width as f32 / image.height.max(1) as f32;
-    let box_aspect = icon.width() / icon.height().max(1.0);
-    let (dest_width, dest_height) = if source_aspect > box_aspect {
-        (icon.width(), icon.width() / source_aspect)
-    } else {
-        (icon.height() * source_aspect, icon.height())
-    };
-    let anchor = egui::pos2(
-        icon.center().x - dest_width * 0.5,
-        icon.min.y + (icon.height() * 0.42) - dest_height * 0.5,
-    );
-    let location = Point::<f64, Physical>::from((
-        (anchor.x as f64 * scale).round(),
-        (anchor.y as f64 * scale).round(),
-    ));
-    let logical_size = Size::<i32, Logical>::from((
-        (dest_width as f64 / scale).round().max(1.0) as i32,
-        (dest_height as f64 / scale).round().max(1.0) as i32,
-    ));
-    Some(NekoElement::Texture(
-        TextureRenderElement::from_static_texture(
-            image.element_id.clone(),
-            state.backend.renderer_ref().context_id(),
-            location,
-            texture,
-            1,
-            Transform::Normal,
-            Some(composite.opacity.0.clamp(0.0, 1.0)),
-            None,
-            Some(logical_size),
-            None,
-            smithay::backend::renderer::element::Kind::Unspecified,
-        ),
-    ))
 }

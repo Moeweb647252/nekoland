@@ -190,8 +190,8 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::PointerMotion { output, dx, dy } => {
                 crate::bridge::pointer_motion_from_touchpad(state, output, dx, dy);
             }
-            nekoland_shell::ops::Op::PointerClick { output } => {
-                crate::bridge::pointer_click_from_touchpad(state, output);
+            nekoland_shell::ops::Op::PointerClick { output, x, y } => {
+                crate::bridge::pointer_click_from_touchpad(state, output, x, y);
             }
             _ => {}
         }

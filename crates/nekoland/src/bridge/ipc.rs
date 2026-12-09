@@ -324,6 +324,9 @@ impl Nekoland {
                 config.clone(),
             ));
         crate::loader::reload_fonts(self, config.ui.font.clone(), config.ui.font_cjk.clone());
+        self.ui.cache.clear_icon_paths();
+        self.ui.cache.set_limit_mb(config.debug.icon_cache_mb);
+        self.ui.cache.trim_to_limit();
         self.reload_keyboard(&config);
         self.apply_output_config(&config)?;
         self.queue_all_outputs();
@@ -1184,6 +1187,12 @@ fn dump_ui<'a>(
                     widget.rect.width() as i32,
                     widget.rect.height() as i32,
                 ),
+                "icon_rect": widget.icon_rect.map(|rect| Rect::new(
+                    rect.min.x as i32,
+                    rect.min.y as i32,
+                    rect.width() as i32,
+                    rect.height() as i32,
+                )),
                 "visible": true,
                 "fill": null,
                 "text": widget.text,

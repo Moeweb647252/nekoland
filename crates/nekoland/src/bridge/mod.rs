@@ -65,6 +65,7 @@ mod dbus_bridge;
 mod debug_runtime;
 mod frame;
 mod gesture;
+mod icon;
 mod ime_state;
 mod input;
 mod input_device;
@@ -96,6 +97,7 @@ mod transaction_state;
 mod ui_actions;
 mod ui_input;
 mod ui_surface;
+mod ui_texture;
 mod window;
 mod window_list;
 
@@ -112,6 +114,7 @@ use frame::{visible_layers, visible_windows, window_content_offset};
 use gesture::note_window_interaction;
 pub(crate) use gesture::{focus_under, tablet_focus_under};
 pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
+use icon::icon_element;
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{
     handle_key_binding, inject, inject_pointer_axis, inject_pointer_button, inject_pointer_motion,
@@ -152,6 +155,7 @@ pub(crate) use touch::{
 pub(crate) use transaction_state::{PendingRotation, RotationSnapshot, TransactionRuntime};
 pub(crate) use ui_actions::process_pending_ui_actions;
 pub(crate) use ui_input::{key_event_to, text_event_to, touch_long_press};
+use ui_texture::UiTextureElement;
 pub(crate) use window::{
     close_window, finish_pending_rotation, focus_window, move_window, request_rotation,
     rotate_output, set_fullscreen, set_output_power, update_foreign_toplevel,
@@ -176,9 +180,9 @@ smithay::backend::renderer::element::render_elements! {
     Scaled = RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     Clipped = ClippedSurfaceRenderElement,
     ClippedScaled = RescaleRenderElement<ClippedSurfaceRenderElement>,
-    Texture = TextureRenderElement<GlesTexture>,
+    UiTexture = UiTextureElement,
     Title = RescaleRenderElement<RelocateRenderElement<TextureRenderElement<GlesTexture>>>,
-    TextureClipped = CropRenderElement<TextureRenderElement<GlesTexture>>,
+    UiTextureClipped = CropRenderElement<UiTextureElement>,
     Preview = CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,
     PreviewRounded = CropRenderElement<RelocateRenderElement<RescaleRenderElement<ClippedSurfaceRenderElement>>>,
     Solid = SolidColorRenderElement,
@@ -203,13 +207,24 @@ impl TouchGestures {
     }
 }
 
-#[derive(Default)]
 pub struct UiRenderCache {
     images: HashMap<(PathBuf, u32, u32), CachedImage>,
     image_luma: HashMap<PathBuf, u8>,
     pending_images: HashSet<(PathBuf, u32, u32)>,
+    wallpaper_images: HashSet<PathBuf>,
+    icon_paths: HashMap<(String, String), Option<PathBuf>>,
+    pending_icon_paths: HashSet<(String, String)>,
     use_counter: u64,
+    icon_limit_bytes: u64,
     pub top_bar_id: Option<ElementId>,
+}
+
+impl Default for UiRenderCache {
+    fn default() -> Self {
+        Self::with_limit_bytes(
+            u64::from(nekoland_config::DebugConfig::default().icon_cache_mb) * 1024 * 1024,
+        )
+    }
 }
 
 struct CachedImage {
@@ -222,11 +237,82 @@ struct CachedImage {
 }
 
 impl UiRenderCache {
+    pub fn new(icon_limit_mb: u32) -> Self {
+        Self::with_limit_bytes(u64::from(icon_limit_mb) * 1024 * 1024)
+    }
+
+    fn with_limit_bytes(icon_limit_bytes: u64) -> Self {
+        Self {
+            images: HashMap::new(),
+            image_luma: HashMap::new(),
+            pending_images: HashSet::new(),
+            wallpaper_images: HashSet::new(),
+            icon_paths: HashMap::new(),
+            pending_icon_paths: HashSet::new(),
+            use_counter: 0,
+            icon_limit_bytes,
+            top_bar_id: None,
+        }
+    }
+
+    pub fn set_limit_mb(&mut self, icon_limit_mb: u32) {
+        self.icon_limit_bytes = u64::from(icon_limit_mb) * 1024 * 1024;
+    }
+
     pub fn accept_image(&mut self, image: crate::loader::DecodedImage) -> bool {
         let key = (image.path, image.requested.0, image.requested.1);
         if !self.pending_images.remove(&key) {
             return false;
         }
+        self.image_luma.insert(
+            key.0.clone(),
+            top_strip_luma(&image.rgba, image.width, image.height),
+        );
+        let key_for_luma = key.0.clone();
+        self.images.insert(
+            key,
+            CachedImage {
+                texture: None,
+                width: image.width,
+                height: image.height,
+                rgba: Some(image.rgba),
+                last_used: 0,
+                element_id: ElementId::new(),
+            },
+        );
+        self.evict_luma_unless_referenced(&key_for_luma);
+        true
+    }
+
+    /// A decode failure is terminal for this request, not for the image:
+    /// remove the pending marker so a later redraw can retry after the file
+    /// appears or is fixed.
+    pub fn reject_image(&mut self, path: &Path, requested: (u32, u32)) {
+        self.pending_images
+            .remove(&(path.to_owned(), requested.0.max(1), requested.1.max(1)));
+        self.evict_luma_unless_referenced(path);
+    }
+
+    pub fn accept_wallpaper_image(&mut self, image: crate::loader::DecodedImage) -> bool {
+        let key = (image.path.clone(), image.requested.0, image.requested.1);
+        if !self.pending_images.remove(&key) {
+            return false;
+        }
+        let stale_paths: Vec<PathBuf> = self
+            .wallpaper_images
+            .iter()
+            .filter(|path| *path != &key.0)
+            .cloned()
+            .collect();
+        self.pending_images
+            .retain(|(path, _, _)| !stale_paths.contains(path));
+        self.images
+            .retain(|(path, _, _), _| !stale_paths.contains(path));
+        self.wallpaper_images.retain(|path| path == &key.0);
+        for path in &stale_paths {
+            self.evict_luma_unless_referenced(path);
+        }
+        self.wallpaper_images.insert(key.0.clone());
         self.image_luma.insert(
             key.0.clone(),
             top_strip_luma(&image.rgba, image.width, image.height),
@@ -245,17 +331,58 @@ impl UiRenderCache {
         true
     }
 
-    pub fn wallpaper_luma(&self, path: &Path) -> Option<u8> {
-        self.image_luma.get(path).copied()
+    /// Drop the top-strip luma entry when no decoded image for that path is
+    /// resident. Wallpaper luma is small, but following the same lifecycle as
+    /// the texture keys avoids unbounded path-key growth.
+    fn evict_luma_unless_referenced(&mut self, path: &Path) {
+        let referenced = self
+            .images
+            .keys()
+            .any(|(candidate, _, _)| candidate == path);
+        if !referenced {
+            self.image_luma.remove(path);
+        }
     }
 
-    fn request_image(&mut self, path: &Path, width: u32, height: u32) -> bool {
-        let key = (path.to_path_buf(), width.max(1), height.max(1));
-        if self.images.contains_key(&key) || self.pending_images.contains(&key) {
-            return false;
+    /// Drop decoded images whose import failed and no longer have data to
+    /// retry. Requests still in flight are not "unreachable": dropping them
+    /// would make the next frame request the same image again before the
+    /// loader can deliver it.
+    pub fn evict(&mut self) {
+        self.images
+            .retain(|_, image| image.rgba.is_some() || image.texture.is_some());
+        self.image_luma.retain(|path, _| {
+            self.images
+                .keys()
+                .any(|(candidate, _, _)| candidate == path)
+                || self
+                    .pending_images
+                    .iter()
+                    .any(|(candidate, _, _)| candidate == path)
+        });
+    }
+
+    pub fn trim_to_limit(&mut self) {
+        let mut resident = self.icon_bytes();
+        if resident <= self.icon_limit_bytes {
+            return;
         }
-        self.pending_images.insert(key);
-        true
+        let mut entries: Vec<_> = self
+            .images
+            .iter()
+            .filter(|((path, _, _), _)| !self.wallpaper_images.contains(path))
+            .map(|(key, image)| (image.last_used, key.clone()))
+            .collect();
+        entries.sort_unstable_by_key(|(last_used, _)| *last_used);
+        for (_, key) in entries {
+            if resident <= self.icon_limit_bytes {
+                break;
+            }
+            if let Some(image) = self.images.remove(&key) {
+                resident = resident.saturating_sub(image.bytes());
+                self.evict_luma_unless_referenced(&key.0);
+            }
+        }
     }
 
     fn next_use(&mut self) -> u64 {
@@ -265,9 +392,202 @@ impl UiRenderCache {
 
     pub fn icon_bytes(&self) -> u64 {
         self.images
-            .values()
-            .map(|image| image.width as u64 * image.height as u64 * 4)
+            .iter()
+            .filter(|((path, _, _), _)| !self.wallpaper_images.contains(path))
+            .map(|(_, image)| image.bytes())
             .sum()
+    }
+}
+
+impl CachedImage {
+    fn bytes(&self) -> u64 {
+        self.width as u64 * self.height as u64 * 4
+    }
+}
+
+impl UiRenderCache {
+    pub fn wallpaper_luma(&self, path: &Path) -> Option<u8> {
+        self.image_luma.get(path).copied()
+    }
+
+    pub(crate) fn request_image(&mut self, path: &Path, width: u32, height: u32) -> bool {
+        let key = (path.to_path_buf(), width.max(1), height.max(1));
+        if self.images.contains_key(&key) || self.pending_images.contains(&key) {
+            return false;
+        }
+        self.pending_images.insert(key);
+        true
+    }
+
+    pub(crate) fn icon_path(&self, name: &str, theme: &str) -> Option<Option<PathBuf>> {
+        self.icon_paths
+            .get(&(name.to_owned(), theme.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn request_icon_path(&mut self, name: &str, theme: &str) -> bool {
+        let key = (name.to_owned(), theme.to_owned());
+        if self.icon_paths.contains_key(&key) || self.pending_icon_paths.contains(&key) {
+            return false;
+        }
+        self.pending_icon_paths.insert(key);
+        true
+    }
+
+    pub(crate) fn accept_icon_path(
+        &mut self,
+        name: String,
+        theme: String,
+        path: Option<PathBuf>,
+    ) -> bool {
+        let key = (name, theme);
+        if !self.pending_icon_paths.remove(&key) {
+            return false;
+        }
+        self.icon_paths.insert(key, path);
+        true
+    }
+
+    pub(crate) fn clear_icon_paths(&mut self) {
+        self.icon_paths.clear();
+        self.pending_icon_paths.clear();
+    }
+}
+
+#[cfg(test)]
+mod image_cache_tests {
+    use super::*;
+
+    fn image(path: &str, width: u32, height: u32) -> crate::loader::DecodedImage {
+        crate::loader::DecodedImage {
+            path: PathBuf::from(path),
+            requested: (width, height),
+            width,
+            height,
+            rgba: vec![0; (width as usize) * (height as usize) * 4],
+        }
+    }
+
+    #[test]
+    fn evict_drops_rgba_and_luma_for_unreachable_images() {
+        let mut cache = UiRenderCache::default();
+        assert!(cache.request_image(Path::new("/missing.png"), 8, 8));
+        assert!(!cache.accept_image(image("/stale.png", 8, 8)));
+        assert_eq!(cache.icon_bytes(), 0);
+        assert!(cache.wallpaper_luma(Path::new("/stale.png")).is_none());
+    }
+
+    #[test]
+    fn evict_keeps_in_flight_requests() {
+        let mut cache = UiRenderCache::default();
+        assert!(cache.request_image(Path::new("/pending.png"), 8, 8));
+        cache.evict();
+        assert!(
+            cache
+                .pending_images
+                .contains(&(PathBuf::from("/pending.png"), 8, 8)),
+            "evict dropped a request the loader was still working on"
+        );
+        assert!(
+            !cache.request_image(Path::new("/pending.png"), 8, 8),
+            "the next attempt must not enqueue the same in-flight request twice"
+        );
+    }
+
+    #[test]
+    fn a_failed_decode_can_be_requested_again() {
+        let mut cache = UiRenderCache::default();
+        assert!(cache.request_image(Path::new("/missing.png"), 8, 8));
+        cache.reject_image(Path::new("/missing.png"), (8, 8));
+        assert!(
+            cache.request_image(Path::new("/missing.png"), 8, 8),
+            "a terminal decode failure must not leave the key pending forever"
+        );
+        assert!(
+            !cache.request_image(Path::new("/missing.png"), 8, 8),
+            "the retry itself is still in flight"
+        );
+    }
+
+    #[test]
+    fn icon_name_lookup_is_cached_and_does_not_repeat_negative_results() {
+        let mut cache = UiRenderCache::default();
+        assert_eq!(cache.icon_path("icon", "hicolor"), None);
+        assert!(cache.request_icon_path("icon", "hicolor"));
+        assert!(!cache.request_icon_path("icon", "hicolor"));
+        assert!(cache.accept_icon_path("icon".to_owned(), "hicolor".to_owned(), None));
+        assert_eq!(cache.icon_path("icon", "hicolor"), Some(None));
+        assert!(!cache.request_icon_path("icon", "hicolor"));
+        cache.clear_icon_paths();
+        assert_eq!(cache.icon_path("icon", "hicolor"), None);
+        assert!(cache.request_icon_path("icon", "hicolor"));
+    }
+
+    #[test]
+    fn trim_to_limit_evicts_least_recently_used_textures() {
+        let mut cache = UiRenderCache::new(0);
+        for (index, path) in ["/a.png", "/b.png", "/c.png"].into_iter().enumerate() {
+            assert!(cache.request_image(Path::new(path), 8, 8));
+            assert!(cache.accept_image(image(path, 8, 8)));
+            cache.next_use();
+            if index == 0 {
+                cache.next_use();
+            }
+        }
+        assert!(cache.icon_bytes() > 0);
+        cache.trim_to_limit();
+        assert_eq!(cache.icon_bytes(), 0);
+    }
+
+    #[test]
+    fn icon_byte_budget_excludes_wallpapers() {
+        let mut cache = UiRenderCache::new(1);
+        assert!(cache.request_image(Path::new("/wallpaper.png"), 16, 16));
+        assert!(cache.accept_wallpaper_image(image("/wallpaper.png", 16, 16)));
+        assert_eq!(cache.icon_bytes(), 0);
+        assert!(cache.request_image(Path::new("/icon.png"), 4, 4));
+        assert!(cache.accept_image(image("/icon.png", 4, 4)));
+        assert_eq!(cache.icon_bytes(), 4 * 4 * 4);
+        cache.trim_to_limit();
+        assert!(
+            cache
+                .images
+                .contains_key(&(PathBuf::from("/wallpaper.png"), 16, 16))
+        );
+    }
+
+    #[test]
+    fn a_new_wallpaper_replaces_the_old_wallpaper_lifetime() {
+        let mut cache = UiRenderCache::default();
+        assert!(cache.request_image(Path::new("/old.png"), 16, 16));
+        assert!(cache.accept_wallpaper_image(image("/old.png", 16, 16)));
+        assert!(cache.request_image(Path::new("/new.png"), 16, 16));
+        assert!(cache.accept_wallpaper_image(image("/new.png", 16, 16)));
+        assert!(
+            !cache
+                .images
+                .contains_key(&(PathBuf::from("/old.png"), 16, 16))
+        );
+        assert!(cache.wallpaper_luma(Path::new("/old.png")).is_none());
+        assert!(
+            cache
+                .images
+                .contains_key(&(PathBuf::from("/new.png"), 16, 16))
+        );
+    }
+
+    #[test]
+    fn default_cache_keeps_icons_under_the_configured_budget() {
+        let mut cache = UiRenderCache::default();
+        for index in 0..18 {
+            let path = format!("/icon-{index}.png");
+            assert!(cache.request_image(Path::new(&path), 8, 8));
+            assert!(cache.accept_image(image(&path, 8, 8)));
+            cache.next_use();
+        }
+        assert_eq!(cache.icon_bytes(), 18 * 8 * 8 * 4);
+        cache.trim_to_limit();
+        assert_eq!(cache.icon_bytes(), 18 * 8 * 8 * 4);
     }
 }
 

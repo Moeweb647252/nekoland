@@ -80,6 +80,13 @@ impl Spring {
             return !self.is_at_rest();
         }
         let dt = dt_seconds * self.config.slowdown.max(f64::EPSILON);
+        for step in spring_substeps(dt, self.config) {
+            self.integrate(step);
+        }
+        !self.is_at_rest()
+    }
+
+    fn integrate(&mut self, dt: f64) {
         let omega = self.config.stiffness.max(0.0).sqrt();
         let zeta = self.config.damping_ratio.max(0.0);
         let displacement = self.position - self.target;
@@ -87,7 +94,6 @@ impl Spring {
             -self.config.stiffness * displacement - 2.0 * zeta * omega * self.velocity;
         self.velocity += acceleration * dt;
         self.position += self.velocity * dt;
-        !self.is_at_rest()
     }
 
     pub fn is_at_rest(&self) -> bool {
@@ -98,6 +104,15 @@ impl Spring {
         self.position = self.target;
         self.velocity = 0.0;
     }
+}
+
+fn spring_substeps(dt: f64, config: SpringConfig) -> impl Iterator<Item = f64> {
+    let steps = (dt * config.stiffness.max(0.0).sqrt() / 0.5)
+        .ceil()
+        .max(1.0);
+    let steps = steps.min(256.0);
+    let step = dt / steps;
+    std::iter::repeat_n(step, steps as usize)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,12 +282,14 @@ impl ProgressSpring {
             return true;
         }
         let dt = dt * self.config.slowdown.max(f64::EPSILON);
-        let displacement = self.position - self.target;
-        let omega = self.config.stiffness.max(0.0).sqrt();
-        let damping = 2.0 * self.config.damping_ratio.max(0.0) * omega;
-        let acceleration = -self.config.stiffness * displacement - damping * self.velocity;
-        self.velocity += acceleration * dt;
-        self.position = (self.position + self.velocity * dt).clamp(0.0, 1.0);
+        for step in spring_substeps(dt, self.config) {
+            let displacement = self.position - self.target;
+            let omega = self.config.stiffness.max(0.0).sqrt();
+            let damping = 2.0 * self.config.damping_ratio.max(0.0) * omega;
+            let acceleration = -self.config.stiffness * displacement - damping * self.velocity;
+            self.velocity += acceleration * step;
+            self.position += self.velocity * step;
+        }
         if (self.position - self.target).abs() < 0.002 && self.velocity.abs() < 0.02 {
             self.position = self.target;
             self.velocity = 0.0;
@@ -500,6 +517,22 @@ mod tests {
         assert!(
             spring.position() > slow.position(),
             "a faster release should advance further than a zero-velocity release"
+        );
+    }
+
+    #[test]
+    fn a_large_progress_step_does_not_overshoot_and_bounce_back() {
+        let config = SpringConfig::default();
+        let mut spring = ProgressSpring::default();
+        spring.snap(0.0);
+        spring.release(1.0, config);
+        spring.advance(Duration::from_millis(16));
+        spring.advance(Duration::from_millis(116));
+        assert!(spring.velocity() >= 0.0, "large step reversed velocity");
+        assert!(
+            spring.position() <= 1.0,
+            "progress escaped its range: {}",
+            spring.position()
         );
     }
 

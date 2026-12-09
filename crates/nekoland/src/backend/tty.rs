@@ -75,6 +75,13 @@ impl TtyOutput {
         self.transform.transform_size(self.size)
     }
 
+    /// Capture textures keep the logical orientation so screenshots and
+    /// image-copy clients see the same coordinates as layout and hit testing.
+    /// Only the scanout compositor applies the output rotation.
+    fn capture_render_size(&self) -> Size<i32, smithay::utils::Physical> {
+        self.render_size()
+    }
+
     pub fn render(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -136,12 +143,16 @@ impl TtyOutput {
             return Ok(());
         }
         self.transform = transform;
-        let size = self.render_size();
+        let size = self.capture_render_size();
         self.capture = renderer.create_buffer(
             Fourcc::Xrgb8888,
             smithay::utils::Size::<i32, smithay::utils::Buffer>::from((size.w, size.h)),
         )?;
-        self.capture_damage = OutputDamageTracker::new(self.size, self.scale, transform);
+        // The capture texture follows the same logical orientation as the UI
+        // scene. The scanout compositor still applies `transform` to the DRM
+        // buffer; applying it again here would clip a rotated scene against a
+        // logical-sized capture buffer.
+        self.capture_damage = OutputDamageTracker::new(size, self.scale, Transform::Normal);
         self.capture_age = 0;
         Ok(())
     }
@@ -154,7 +165,7 @@ impl TtyOutput {
     ) -> anyhow::Result<()> {
         self.size = size;
         self.refresh_mhz = refresh_mhz;
-        let render_size = self.render_size();
+        let render_size = self.capture_render_size();
         self.capture = renderer.create_buffer(
             Fourcc::Xrgb8888,
             smithay::utils::Size::<i32, smithay::utils::Buffer>::from((
@@ -162,14 +173,15 @@ impl TtyOutput {
                 render_size.h,
             )),
         )?;
-        self.capture_damage = OutputDamageTracker::new(size, self.scale, self.transform);
+        self.capture_damage = OutputDamageTracker::new(render_size, self.scale, Transform::Normal);
         self.capture_age = 0;
         Ok(())
     }
 
     pub fn set_scale(&mut self, scale: f64) {
         self.scale = scale;
-        self.capture_damage = OutputDamageTracker::new(self.size, scale, self.transform);
+        self.capture_damage =
+            OutputDamageTracker::new(self.capture_render_size(), scale, Transform::Normal);
         self.capture_age = 0;
     }
 
@@ -575,9 +587,10 @@ fn create_output(
     )
     .map_err(|error| anyhow::anyhow!("failed to create DRM compositor for {name}: {error}"))?;
     let size = Size::<i32, smithay::utils::Physical>::from((wl_mode.size.w, wl_mode.size.h));
+    let capture_size = Transform::Normal.transform_size(size);
     let capture = renderer.create_buffer(
         Fourcc::Xrgb8888,
-        smithay::utils::Size::<i32, smithay::utils::Buffer>::from((size.w, size.h)),
+        smithay::utils::Size::<i32, smithay::utils::Buffer>::from((capture_size.w, capture_size.h)),
     )?;
     Ok(Some(TtyOutput {
         name,
@@ -592,7 +605,7 @@ fn create_output(
         refresh_mhz: wl_mode.refresh as u32,
         compositor,
         capture,
-        capture_damage: OutputDamageTracker::new(size, 1.0, Transform::Normal),
+        capture_damage: OutputDamageTracker::new(capture_size, 1.0, Transform::Normal),
         capture_age: 0,
         frames_rendered: 0,
         frames_skipped: 0,

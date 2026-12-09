@@ -36,6 +36,21 @@ pub fn paint_power_dialog(
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
 ) {
+    if ui.input(|input| input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowUp)) {
+        clicked.push(UiAction::PowerMenuFocus(-1));
+    }
+    if ui.input(|input| input.key_pressed(Key::ArrowRight) || input.key_pressed(Key::ArrowDown)) {
+        clicked.push(UiAction::PowerMenuFocus(1));
+    }
+    if ui.input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::Space)) {
+        let action = match view.confirm {
+            Some(action) => UiAction::ConfirmPower(action),
+            None => UiAction::ActivatePower(
+                PowerAction::ALL[view.focus.min(PowerAction::ALL.len() - 1)],
+            ),
+        };
+        clicked.push(action);
+    }
     if ui.input(|input| input.key_pressed(Key::Escape)) {
         clicked.push(UiAction::CancelPower);
     }
@@ -87,7 +102,7 @@ pub fn paint_power_dialog(
             "取消",
             UiAction::CancelPower,
             false,
-            false,
+            view.focus == 0,
             metrics,
             theme,
             widgets,
@@ -102,7 +117,7 @@ pub fn paint_power_dialog(
             "确认",
             UiAction::ConfirmPower(action),
             action == PowerAction::PowerOff,
-            true,
+            view.focus == 1,
             metrics,
             theme,
             widgets,
@@ -179,6 +194,9 @@ fn paint_button(
     clicked: &mut Vec<UiAction>,
 ) {
     let response = ui.interact(rect, Id::unique(("power-dialog", label)), Sense::click());
+    if focused && !response.has_focus() {
+        response.request_focus();
+    }
     let fill = if danger {
         egui::Color32::from_rgba_unmultiplied(242, 85, 90, 46)
     } else if response.hovered() {
@@ -211,8 +229,182 @@ fn paint_button(
         action_label: "power-dialog".to_owned(),
         text: label.to_owned(),
         rect,
+        icon_rect: None,
     });
     if response.clicked() {
         clicked.push(action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekoland_shell::ui::PowerAction;
+
+    #[test]
+    fn power_dialog_registers_every_action_option() {
+        let view = PowerDialogView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            confirm: None,
+            focus: 0,
+        };
+        let (widgets, _) = crate::run_ui_frame(800.0, 600.0, |ui, widgets, clicked| {
+            paint_power_dialog(
+                ui,
+                &view,
+                Theme::resolve(&Default::default(), true),
+                widgets,
+                clicked,
+            );
+        });
+        for action in [
+            PowerAction::Lock,
+            PowerAction::Suspend,
+            PowerAction::Reboot,
+            PowerAction::PowerOff,
+        ] {
+            assert!(
+                widgets
+                    .iter()
+                    .any(|widget| { widget.action == UiAction::ActivatePower(action) }),
+                "power dialog is missing {action:?}"
+            );
+        }
+        let panel = power_dialog_panel(&view);
+        assert!(
+            widgets
+                .iter()
+                .filter(|widget| matches!(widget.action, UiAction::ActivatePower(_)))
+                .all(|widget| panel.contains_rect(widget.rect)),
+            "power options escaped the panel"
+        );
+    }
+
+    #[test]
+    fn confirmation_dialog_registers_confirm_and_cancel() {
+        let view = PowerDialogView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            confirm: Some(PowerAction::PowerOff),
+            focus: 0,
+        };
+        let (widgets, _) = crate::run_ui_frame(800.0, 600.0, |ui, widgets, clicked| {
+            paint_power_dialog(
+                ui,
+                &view,
+                Theme::resolve(&Default::default(), true),
+                widgets,
+                clicked,
+            );
+        });
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::ConfirmPower(PowerAction::PowerOff))
+        );
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::CancelPower)
+        );
+    }
+
+    fn key_actions(view: PowerDialogView, events: &[egui::Event]) -> Vec<UiAction> {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("power-dialog-keys");
+        let mut clicked = Vec::new();
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(view.width, view.height),
+            )),
+            events: events.to_vec(),
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport,
+            egui::ViewportInfo {
+                inner_rect: input.screen_rect,
+                ..Default::default()
+            },
+        );
+        let output = ctx.run_ui(input, |ui| {
+            paint_power_dialog(
+                ui,
+                &view,
+                Theme::resolve(&Default::default(), true),
+                &mut Vec::new(),
+                &mut clicked,
+            );
+        });
+        output.drop_without_applying_deltas();
+        clicked
+    }
+
+    #[test]
+    fn power_dialog_arrows_move_focus_and_enter_activates_the_selected_item() {
+        let view = PowerDialogView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            confirm: None,
+            focus: 1,
+        };
+        assert_eq!(
+            key_actions(
+                view.clone(),
+                &[egui::Event::Key {
+                    key: Key::ArrowRight,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            ),
+            vec![UiAction::PowerMenuFocus(1)],
+        );
+        let mut view = view;
+        view.focus = 2;
+        assert_eq!(
+            key_actions(
+                view,
+                &[egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            ),
+            vec![UiAction::ActivatePower(PowerAction::Reboot)],
+        );
+    }
+
+    #[test]
+    fn confirmation_dialog_enter_confirms_the_pending_action() {
+        let view = PowerDialogView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            confirm: Some(PowerAction::PowerOff),
+            focus: 1,
+        };
+        assert_eq!(
+            key_actions(
+                view,
+                &[egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            ),
+            vec![UiAction::ConfirmPower(PowerAction::PowerOff)],
+        );
     }
 }

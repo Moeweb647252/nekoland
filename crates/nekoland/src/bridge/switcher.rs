@@ -1,11 +1,12 @@
 use super::*;
-use nekoland_ui::{SwitcherEntry, SwitcherView};
+use nekoland_ui::{SwitcherCardMetrics, SwitcherEntry, SwitcherView};
 use std::hash::{Hash, Hasher};
 
 pub(super) struct SwitcherFrame {
     pub(super) elements: Vec<NekoElement>,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_switcher(
     state: &mut Nekoland,
     output: Entity,
@@ -33,27 +34,10 @@ pub(super) fn build_switcher(
         .world()
         .get::<OutputStage>(output)
         .map(|stage| stage.0.clone())?;
-    let entries: Vec<SwitcherEntry> = stage
+    let windows: Vec<_> = stage
         .recents
         .iter()
         .flat_map(|item| item.windows())
-        .map(|window| {
-            let info = state
-                .shell
-                .world()
-                .get::<AppInfo>(window)
-                .cloned()
-                .unwrap_or_default();
-            SwitcherEntry {
-                window,
-                title: if info.title.is_empty() {
-                    info.app_id.clone()
-                } else {
-                    info.title
-                },
-                app_id: info.app_id,
-            }
-        })
         .collect();
     let surface = state
         .shell
@@ -68,6 +52,36 @@ pub(super) fn build_switcher(
                 })
                 .map(|(_, surface)| surface.clone())
         })?;
+    let width = surface.rect.width as f32;
+    let view_height = surface.rect.height as f32;
+    let layout = SwitcherCardMetrics::for_size(width, view_height, windows.len());
+    let mut entries = Vec::with_capacity(windows.len());
+    for window in windows {
+        let info = state
+            .shell
+            .world()
+            .get::<AppInfo>(window)
+            .cloned()
+            .unwrap_or_default();
+        entries.push(SwitcherEntry {
+            window,
+            title: if info.title.is_empty() {
+                info.app_id.clone()
+            } else {
+                info.title
+            },
+            app_id: info.app_id,
+            thumbnail: Some(egui::Rect::from_min_size(
+                egui::pos2(10.0, 10.0),
+                egui::vec2(
+                    (layout.card_width - 20.0).max(1.0),
+                    ((view_height - 16.0) * 0.62 - 20.0).max(1.0),
+                ),
+            )),
+            icon: info.icon,
+            icon_path: super::icon::window_icon_path(state, window),
+        });
+    }
     let view = SwitcherView {
         width: surface.rect.width as f32,
         height: surface.rect.height as f32,
@@ -101,7 +115,80 @@ pub(super) fn build_switcher(
         }
     };
     refresh_switcher(state, output, entity, &view, theme, hash, scale);
-    switcher_elements(state, entity, scale)
+    Some(switcher_frame(state, output, entity, &view, scale))
+}
+
+fn switcher_frame(
+    state: &mut Nekoland,
+    output: Entity,
+    entity: Entity,
+    view: &SwitcherView,
+    scale: f64,
+) -> SwitcherFrame {
+    let Some(main) = switcher_elements(state, entity, scale) else {
+        return SwitcherFrame {
+            elements: Vec::new(),
+        };
+    };
+    let mut elements = switcher_previews(state, output, view, scale);
+    elements.extend(switcher_icons(state, output, view, scale));
+    elements.extend(main.elements);
+    SwitcherFrame { elements }
+}
+
+fn switcher_icons(
+    state: &mut Nekoland,
+    output: Entity,
+    view: &SwitcherView,
+    scale: f64,
+) -> Vec<NekoElement> {
+    let Some((entity, surface)) = state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(state.shell.world())
+                .find(|(_, surface)| {
+                    surface.kind == nekoland_shell::ui::SurfaceKind::Switcher
+                        && surface.output == output
+                })
+                .map(|(entity, surface)| (entity, surface.clone()))
+        })
+    else {
+        return Vec::new();
+    };
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
+    let origin = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
+    let composite_scale = f64::from(composite.scale.0).max(1e-4);
+    let layout = SwitcherCardMetrics::of(view);
+    let mut elements = Vec::new();
+    for (index, entry) in view.entries.iter().enumerate() {
+        let icon = layout.icon(index);
+        let dest = ShellRect::new(
+            origin.x + f64::from(icon.min.x) * composite_scale,
+            origin.y + f64::from(icon.min.y) * composite_scale,
+            f64::from(icon.width()) * composite_scale,
+            f64::from(icon.height()) * composite_scale,
+        );
+        if let Some(window_icon) = super::icon::window_icon(state, entry.window) {
+            elements.push(super::icon::texture_element(
+                state,
+                &window_icon,
+                dest,
+                scale,
+                composite.opacity.0,
+            ));
+            continue;
+        }
+        let Some(path) = &entry.icon_path else {
+            continue;
+        };
+        if let Some(element) = super::icon_element(state, path, dest, scale, composite.opacity.0) {
+            elements.push(element);
+        }
+    }
+    elements
 }
 
 fn refresh_switcher(
@@ -168,7 +255,7 @@ fn refresh_switcher(
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -185,25 +272,124 @@ fn switcher_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
     let rect = surface.rect;
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
     Some(SwitcherFrame {
-        elements: vec![NekoElement::Texture(
-            TextureRenderElement::from_static_texture(
+        elements: vec![NekoElement::UiTexture(
+            super::ui_texture::ui_surface_element(
                 surface.element_id.clone(),
                 context_id,
-                Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
                 texture,
-                1,
+                rect,
+                scale,
+                1.0,
                 Transform::Flipped180,
-                None,
-                None,
-                Some(logical_size),
-                None,
-                smithay::backend::renderer::element::Kind::Unspecified,
             ),
         )],
     })
+}
+
+fn switcher_previews(
+    state: &mut Nekoland,
+    output: Entity,
+    view: &SwitcherView,
+    scale: f64,
+) -> Vec<NekoElement> {
+    let mut elements = Vec::new();
+    let clipped_surface = state
+        .ui
+        .effects
+        .as_ref()
+        .and_then(|effects| effects.clipped_surface().cloned());
+    let renderer = state.backend.renderer();
+    let Some((surface_entity, surface)) = state
+        .shell
+        .world()
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(state.shell.world())
+                .find(|(_, surface)| {
+                    surface.kind == nekoland_shell::ui::SurfaceKind::Switcher
+                        && surface.output == output
+                })
+                .map(|(entity, surface)| (entity, surface.clone()))
+        })
+    else {
+        return elements;
+    };
+    let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), surface_entity);
+    let origin = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
+    for (index, entry) in view.entries.iter().enumerate() {
+        let Some(handle) = state.handles.windows.get(&entry.window).cloned() else {
+            continue;
+        };
+        let geometry = handle.geometry();
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            continue;
+        }
+        let layout = SwitcherCardMetrics::of(view);
+        let preview = entry.thumbnail_rect(layout, index);
+        let preview = ShellRect::new(
+            origin.x + f64::from(preview.min.x),
+            origin.y + f64::from(preview.min.y),
+            f64::from(preview.width()).max(1.0),
+            f64::from(preview.height()).max(1.0),
+        );
+        let crop = super::frame::physical_ui_rect(preview, scale);
+        let origin = Point::<i32, Physical>::from((crop.loc.x, crop.loc.y));
+        let rendered: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            handle.render_elements(renderer, origin, scale.into(), 1.0);
+        let reference = Rectangle::new(
+            Point::<i32, Physical>::from((0, 0)),
+            Size::<i32, Physical>::from((
+                (geometry.size.w as f64 * scale).round() as i32,
+                (geometry.size.h as f64 * scale).round() as i32,
+            )),
+        );
+        let fit = (crop.size.w as f64 / reference.size.w as f64)
+            .min(crop.size.h as f64 / reference.size.h as f64);
+        if let Some(program) = clipped_surface.as_ref()
+            && fit > 0.0
+        {
+            let geometry = Rectangle::<f64, Logical>::new(
+                Point::from((crop.loc.x as f64 / scale, crop.loc.y as f64 / scale)),
+                Size::from((geometry.size.w as f64, geometry.size.h as f64)),
+            );
+            let radius = (12.0 / (scale * fit))
+                .clamp(0.0, geometry.size.w.min(geometry.size.h) * 0.5)
+                as f32;
+            let rounded = rendered.into_iter().map(|element| {
+                super::ClippedSurfaceRenderElement::new(
+                    element,
+                    Scale::from(scale),
+                    geometry,
+                    program.clone(),
+                    [radius; 4],
+                )
+            });
+            let constrained = constrain_render_elements(
+                rounded,
+                origin,
+                crop,
+                reference,
+                ConstrainScaleBehavior::Fit,
+                ConstrainAlign::CENTER,
+                scale,
+            )
+            .map(NekoElement::PreviewRounded);
+            elements.extend(constrained);
+        } else {
+            let constrained = constrain_render_elements(
+                rendered,
+                origin,
+                crop,
+                reference,
+                ConstrainScaleBehavior::Fit,
+                ConstrainAlign::CENTER,
+                scale,
+            )
+            .map(NekoElement::Preview);
+            elements.extend(constrained);
+        }
+    }
+    elements
 }

@@ -122,7 +122,20 @@ fn apply_stage_command(
         StageCmd::SwitcherSelect { output, window } => {
             update_stage(stages, *output, |stage| {
                 stage.focus_floating(*window);
-                if let Some(index) = stage.recents.iter().position(|item| item.contains(*window)) {
+                if let Some(index) = stage
+                    .recents
+                    .iter()
+                    .scan(0, |offset, item| {
+                        let start = *offset;
+                        *offset += item.candidate_count();
+                        Some((start, item))
+                    })
+                    .find_map(|(start, item)| {
+                        item.windows()
+                            .position(|candidate| candidate == *window)
+                            .map(|side| start + side)
+                    })
+                {
                     stage.select_recent(index);
                 }
             });

@@ -121,7 +121,6 @@ fn control_center_input(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let density = nekoland_shell::ui::Density::resolve_popup(&config, touchscreen);
     let system = state
         .shell
         .world()
@@ -134,6 +133,14 @@ fn control_center_input(
         .get_resource::<nekoland_shell::ControlCenter>()
         .copied()
         .unwrap_or_default();
+    // The shell chooses popup density from the input that opened it, not from
+    // whether the output merely has a touchscreen. Mirroring the shell here
+    // keeps the View's geometry in sync with the UiSurface it will be drawn
+    // into.
+    let density = nekoland_shell::ui::Density::resolve_popup(
+        &config,
+        panel_state.opened_by == nekoland_shell::ui::InputKind::Touch,
+    );
     let rotation = state
         .shell
         .world()
@@ -170,8 +177,9 @@ fn control_center_input(
         password_ssid,
         password: draft.unwrap_or(password),
         focus: panel_state.focus,
+        focus_visible: panel_state.focus_visible,
     };
-    view.height = nekoland_ui::control_center_height(&view, density);
+    view.height = nekoland_ui::control_center_height(&view);
     let view_hash = control_center_view_hash(&config, &view, scale);
     let color = nekoland_ui::parse_hex_color(&config.ui.wallpaper_color)
         .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
@@ -323,7 +331,7 @@ fn refresh_control_center_texture(
         panel.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -348,25 +356,17 @@ fn control_center_elements(
     let id = panel.element_id.clone();
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let rect = nekoland_shell::ui::UiSurface::composited_rect(rect, composite);
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
-    let element = TextureRenderElement::from_static_texture(
+    let element = super::ui_texture::ui_surface_element(
         id,
         context_id,
-        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
-        1,
+        rect,
+        scale,
+        composite.opacity.0.clamp(0.0, 1.0),
         Transform::Flipped180,
-        Some(composite.opacity.0.clamp(0.0, 1.0)),
-        None,
-        Some(logical_size),
-        None,
-        smithay::backend::renderer::element::Kind::Unspecified,
     );
     let _ = display_size;
     Some(ControlCenterFrame {
-        elements: vec![NekoElement::Texture(element)],
+        elements: vec![NekoElement::UiTexture(element)],
     })
 }

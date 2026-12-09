@@ -100,8 +100,14 @@ impl OutputUi {
         }
         self.theme = theme;
         self.density = density;
+        let egui_theme = if theme.surface_1.r() > 180 {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        };
+        self.ctx.set_theme(egui_theme);
         self.ctx
-            .set_visuals(nekoland_ui::theme_visuals(theme, density));
+            .set_visuals_of(egui_theme, nekoland_ui::theme_visuals(theme, density));
     }
 
     pub fn set_time(&mut self, time: Duration) {
@@ -183,6 +189,8 @@ impl OutputUi {
         let mut clicked = Vec::new();
         let mut icons = std::mem::take(&mut self.icons);
         let out = self.ctx.run_ui(raw, |ui| {
+            widgets.clear();
+            clicked.clear();
             paint(
                 ui,
                 density,
@@ -421,6 +429,7 @@ impl OutputUi {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn launchpad(
         &mut self,
         key: SurfaceKey,
@@ -428,6 +437,7 @@ impl OutputUi {
         density: Density,
         theme: nekoland_ui::Theme,
         scale: f32,
+        drag: &mut nekoland_ui::LaunchpadDrag,
         events: &mut Vec<egui::Event>,
     ) -> (PaintResult, Vec<UiAction>) {
         let size = Vec2::new(view.width, view.height);
@@ -440,7 +450,7 @@ impl OutputUi {
             events,
             false,
             |ui, density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_launchpad(ui, view, density, theme, widgets, clicked);
+                nekoland_ui::paint_launchpad(ui, view, density, theme, drag, widgets, clicked);
             },
         )
     }
@@ -560,5 +570,86 @@ mod tests {
             (space.y - 28.0).abs() < 0.5,
             "first layout after 1.5 was {space:?}"
         );
+    }
+
+    #[test]
+    fn a_discarded_pass_does_not_duplicate_widgets_or_actions() {
+        let mut output = OutputUi::new_without_painter();
+        let key = SurfaceKey {
+            output: nekoland_shell::bevy_ecs::prelude::Entity::PLACEHOLDER,
+            kind: SurfaceKind::TopBar,
+        };
+        let mut events = Vec::new();
+        let (paint, actions) = output.run_at(
+            ViewportId::from_hash_of(key),
+            Vec2::new(320.0, 28.0),
+            Density::Comfortable,
+            nekoland_ui::Theme::resolve(&Default::default(), true),
+            1.0,
+            &mut events,
+            false,
+            |ui, _, _, widgets, clicked, _, _| {
+                let rect =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 28.0));
+                ui.interact(
+                    rect,
+                    egui::Id::unique("discard-widget"),
+                    egui::Sense::click(),
+                );
+                widgets.push(nekoland_ui::Widget {
+                    action: UiAction::ToggleWifi,
+                    action_label: "discard".to_owned(),
+                    text: "discard".to_owned(),
+                    rect,
+                    icon_rect: None,
+                });
+                clicked.push(UiAction::ToggleWifi);
+                ui.ctx().request_discard("multi-pass regression");
+            },
+        );
+        let mut paint = paint;
+        paint.textures_delta.clear();
+        assert_eq!(
+            paint.widgets.len(),
+            1,
+            "widget registry was duplicated across passes"
+        );
+        assert_eq!(
+            actions,
+            vec![UiAction::ToggleWifi],
+            "actions were duplicated across passes"
+        );
+    }
+
+    #[test]
+    fn light_visuals_are_written_to_the_active_light_slot() {
+        let mut output = OutputUi::new_without_painter();
+        let mut events = Vec::new();
+        let key = SurfaceKey {
+            output: nekoland_shell::bevy_ecs::prelude::Entity::PLACEHOLDER,
+            kind: SurfaceKind::TopBar,
+        };
+        let (mut paint, _) = output.run_at(
+            ViewportId::from_hash_of(key),
+            Vec2::new(320.0, 28.0),
+            Density::Comfortable,
+            nekoland_ui::Theme::resolve(
+                &nekoland_shell::config::Config {
+                    ui: nekoland_shell::config::UiConfig {
+                        theme: nekoland_shell::config::Theme::Light,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                false,
+            ),
+            1.0,
+            &mut events,
+            false,
+            |_, _, _, _, _, _, _| {},
+        );
+        paint.textures_delta.clear();
+        assert_eq!(output.ctx.theme(), egui::Theme::Light);
+        assert!(!output.ctx.style_of(egui::Theme::Light).visuals.dark_mode);
     }
 }

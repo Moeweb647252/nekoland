@@ -99,6 +99,13 @@ impl RecentItem {
         };
         first.into_iter().chain(second)
     }
+
+    pub fn candidate_count(&self) -> usize {
+        match self {
+            Self::Single(_) => 1,
+            Self::Split { .. } => 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -561,11 +568,28 @@ impl Stage {
         self.recents.iter().flat_map(RecentItem::windows).collect()
     }
 
+    pub fn switcher_candidate_count(&self) -> usize {
+        self.recents.iter().map(RecentItem::candidate_count).sum()
+    }
+
     pub fn select_recent(&mut self, index: usize) -> Option<Entity> {
-        if self.recents.is_empty() {
+        let candidates = self.switcher_candidate_count();
+        if candidates == 0 {
             return None;
         }
-        let item = self.recents.get(index % self.recents.len())?.clone();
+        let target = index % candidates;
+        let (item, side) = self
+            .recents
+            .iter()
+            .scan(0, |offset, item| {
+                let start = *offset;
+                *offset += item.candidate_count();
+                Some((start, item))
+            })
+            .find_map(|(start, item)| {
+                let end = start + item.candidate_count();
+                (target < end).then_some((item.clone(), target - start))
+            })?;
         let focused = match item {
             RecentItem::Single(window) => {
                 self.mode = StageMode::Single(window);
@@ -576,13 +600,14 @@ impl Stage {
                 second,
                 ratio,
             } => {
+                let focused_side = if side == 0 { Side::First } else { Side::Second };
                 self.mode = StageMode::Split {
                     first,
                     second,
                     ratio,
-                    focused: Side::First,
+                    focused: focused_side,
                 };
-                first
+                if side == 0 { first } else { second }
             }
         };
         Some(focused)
@@ -738,6 +763,36 @@ mod tests {
             stage.recents,
             vec![RecentItem::Single(b), RecentItem::Single(a)]
         );
+    }
+
+    #[test]
+    fn split_candidates_are_indexed_by_window_not_by_recent_group() {
+        let mut world = World::new();
+        let a = entity(&mut world);
+        let b = entity(&mut world);
+        let c = entity(&mut world);
+        let mut stage = Stage::new();
+        stage.activate_single(a);
+        stage.activate_single(b);
+        stage.activate_single(c);
+        stage
+            .split(a, b, Ratio::ONE_HALF, fit_area(), |_| 0.0)
+            .unwrap();
+        assert_eq!(stage.switcher_candidate_count(), 3);
+        assert!(matches!(
+            stage.recents.first(),
+            Some(RecentItem::Split { first, second, .. }) if *first == a && *second == b
+        ));
+        assert_eq!(stage.select_recent(1), Some(b));
+        assert!(matches!(
+            stage.mode,
+            StageMode::Split {
+                focused: Side::Second,
+                ..
+            }
+        ));
+        assert_eq!(stage.select_recent(2), Some(c));
+        assert_eq!(stage.mode, StageMode::Single(c));
     }
 
     #[test]

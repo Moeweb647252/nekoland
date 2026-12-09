@@ -85,6 +85,11 @@ pub(super) fn touch_event(
     input: nekoland_shell::ui::InputKind,
 ) {
     let pos = egui::pos2(x as f32, y as f32);
+    let events = touch_events(slot, pos, phase);
+    queue_events(state, entity, events, input);
+}
+
+fn touch_events(slot: u32, pos: egui::Pos2, phase: egui::TouchPhase) -> Vec<egui::Event> {
     let mut events = vec![egui::Event::Touch {
         device_id: egui::TouchDeviceId(0),
         id: egui::TouchId(slot as u64),
@@ -103,7 +108,7 @@ pub(super) fn touch_event(
             });
         }
         egui::TouchPhase::Move => events.push(egui::Event::PointerMoved(pos)),
-        egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+        egui::TouchPhase::End => {
             events.push(egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -112,6 +117,81 @@ pub(super) fn touch_event(
             });
             events.push(egui::Event::PointerGone);
         }
+        egui::TouchPhase::Cancel => {
+            events.push(egui::Event::PointerGone);
+        }
     }
-    queue_events(state, entity, events, input);
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button_click_is_emitted(events: &[egui::Event]) -> bool {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("touch-cancel-test");
+        let button = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(100.0));
+        let mut clicked = false;
+        for frame in 0..3 {
+            let frame_events = match frame {
+                0 => Vec::new(),
+                1 => vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::PointerButton {
+                        pos: egui::pos2(50.0, 50.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                _ => events.to_vec(),
+            };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(button),
+                events: frame_events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    inner_rect: input.screen_rect,
+                    ..Default::default()
+                },
+            );
+            ctx.run_ui(input, |ui| {
+                clicked |= ui
+                    .interact(
+                        button,
+                        egui::Id::unique("touch-cancel-button"),
+                        egui::Sense::click(),
+                    )
+                    .clicked();
+            })
+            .drop_without_applying_deltas();
+        }
+        clicked
+    }
+
+    #[test]
+    fn cancel_does_not_finish_as_a_primary_click() {
+        let events = touch_events(1, egui::pos2(50.0, 50.0), egui::TouchPhase::Cancel);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. })),
+            "Cancel must not synthesize a primary release: {events:?}"
+        );
+        assert!(
+            !button_click_is_emitted(&events),
+            "Cancel turned into a click"
+        );
+    }
+
+    #[test]
+    fn end_still_finishes_as_a_primary_click() {
+        let events = touch_events(1, egui::pos2(50.0, 50.0), egui::TouchPhase::End);
+        assert!(button_click_is_emitted(&events), "End must still click");
+    }
 }

@@ -65,6 +65,7 @@ pub fn sync_window_info(state: &mut Nekoland, surface: &ToplevelSurface) {
         &title,
         None,
         None,
+        None,
         parent_entity,
         None,
         false,
@@ -91,6 +92,9 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
     let Some(_toplevel) = state.handles.toplevels.get(&entity).cloned() else {
         return;
     };
+    if state.handles.pending_window_icons.remove(&entity) {
+        crate::protocols::sync_toplevel_icon(state, &root);
+    }
     let (app_id, title, hints) = with_states(&root, |states| {
         let data = states
             .data_map
@@ -122,6 +126,7 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         Some(output_of(state, entity)),
         &app_id,
         &title,
+        None,
         None,
         hints,
         ParentChange::Keep,
@@ -161,6 +166,7 @@ pub fn after_commit(state: &mut Nekoland, surface: &WlSurface) {
         Some(output_of(state, entity)),
         &app_id,
         &title,
+        None,
         size,
         hints,
         ParentChange::Keep,

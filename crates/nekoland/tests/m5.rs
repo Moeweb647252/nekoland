@@ -706,8 +706,30 @@ fn top_bar_rasterizes_at_output_scale() {
     assert_eq!(bar["pixels"][1].as_u64(), Some(42));
 
     let path = screenshot(&compositor, "top-bar-scale.png");
+    save_artifact(&path, "top-bar-scale.png");
     let (width, height, _) = common::read_png(&path).unwrap();
     assert_eq!((width, height), (640, 480));
+    let (_, _, pixels) = common::read_png(&path).unwrap();
+    let bar = &dump["ui_stats"]["top_bars"][0];
+    let bar_right = bar["rect"]["width"].as_f64().unwrap_or(0.0) * 1.5;
+    let clock = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| {
+            node["layer"].as_str() == Some("TopBar") && node["action"].as_str() == Some("clock")
+        })
+        .expect("top bar clock must be registered");
+    let clock_right =
+        clock["rect"]["x"].as_f64().unwrap_or(0.0) + clock["rect"]["width"].as_f64().unwrap_or(0.0);
+    assert!(
+        clock_right <= bar_right,
+        "clock escapes the top bar: clock_right={clock_right}, bar_right={bar_right}"
+    );
+    assert!(
+        text_pixels(&pixels, 640, &clock["rect"]),
+        "1.5x top bar clock is missing from the composed frame; the UI texture was clipped"
+    );
 }
 
 #[test]
@@ -1826,6 +1848,8 @@ fn switcher_shows_only_after_the_show_timer_and_then_stays_quiet() {
                 .any(|paint| paint["kind"].as_str() == Some("Switcher"))),
         "switcher was not painted after the timer: {shown:#?}"
     );
+    let switcher = screenshot(&compositor, "switcher.png");
+    save_artifact(&switcher, "switcher.png");
     let shown_paint_count =
         egui_paint_count(&shown, "Switcher").expect("switcher paint count missing after the timer");
     let shown_stats = compositor.stats().unwrap();
@@ -2202,4 +2226,37 @@ fn launchpad_open_animation_settles_and_stays_quiet() {
         before.loop_iterations,
         after.loop_iterations
     );
+}
+
+#[test]
+fn launchpad_search_accepts_physical_keyboard_text() {
+    let compositor = Compositor::start(&[]).unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["launchpad"]["open"].as_bool() == Some(true)
+            && dump["launchpad"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    assert!(
+        dump["launchpad"]["query"]
+            .as_str()
+            .is_some_and(str::is_empty)
+    );
+
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Tap {
+                key: "a".to_owned(),
+            }),
+        ))
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["launchpad"]["query"].as_str() == Some("a")
+    });
+    assert_eq!(dump["launchpad"]["query"].as_str(), Some("a"));
 }

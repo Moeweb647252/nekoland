@@ -5,7 +5,7 @@ use egui::{
 };
 use nekoland_shell::{UiAction, ui::Density};
 
-use crate::{Metrics, Theme, Widget};
+use crate::{Metrics, Theme, Widget, touch_target};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowListEntry {
@@ -90,6 +90,7 @@ pub fn paint_window_list(
             action_label: "window-list.open-launchpad".to_owned(),
             text: "打开 Launchpad".to_owned(),
             rect: open,
+            icon_rect: None,
         });
         if response.clicked() {
             clicked.push(UiAction::OpenLaunchpad);
@@ -123,8 +124,9 @@ pub fn paint_window_list(
                 Pos2::new(entry.rect.right() - 14.0, entry.rect.top() + 14.0),
                 Vec2::splat(24.0),
             );
+            let close_hit = touch_target(close, metrics.control_height, entry.rect);
             let close_response = ui.interact(
-                close,
+                close_hit,
                 Id::unique(("window-list-close", entry.window)),
                 Sense::click(),
             );
@@ -142,6 +144,7 @@ pub fn paint_window_list(
                 action_label: "window-list.close".to_owned(),
                 text: "关闭".to_owned(),
                 rect: close,
+                icon_rect: None,
             });
             if close_response.clicked() {
                 clicked.push(UiAction::CloseWindow(entry.window));
@@ -152,6 +155,7 @@ pub fn paint_window_list(
             action_label: "window-list.focus".to_owned(),
             text: entry.title.clone(),
             rect: entry.rect,
+            icon_rect: None,
         });
         if response.clicked() {
             clicked.push(UiAction::OpenWindow(entry.window));
@@ -166,5 +170,78 @@ fn truncate(input: &str, limit: usize) -> String {
         format!("{prefix}…")
     } else {
         prefix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nekoland_shell::bevy_ecs::prelude::Entity;
+
+    #[test]
+    fn empty_window_list_registers_the_launchpad_button() {
+        let view = WindowListView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            entries: Vec::new(),
+            touchscreen: true,
+        };
+        let (widgets, _) = crate::run_ui_frame(800.0, 600.0, |ui, widgets, clicked| {
+            paint_window_list(
+                ui,
+                &view,
+                view.density,
+                Theme::resolve(&Default::default(), true),
+                widgets,
+                clicked,
+            );
+        });
+        assert!(widgets.iter().any(|widget| {
+            widget.action == UiAction::OpenLaunchpad
+                && widget.action_label == "window-list.open-launchpad"
+        }));
+    }
+
+    #[test]
+    fn window_cards_register_close_and_focus_actions() {
+        let window = Entity::PLACEHOLDER;
+        let view = WindowListView {
+            width: 800.0,
+            height: 600.0,
+            density: Density::Comfortable,
+            entries: vec![WindowListEntry {
+                window,
+                rect: Rect::from_min_size(Pos2::new(60.0, 60.0), Vec2::new(220.0, 150.0)),
+                title: "Editor".to_owned(),
+            }],
+            touchscreen: true,
+        };
+        let (widgets, _) = crate::run_ui_frame(800.0, 600.0, |ui, widgets, clicked| {
+            paint_window_list(
+                ui,
+                &view,
+                view.density,
+                Theme::resolve(&Default::default(), true),
+                widgets,
+                clicked,
+            );
+        });
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| { widget.action == UiAction::OpenWindow(window) })
+        );
+        assert!(
+            widgets
+                .iter()
+                .any(|widget| { widget.action == UiAction::CloseWindow(window) })
+        );
+        assert!(
+            widgets
+                .iter()
+                .all(|widget| widget.rect.max.x <= 800.0 && widget.rect.max.y <= 600.0),
+            "window list controls escaped the surface: {widgets:?}"
+        );
     }
 }

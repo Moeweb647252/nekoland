@@ -138,7 +138,11 @@ fn notification_center_view(
         .rect(output)
         .map(|rect| rect.height)
         .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
-    let height = (display_size.height - bar_height - 16.0).max(180.0) as f32;
+    let height = nekoland_shell::ui::notification_center_surface_height(
+        display_size.height,
+        bar_height,
+        density,
+    ) as f32;
     NotificationCenterState {
         width,
         height,
@@ -248,7 +252,7 @@ fn refresh_notification_center(
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -272,25 +276,17 @@ fn notification_center_elements(
     let id = surface.element_id.clone();
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
-    let element = TextureRenderElement::from_static_texture(
+    let element = super::ui_texture::ui_surface_element(
         id,
         context_id,
-        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
-        1,
+        rect,
+        scale,
+        composite.opacity.0.clamp(0.0, 1.0),
         Transform::Flipped180,
-        Some(composite.opacity.0.clamp(0.0, 1.0)),
-        None,
-        Some(logical_size),
-        None,
-        smithay::backend::renderer::element::Kind::Unspecified,
     );
     let _ = display_size;
     Some(NotificationCenterFrame {
-        elements: vec![NekoElement::Texture(element)],
+        elements: vec![NekoElement::UiTexture(element)],
     })
 }

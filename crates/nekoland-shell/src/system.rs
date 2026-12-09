@@ -130,7 +130,7 @@ pub struct NotificationPanel {
     pub expanded_app: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Hash)]
+#[derive(Debug, Clone, PartialEq, Hash, Default)]
 pub struct Notification {
     pub id: u32,
     pub app_name: String,
@@ -139,6 +139,64 @@ pub struct Notification {
     pub urgency: u8,
     pub actions: Vec<String>,
     pub received: Duration,
+}
+
+impl Notification {
+    pub fn action_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.actions
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+    }
+
+    pub fn visible_actions(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.action_pairs().filter(|(key, _)| *key != "default")
+    }
+
+    pub fn default_action(&self) -> Option<&str> {
+        self.action_pairs()
+            .find_map(|(key, _)| (key == "default").then_some(key))
+    }
+
+    pub fn action_label(&self, key: &str) -> Option<&str> {
+        self.action_pairs()
+            .find_map(|(action_key, label)| (action_key == key).then_some(label))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notification(actions: &[&str]) -> Notification {
+        Notification {
+            id: 1,
+            app_name: "Test".to_owned(),
+            summary: "Summary".to_owned(),
+            body: String::new(),
+            urgency: 1,
+            actions: actions.iter().map(|action| (*action).to_owned()).collect(),
+            received: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn notification_actions_are_parsed_as_key_label_pairs() {
+        let notification = notification(&["Open", "打开", "default", "忽略", "B", "Bell", "odd"]);
+        assert_eq!(
+            notification.action_pairs().collect::<Vec<_>>(),
+            vec![("Open", "打开"), ("default", "忽略"), ("B", "Bell"),]
+        );
+        assert_eq!(
+            notification.visible_actions().collect::<Vec<_>>(),
+            vec![("Open", "打开"), ("B", "Bell")]
+        );
+        assert_eq!(notification.default_action(), Some("default"));
+        assert_eq!(notification.action_label("B"), Some("Bell"));
+        assert_eq!(notification.action_label("default"), Some("忽略"));
+        assert_eq!(notification.action_label("missing"), None);
+    }
 }
 
 #[derive(Resource, Debug, Clone, PartialEq, Default)]

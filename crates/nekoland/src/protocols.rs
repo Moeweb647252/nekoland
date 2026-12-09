@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ptr, sync::Arc};
 
 use smithay::{
     backend::{
@@ -10,7 +10,7 @@ use smithay::{
         wayland_server::{
             DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+            protocol::{wl_buffer::WlBuffer, wl_output::WlOutput, wl_shm, wl_surface::WlSurface},
         },
     },
     wayland::{
@@ -89,7 +89,7 @@ use smithay::{
 
 use bevy_ecs::prelude::Entity;
 
-use crate::{Nekoland, runtime};
+use crate::{Nekoland, handles::WindowIcon, runtime};
 
 impl SessionLockHandler for Nekoland {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
@@ -367,6 +367,8 @@ impl Protocols {
                     .get_data::<ClientState>()
                     .is_none_or(|state| state.security_context.is_none())
             });
+        let mut toplevel_icon = XdgToplevelIconManager::new::<Nekoland>(dh);
+        toplevel_icon.replace_icon_sizes([16, 24, 32, 48, 64, 96, 128, 256]);
         Self {
             compositor: CompositorState::new_v6::<Nekoland>(dh),
             xdg_shell: XdgShellState::new::<Nekoland>(dh),
@@ -399,7 +401,7 @@ impl Protocols {
             pointer_constraints: PointerConstraintsState::new::<Nekoland>(dh),
             idle_inhibit: IdleInhibitManagerState::new::<Nekoland>(dh),
             shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<Nekoland>(dh),
-            toplevel_icon: XdgToplevelIconManager::new::<Nekoland>(dh),
+            toplevel_icon,
             toplevel_tag: XdgToplevelTagManager::new::<Nekoland>(dh),
             system_bell: XdgSystemBellState::new::<Nekoland>(dh),
             foreign_toplevels: ForeignToplevelListState::new_with_filter::<Nekoland>(
@@ -536,7 +538,24 @@ impl KeyboardShortcutsInhibitHandler for Nekoland {
     }
 }
 
-impl XdgToplevelIconHandler for Nekoland {}
+impl XdgToplevelIconHandler for Nekoland {
+    fn set_icon(
+        &mut self,
+        toplevel: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::XdgToplevel,
+        _wl_surface: WlSurface,
+    ) {
+        let Some(toplevel) = self.proto.xdg_shell.get_toplevel(&toplevel) else {
+            return;
+        };
+        let Some(entity) = runtime::entity_for_toplevel(self, &toplevel) else {
+            return;
+        };
+        // The protocol is double-buffered: only the committed icon may become
+        // visible. `set_icon` marks the update and `after_commit` applies the
+        // current state after the toplevel surface commit.
+        self.handles.pending_window_icons.insert(entity);
+    }
+}
 impl XdgToplevelTagHandler for Nekoland {}
 
 impl XdgSystemBellHandler for Nekoland {
@@ -678,6 +697,7 @@ fn sync_decoration(
         None,
         &app_id,
         &title,
+        None,
         None,
         None,
         nekoland_shell::components::ParentChange::Keep,
@@ -1014,4 +1034,164 @@ pub fn initialize_socket(
             .insert_client(stream, Arc::new(ClientState::default()));
     })?;
     Ok(name)
+}
+
+const MAX_WINDOW_ICON_SIDE: usize = 256;
+const MAX_WINDOW_ICON_PIXELS: usize = MAX_WINDOW_ICON_SIDE * MAX_WINDOW_ICON_SIDE;
+
+fn decode_toplevel_icon_buffers(buffers: &[(WlBuffer, i32)]) -> Option<(u32, u32, Vec<u8>)> {
+    buffers
+        .iter()
+        .filter_map(|(buffer, _scale)| decode_icon_buffer(buffer))
+        .max_by_key(|(width, height, _)| *width as usize * *height as usize)
+}
+
+fn decode_icon_buffer(buffer: &WlBuffer) -> Option<(u32, u32, Vec<u8>)> {
+    smithay::wayland::shm::with_buffer_contents(buffer, |ptr, len, data| {
+        let width = usize::try_from(data.width).ok()?;
+        let height = usize::try_from(data.height).ok()?;
+        let stride = usize::try_from(data.stride).ok()?;
+        let offset = usize::try_from(data.offset).ok()?;
+        let pixels = width.checked_mul(height)?;
+        let row_bytes = width.checked_mul(4)?;
+        let span = stride.checked_mul(height)?;
+        if width == 0
+            || height == 0
+            || width != height
+            || pixels > MAX_WINDOW_ICON_PIXELS
+            || stride < row_bytes
+            || offset.checked_add(span)? > len
+        {
+            return None;
+        }
+        // smithay only guarantees the pointer for the duration of this
+        // callback, and the client may mutate the pool concurrently. Copy the
+        // bytes before creating Rust slices over them.
+        let mut source = vec![0; span];
+        unsafe {
+            ptr::copy_nonoverlapping(ptr.add(offset), source.as_mut_ptr(), span);
+        }
+        let rgba = convert_icon_pixels(&source, stride, width, height, data.format)?;
+        Some((width as u32, height as u32, rgba))
+    })
+    .ok()
+    .flatten()
+}
+
+fn convert_icon_pixels(
+    source: &[u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+    format: wl_shm::Format,
+) -> Option<Vec<u8>> {
+    let row_bytes = width.checked_mul(4)?;
+    if source.len() < stride.checked_mul(height)? || stride < row_bytes {
+        return None;
+    }
+    let mut rgba = vec![0; width.checked_mul(height)?.checked_mul(4)?];
+    for row in 0..height {
+        let source_row = &source[row * stride..row * stride + row_bytes];
+        let target_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
+        for (source_pixel, target_pixel) in source_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(target_row.as_chunks_mut::<4>().0)
+        {
+            let [a, b, c, d] = *source_pixel;
+            let [red, green, blue, alpha] = match format {
+                wl_shm::Format::Argb8888 => [c, b, a, d],
+                wl_shm::Format::Xrgb8888 => [c, b, a, 255],
+                wl_shm::Format::Abgr8888 => [a, b, c, d],
+                wl_shm::Format::Xbgr8888 => [a, b, c, 255],
+                _ => return None,
+            };
+            *target_pixel = [red, green, blue, alpha];
+        }
+    }
+    Some(rgba)
+}
+
+pub(crate) fn sync_toplevel_icon(state: &mut Nekoland, surface: &WlSurface) {
+    let Some(entity) = runtime::surface_entity(surface) else {
+        return;
+    };
+    let (icon_name, buffers) = smithay::wayland::compositor::with_states(surface, |states| {
+        let mut cache = states
+            .cached_state
+            .get::<smithay::wayland::xdg_toplevel_icon::ToplevelIconCachedState>();
+        let current = cache.current();
+        (
+            current.icon_name().map(str::to_owned),
+            current.buffers().to_vec(),
+        )
+    });
+    if let Some((width, height, rgba)) = decode_toplevel_icon_buffers(&buffers) {
+        tracing::debug!(?entity, width, height, "applied xdg-toplevel-icon buffer");
+        state
+            .handles
+            .window_icons
+            .insert(entity, WindowIcon::new(width, height, rgba));
+    } else {
+        tracing::debug!(
+            ?entity,
+            buffers = buffers.len(),
+            "cleared xdg-toplevel-icon"
+        );
+        state.handles.window_icons.remove(&entity);
+    }
+    let (app_id, title) = state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::AppInfo>(entity)
+        .map(|info| (info.app_id.clone(), info.title.clone()))
+        .unwrap_or_default();
+    state.shell.sync_window(
+        entity,
+        None,
+        &app_id,
+        &title,
+        Some(icon_name),
+        None,
+        None,
+        nekoland_shell::components::ParentChange::Keep,
+        None,
+        false,
+    );
+    state.queue_all_outputs();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argb_icon_buffers_are_converted_to_rgba_with_alpha() {
+        let source = [
+            0x30, 0x20, 0x10, 0xff, // B G R A -> R G B A
+            0x60, 0x50, 0x40, 0x80,
+        ];
+        let rgba = convert_icon_pixels(&source, 8, 2, 1, wl_shm::Format::Argb8888).unwrap();
+        assert_eq!(rgba, vec![0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0x80]);
+    }
+
+    #[test]
+    fn xrgb_icon_buffers_get_opaque_alpha() {
+        let source = [0x30, 0x20, 0x10, 0x00];
+        let rgba = convert_icon_pixels(&source, 4, 1, 1, wl_shm::Format::Xrgb8888).unwrap();
+        assert_eq!(rgba, vec![0x10, 0x20, 0x30, 0xff]);
+    }
+
+    #[test]
+    fn icon_buffers_reject_short_rows_and_unsupported_formats() {
+        assert_eq!(
+            convert_icon_pixels(&[0; 3], 3, 1, 1, wl_shm::Format::Argb8888),
+            None
+        );
+        assert_eq!(
+            convert_icon_pixels(&[0; 4], 4, 1, 1, wl_shm::Format::Rgb565),
+            None
+        );
+    }
 }

@@ -69,6 +69,17 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn center_expanded(self, min_side: f64) -> Self {
+        let width = self.width.max(min_side);
+        let height = self.height.max(min_side);
+        Self::new(
+            self.x + (self.width - width) * 0.5,
+            self.y + (self.height - height) * 0.5,
+            width,
+            height,
+        )
+    }
+
     pub const ZERO: Self = Self {
         x: 0.0,
         y: 0.0,

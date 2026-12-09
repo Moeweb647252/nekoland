@@ -10,9 +10,16 @@ use nekoland_shell::{
     ui::Density,
 };
 
-use crate::{Metrics, Theme, Widget};
+use crate::{Metrics, Theme, Widget, touch_target};
 
 pub const CONTROL_CENTER_WIDTH: f32 = 320.0;
+
+fn rect(rect: nekoland_shell::geometry::Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(rect.x as f32, rect.y as f32),
+        Vec2::new(rect.width as f32, rect.height as f32),
+    )
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlCenterState {
@@ -28,6 +35,7 @@ pub struct ControlCenterState {
     pub password_ssid: Option<String>,
     pub password: String,
     pub focus: usize,
+    pub focus_visible: bool,
 }
 
 impl Hash for ControlCenterState {
@@ -43,6 +51,7 @@ impl Hash for ControlCenterState {
         self.password_ssid.hash(state);
         self.password.hash(state);
         self.focus.hash(state);
+        self.focus_visible.hash(state);
         self.system.network.available.hash(state);
         self.system.network.enabled.hash(state);
         self.system.network.connected.hash(state);
@@ -64,13 +73,14 @@ impl Hash for ControlCenterState {
     }
 }
 
-pub fn control_center_height(state: &ControlCenterState, density: Density) -> f32 {
-    let _ = density;
-    nekoland_shell::ui::control_center_height(
+pub fn control_center_height(state: &ControlCenterState) -> f32 {
+    nekoland_shell::ui::ControlCenterMetrics::of(
         state.page,
         state.system.network.networks.len(),
         state.password_ssid.is_some(),
-    ) as f32
+        state.density,
+    )
+    .height
 }
 
 pub fn paint_control_center(
@@ -90,6 +100,40 @@ pub fn paint_control_center(
     let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
     let swipe_id = Id::unique("control-center-swipe");
     let swipe = ui.interact(panel, swipe_id, Sense::drag());
+    ui.painter()
+        .rect_filled(panel, CornerRadius::same(14), theme.surface_1);
+    ui.painter().rect_stroke(
+        panel,
+        CornerRadius::same(14),
+        Stroke::new(1.0, theme.outline),
+        StrokeKind::Inside,
+    );
+    let focus_targets = match state.page {
+        QuickPage::Main => paint_main(ui, state, metrics, theme, widgets, clicked),
+        QuickPage::Network => paint_network(ui, state, metrics, theme, widgets, clicked),
+        QuickPage::Bluetooth => paint_bluetooth(ui, state, metrics, theme, widgets, clicked),
+    };
+    let text_edit_focused = ui.ctx().text_edit_focused();
+    if !text_edit_focused {
+        handle_keyboard_focus(ui, state, &focus_targets, clicked);
+    }
+    if !text_edit_focused
+        && state.focus_visible
+        && let Some(target) =
+            focus_targets.get(state.focus.min(focus_targets.len().saturating_sub(1)))
+    {
+        paint_focus_ring(ui, target, theme);
+    }
+    if ui.input(|input| {
+        input.pointer.any_pressed()
+            && input
+                .pointer
+                .interact_pos()
+                .is_some_and(|position| panel.contains(position))
+    }) && state.focus_visible
+    {
+        clicked.push(UiAction::ControlCenterFocusVisible(false));
+    }
     if swipe.drag_started()
         && let Some(position) = ui.input(|input| input.pointer.interact_pos())
     {
@@ -107,19 +151,66 @@ pub fn paint_control_center(
         }
         ui.data_mut(|data| data.remove_temp::<Pos2>(swipe_id));
     }
-    ui.painter()
-        .rect_filled(panel, CornerRadius::same(14), theme.surface_1);
+}
+
+#[derive(Debug, Clone)]
+struct FocusTarget {
+    rect: Rect,
+    radius: u8,
+    action: UiAction,
+}
+
+fn handle_keyboard_focus(
+    ui: &mut Ui,
+    state: &ControlCenterState,
+    targets: &[FocusTarget],
+    clicked: &mut Vec<UiAction>,
+) {
+    if targets.is_empty() {
+        return;
+    }
+    let index = state.focus.min(targets.len() - 1);
+    let previous = ui.input(|input| {
+        input.key_pressed(Key::ArrowLeft)
+            || input.key_pressed(Key::ArrowUp)
+            || (input.key_pressed(Key::Tab) && input.modifiers.shift)
+    });
+    let next = ui.input(|input| {
+        input.key_pressed(Key::ArrowRight)
+            || input.key_pressed(Key::ArrowDown)
+            || (input.key_pressed(Key::Tab) && !input.modifiers.shift)
+    });
+    if previous {
+        clicked.push(UiAction::ControlCenterFocus(
+            (index + targets.len() - 1) % targets.len(),
+        ));
+    } else if next {
+        clicked.push(UiAction::ControlCenterFocus((index + 1) % targets.len()));
+    }
+    if ui.input(|input| input.key_pressed(Key::Space) || input.key_pressed(Key::Enter)) {
+        clicked.push(targets[index].action.clone());
+    }
+}
+
+fn paint_focus_ring(ui: &mut Ui, target: &FocusTarget, theme: Theme) {
+    let id = Id::unique((
+        "control-center-focus",
+        target.radius,
+        target.rect.min.x.to_bits(),
+        target.rect.min.y.to_bits(),
+        target.rect.max.x.to_bits(),
+        target.rect.max.y.to_bits(),
+    ));
+    let response = ui.interact(target.rect, id, Sense::focusable_noninteractive());
+    if !response.has_focus() {
+        response.request_focus();
+    }
     ui.painter().rect_stroke(
-        panel,
-        CornerRadius::same(14),
-        Stroke::new(1.0, theme.outline),
+        target.rect,
+        CornerRadius::same(target.radius),
+        Stroke::new(2.0, theme.accent),
         StrokeKind::Inside,
     );
-    match state.page {
-        QuickPage::Main => paint_main(ui, state, metrics, theme, widgets, clicked),
-        QuickPage::Network => paint_network(ui, state, metrics, theme, widgets, clicked),
-        QuickPage::Bluetooth => paint_bluetooth(ui, state, metrics, theme, widgets, clicked),
-    }
 }
 
 fn paint_main(
@@ -129,32 +220,20 @@ fn paint_main(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
-) {
-    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
-    let padding = 12.0;
-    let gap = 8.0;
-    let left_width = 190.0;
-    let right_width = panel.width() - padding * 2.0 - left_width - gap;
-    let network = Rect::from_min_size(Pos2::new(padding, padding), Vec2::new(left_width, 112.0));
-    let dnd = Rect::from_min_size(
-        Pos2::new(network.right() + gap, padding),
-        Vec2::new(right_width, 54.0),
+) -> Vec<FocusTarget> {
+    let layout = nekoland_shell::ui::ControlCenterMetrics::of(
+        state.page,
+        state.system.network.networks.len(),
+        state.password_ssid.is_some(),
+        state.density,
     );
-    let small_y = dnd.bottom() + gap;
-    let small_w = (right_width - gap) * 0.5;
-    let rotation = Rect::from_min_size(Pos2::new(dnd.left(), small_y), Vec2::new(small_w, 50.0));
-    let osk = Rect::from_min_size(
-        Pos2::new(rotation.right() + gap, small_y),
-        Vec2::new(small_w, 50.0),
-    );
-    let display = Rect::from_min_size(
-        Pos2::new(padding, network.bottom() + gap),
-        Vec2::new(panel.width() - padding * 2.0, 64.0),
-    );
-    let sound = Rect::from_min_size(
-        Pos2::new(padding, display.bottom() + gap),
-        Vec2::new(panel.width() - padding * 2.0, 64.0),
-    );
+    let rects = layout.main_rects();
+    let network = rect(rects.network);
+    let dnd = rect(rects.dnd);
+    let rotation = rect(rects.rotation);
+    let osk = rect(rects.osk);
+    let display = rect(rects.display);
+    let sound = rect(rects.sound);
 
     module(ui, network, theme);
     module(ui, dnd, theme);
@@ -167,13 +246,12 @@ fn paint_main(
     module(ui, display, theme);
     module(ui, sound, theme);
 
-    let row_h = 44.0;
-    paint_network_row(
+    let mut focus_targets = Vec::new();
+    let first_row = rect(layout.network_module_row_rect());
+    let network_row = first_row;
+    let wifi_toggle = paint_network_row(
         ui,
-        Rect::from_min_size(
-            Pos2::new(network.left() + 8.0, network.top() + 8.0),
-            Vec2::new(network.width() - 16.0, row_h),
-        ),
+        network_row,
         "Wi-Fi",
         state
             .system
@@ -195,18 +273,27 @@ fn paint_main(
         widgets,
         clicked,
     );
+    if state.system.network.available {
+        focus_targets.push(FocusTarget {
+            rect: wifi_toggle,
+            radius: (wifi_toggle.height() * 0.5) as u8,
+            action: UiAction::ToggleWifi,
+        });
+    }
     widgets.push(Widget {
         action: UiAction::NetworkPage,
         action_label: "control-center.page".to_owned(),
         text: "网络列表".to_owned(),
         rect: network,
+        icon_rect: None,
     });
-    paint_network_row(
+    let bluetooth_row = Rect::from_min_size(
+        Pos2::new(first_row.left(), first_row.top() + layout.row_height),
+        first_row.size(),
+    );
+    let bluetooth_toggle = paint_network_row(
         ui,
-        Rect::from_min_size(
-            Pos2::new(network.left() + 8.0, network.top() + 8.0 + row_h),
-            Vec2::new(network.width() - 16.0, row_h),
-        ),
+        bluetooth_row,
         "蓝牙",
         if state.system.bluetooth.enabled {
             "已开启"
@@ -223,6 +310,13 @@ fn paint_main(
         widgets,
         clicked,
     );
+    if state.system.bluetooth.available {
+        focus_targets.push(FocusTarget {
+            rect: bluetooth_toggle,
+            radius: (bluetooth_toggle.height() * 0.5) as u8,
+            action: UiAction::ToggleBluetooth,
+        });
+    }
 
     toggle_tile(
         ui,
@@ -236,6 +330,11 @@ fn paint_main(
         widgets,
         clicked,
     );
+    focus_targets.push(FocusTarget {
+        rect: dnd,
+        radius: 12,
+        action: UiAction::ToggleDoNotDisturb,
+    });
     if state.rotation_available {
         toggle_tile(
             ui,
@@ -249,6 +348,11 @@ fn paint_main(
             widgets,
             clicked,
         );
+        focus_targets.push(FocusTarget {
+            rect: rotation,
+            radius: 12,
+            action: UiAction::ToggleRotationLock,
+        });
     }
     if state.touchscreen {
         let label = match state.osk_mode {
@@ -268,6 +372,11 @@ fn paint_main(
             widgets,
             clicked,
         );
+        focus_targets.push(FocusTarget {
+            rect: osk,
+            radius: 12,
+            action: UiAction::CycleOsk,
+        });
     }
 
     paint_slider(
@@ -287,7 +396,12 @@ fn paint_main(
         Pos2::new(sound.left() + 12.0, sound.center().y - 14.0),
         Vec2::splat(28.0),
     );
-    let mute_response = ui.interact(mute, Id::unique(("control-center", "mute")), Sense::click());
+    let mute_hit = touch_target(mute, metrics.control_height, sound);
+    let mute_response = ui.interact(
+        mute_hit,
+        Id::unique(("control-center", "mute")),
+        Sense::click(),
+    );
     ui.painter().circle_filled(
         mute.center(),
         13.0,
@@ -320,7 +434,15 @@ fn paint_main(
         action_label: "control-center.mute".to_owned(),
         text: "静音".to_owned(),
         rect: mute,
+        icon_rect: None,
     });
+    if state.system.volume.available {
+        focus_targets.push(FocusTarget {
+            rect: mute,
+            radius: (mute.height() * 0.5) as u8,
+            action: UiAction::ToggleMute,
+        });
+    }
     let slider_rect = Rect::from_min_size(
         Pos2::new(mute.right() + 12.0, sound.top() + 18.0),
         Vec2::new(sound.right() - mute.right() - 24.0, 30.0),
@@ -338,6 +460,7 @@ fn paint_main(
         clicked,
         |value| UiAction::SetVolume((value * 100.0).round() as u8),
     );
+    focus_targets
 }
 
 fn paint_bluetooth(
@@ -347,11 +470,18 @@ fn paint_bluetooth(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
-) {
-    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
-    let back = Rect::from_min_size(Pos2::new(12.0, 10.0), Vec2::new(48.0, 32.0));
+) -> Vec<FocusTarget> {
+    let layout = nekoland_shell::ui::ControlCenterMetrics::of(
+        state.page,
+        state.system.network.networks.len(),
+        state.password_ssid.is_some(),
+        state.density,
+    );
+    let back = rect(layout.back_rect());
+    let header_bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, layout.row_height));
+    let back_hit = touch_target(back, metrics.control_height, header_bounds);
     let response = ui.interact(
-        back,
+        back_hit,
         Id::unique(("control-center", "bt-back")),
         Sense::click(),
     );
@@ -370,6 +500,7 @@ fn paint_bluetooth(
         action_label: "control-center.back".to_owned(),
         text: "返回".to_owned(),
         rect: back,
+        icon_rect: None,
     });
     ui.painter().text(
         Pos2::new(72.0, back.center().y),
@@ -378,10 +509,8 @@ fn paint_bluetooth(
         FontId::proportional(15.0),
         theme.text,
     );
-    let toggle = Rect::from_min_size(
-        Pos2::new(panel.right() - 58.0, back.top() + 4.0),
-        Vec2::new(44.0, 24.0),
-    );
+    let toggle = rect(layout.header_toggle_rect());
+    let toggle_hit = touch_target(toggle, metrics.control_height, header_bounds);
     paint_toggle(
         ui,
         toggle,
@@ -390,7 +519,7 @@ fn paint_bluetooth(
         theme,
     );
     let toggle_response = ui.interact(
-        toggle,
+        toggle_hit,
         Id::unique(("control-center", "bluetooth-toggle")),
         Sense::click(),
     );
@@ -402,6 +531,7 @@ fn paint_bluetooth(
         action_label: "control-center.bluetooth-toggle".to_owned(),
         text: "蓝牙".to_owned(),
         rect: toggle,
+        icon_rect: None,
     });
     let status = if !state.system.bluetooth.available {
         "BlueZ 不可用".to_owned()
@@ -411,7 +541,10 @@ fn paint_bluetooth(
         "蓝牙已关闭".to_owned()
     };
     ui.painter().text(
-        Pos2::new(16.0, 78.0),
+        Pos2::new(
+            layout.padding,
+            (layout.back_rect().y + layout.back_rect().height) as f32 + layout.padding,
+        ),
         Align2::LEFT_CENTER,
         status,
         FontId::proportional(metrics.bar_font),
@@ -421,6 +554,19 @@ fn paint_bluetooth(
             theme.text_3
         },
     );
+    let mut focus_targets = vec![FocusTarget {
+        rect: back,
+        radius: 8,
+        action: UiAction::NetworkBack,
+    }];
+    if state.system.bluetooth.available {
+        focus_targets.push(FocusTarget {
+            rect: toggle,
+            radius: 12,
+            action: UiAction::ToggleBluetooth,
+        });
+    }
+    focus_targets
 }
 
 fn paint_network(
@@ -430,10 +576,22 @@ fn paint_network(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
-) {
+) -> Vec<FocusTarget> {
     let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
-    let back = Rect::from_min_size(Pos2::new(12.0, 10.0), Vec2::new(48.0, 32.0));
-    let back_response = ui.interact(back, Id::unique(("control-center", "back")), Sense::click());
+    let layout = nekoland_shell::ui::ControlCenterMetrics::of(
+        state.page,
+        state.system.network.networks.len(),
+        state.password_ssid.is_some(),
+        state.density,
+    );
+    let back = rect(layout.back_rect());
+    let header_bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, layout.row_height));
+    let back_hit = touch_target(back, metrics.control_height, header_bounds);
+    let back_response = ui.interact(
+        back_hit,
+        Id::unique(("control-center", "back")),
+        Sense::click(),
+    );
     ui.painter().text(
         Pos2::new(back.left() + 4.0, back.center().y),
         Align2::LEFT_CENTER,
@@ -449,6 +607,7 @@ fn paint_network(
         action_label: "control-center.back".to_owned(),
         text: "返回".to_owned(),
         rect: back,
+        icon_rect: None,
     });
     ui.painter().text(
         Pos2::new(72.0, back.center().y),
@@ -457,10 +616,8 @@ fn paint_network(
         FontId::proportional(15.0),
         theme.text,
     );
-    let toggle = Rect::from_min_size(
-        Pos2::new(panel.right() - 58.0, back.top() + 4.0),
-        Vec2::new(44.0, 24.0),
-    );
+    let toggle = rect(layout.header_toggle_rect());
+    let toggle_hit = touch_target(toggle, metrics.control_height, header_bounds);
     paint_toggle(
         ui,
         toggle,
@@ -469,7 +626,7 @@ fn paint_network(
         theme,
     );
     let toggle_response = ui.interact(
-        toggle,
+        toggle_hit,
         Id::unique(("control-center", "wifi-toggle")),
         Sense::click(),
     );
@@ -481,16 +638,36 @@ fn paint_network(
         action_label: "control-center.network-toggle".to_owned(),
         text: "Wi-Fi".to_owned(),
         rect: toggle,
+        icon_rect: None,
     });
 
-    let mut y = 50.0;
-    let row_h = 42.0;
-    let max_rows = ((panel.bottom() - y - 12.0) / row_h).floor().max(1.0) as usize;
-    for network in state.system.network.networks.iter().take(max_rows.min(6)) {
-        let row = Rect::from_min_size(
-            Pos2::new(12.0, y),
-            Vec2::new(panel.width() - 24.0, row_h - 4.0),
-        );
+    let rows_top = layout.network_rows_top();
+    let mut focus_targets = vec![FocusTarget {
+        rect: back,
+        radius: 8,
+        action: UiAction::NetworkBack,
+    }];
+    if state.system.network.available {
+        focus_targets.push(FocusTarget {
+            rect: toggle,
+            radius: 12,
+            action: UiAction::ToggleWifi,
+        });
+    }
+    let row_h = layout.row_height;
+    let password = layout.password_height;
+    let max_rows = ((panel.bottom() - rows_top as f32 - password - layout.padding - 4.0) / row_h)
+        .floor()
+        .max(1.0) as usize;
+    for (index, network) in state
+        .system
+        .network
+        .networks
+        .iter()
+        .take(max_rows.min(6))
+        .enumerate()
+    {
+        let row = rect(layout.network_row_rect(index));
         let response = ui.interact(
             row,
             Id::unique(("control-center", "network", &network.ssid)),
@@ -527,19 +704,23 @@ fn paint_network(
             action_label: "control-center.network".to_owned(),
             text: network.ssid.clone(),
             rect: row,
+            icon_rect: None,
+        });
+        focus_targets.push(FocusTarget {
+            rect: row,
+            radius: 8,
+            action: UiAction::ConnectNetwork(network.ssid.clone()),
         });
         if response.clicked() {
             clicked.push(UiAction::ConnectNetwork(network.ssid.clone()));
         }
-        y += row_h;
     }
     if let Some(ssid) = &state.password_ssid {
-        crate::paint_wifi_password(
+        crate::paint_wifi_password_in(
             ui,
             ssid,
             &state.password,
-            Pos2::new(12.0, y + 4.0),
-            panel.width() - 24.0,
+            rect(layout.network_password_rect()),
             metrics,
             theme,
             "control-center",
@@ -548,6 +729,7 @@ fn paint_network(
             clicked,
         );
     }
+    focus_targets
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -565,14 +747,15 @@ fn paint_network_row(
     theme: Theme,
     widgets: &mut Vec<Widget>,
     clicked: &mut Vec<UiAction>,
-) {
+) -> Rect {
     let toggle = Rect::from_min_size(
         Pos2::new(rect.left() + 6.0, rect.center().y - 18.0),
         Vec2::new(36.0, 36.0),
     );
+    let toggle_hit = touch_target(toggle, metrics.control_height, rect);
     paint_toggle(ui, toggle, enabled, available, theme);
     let toggle_response = ui.interact(
-        toggle,
+        toggle_hit,
         Id::unique(("control-center-row-toggle", title)),
         Sense::click(),
     );
@@ -584,6 +767,7 @@ fn paint_network_row(
         action_label: "control-center.toggle".to_owned(),
         text: title.to_owned(),
         rect: toggle,
+        icon_rect: None,
     });
     let text_rect = Rect::from_min_max(
         Pos2::new(toggle.right() + 10.0, rect.top()),
@@ -614,11 +798,13 @@ fn paint_network_row(
             action_label: "control-center.page".to_owned(),
             text: title.to_owned(),
             rect: text_rect,
+            icon_rect: None,
         });
         if response.clicked() {
             clicked.push(page_action);
         }
     }
+    toggle_hit
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -636,8 +822,15 @@ fn paint_slider(
     clicked: &mut Vec<UiAction>,
 ) {
     let slider = Rect::from_min_size(
-        Pos2::new(rect.left() + 12.0, rect.top() + 30.0),
-        Vec2::new(rect.width() - 24.0, 20.0),
+        Pos2::new(
+            rect.left() + 12.0,
+            rect.top() + rect.height() * 0.5 + metrics.bar_font * 0.5,
+        ),
+        Vec2::new(
+            rect.width() - 24.0,
+            (rect.bottom() - metrics.panel_padding).max(0.0)
+                - (rect.top() + rect.height() * 0.5 + metrics.bar_font * 0.5),
+        ),
     );
     paint_slider_rect(
         ui,
@@ -726,6 +919,7 @@ fn paint_slider_rect(
         action_label: format!("control-center.slider.{name}"),
         text: label.to_owned(),
         rect: track,
+        icon_rect: None,
     });
 }
 
@@ -773,6 +967,7 @@ fn toggle_tile(
         action_label: "control-center.tile".to_owned(),
         text: label.to_owned(),
         rect,
+        icon_rect: None,
     });
     if response.clicked() && available {
         clicked.push(action);
@@ -812,12 +1007,17 @@ mod tests {
     use crate::theme_visuals;
 
     fn state() -> ControlCenterState {
+        let mut system = SystemStatus::default();
+        system.network.available = true;
+        system.bluetooth.available = true;
+        system.volume.available = true;
+        system.backlight.available = true;
         ControlCenterState {
             width: CONTROL_CENTER_WIDTH,
             height: 280.0,
             page: QuickPage::Main,
             density: Density::Comfortable,
-            system: SystemStatus::default(),
+            system,
             rotation_available: false,
             rotation_locked: false,
             touchscreen: true,
@@ -825,6 +1025,67 @@ mod tests {
             password_ssid: None,
             password: String::new(),
             focus: 0,
+            focus_visible: false,
+        }
+    }
+
+    #[test]
+    fn height_uses_the_view_density_not_the_painter_argument() {
+        let mut view = state();
+        view.density = Density::Compact;
+        let compact = control_center_height(&view);
+        view.density = Density::Comfortable;
+        let comfortable = control_center_height(&view);
+        assert!(
+            comfortable > compact,
+            "control-center height must follow the View density: {compact} vs {comfortable}"
+        );
+    }
+
+    #[test]
+    fn every_page_fits_the_shell_reserved_height() {
+        for density in [Density::Compact, Density::Comfortable] {
+            for (page, networks, password) in [
+                (QuickPage::Main, 0, false),
+                (QuickPage::Network, 3, false),
+                (QuickPage::Network, 6, true),
+                (QuickPage::Bluetooth, 0, false),
+            ] {
+                let layout =
+                    nekoland_shell::ui::ControlCenterMetrics::of(page, networks, password, density);
+                let mut view = state();
+                view.page = page;
+                view.density = density;
+                view.system.network.networks = (0..networks)
+                    .map(|index| nekoland_shell::system::WifiNetwork {
+                        ssid: format!("network-{index}"),
+                        strength: 80,
+                        secured: false,
+                        saved: false,
+                    })
+                    .collect();
+                view.password_ssid = password.then(|| "network-0".to_owned());
+                view.height = layout.height;
+                let (widgets, _) =
+                    crate::run_ui_frame(layout.width, layout.height, |ui, widgets, clicked| {
+                        paint_control_center(
+                            ui,
+                            &view,
+                            density,
+                            Theme::resolve(&Default::default(), true),
+                            widgets,
+                            clicked,
+                            false,
+                        );
+                    });
+                assert!(
+                    widgets
+                        .iter()
+                        .all(|widget| widget.rect.max.y <= layout.height + 0.01),
+                    "{page:?}/{density:?}: controls escaped {height}: {widgets:?}",
+                    height = layout.height
+                );
+            }
         }
     }
 
@@ -899,6 +1160,205 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, UiAction::ToggleDoNotDisturb)),
             "tile was not clicked: {clicks:?}"
+        );
+    }
+
+    fn key_actions(state: &ControlCenterState, events: &[egui::Event]) -> Vec<UiAction> {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("control-center-keys");
+        let mut clicked = Vec::new();
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(state.width, state.height),
+            )),
+            events: events.to_vec(),
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport,
+            egui::ViewportInfo {
+                inner_rect: input.screen_rect,
+                ..Default::default()
+            },
+        );
+        let output = ctx.run_ui(input, |ui| {
+            paint_control_center(
+                ui,
+                state,
+                state.density,
+                Theme::resolve(&Default::default(), true),
+                &mut Vec::new(),
+                &mut clicked,
+                false,
+            );
+        });
+        output.drop_without_applying_deltas();
+        clicked
+    }
+
+    fn key(key: Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }
+    }
+
+    #[test]
+    fn arrows_move_between_visible_modules_and_space_activates_the_selected_one() {
+        let mut view = state();
+        view.rotation_available = true;
+        view.focus_visible = true;
+        assert_eq!(
+            key_actions(&view, &[key(Key::ArrowRight)]),
+            vec![UiAction::ControlCenterFocus(1)]
+        );
+        // Wi-Fi, Bluetooth, DND, rotation, OSK, mute
+        view.focus = 2;
+        assert_eq!(
+            key_actions(&view, &[key(Key::Space)]),
+            vec![UiAction::ToggleDoNotDisturb]
+        );
+        view.focus = 5;
+        assert_eq!(
+            key_actions(&view, &[key(Key::ArrowRight)]),
+            vec![UiAction::ControlCenterFocus(0)]
+        );
+    }
+
+    #[test]
+    fn unavailable_services_are_omitted_from_the_focus_list() {
+        let mut view = state();
+        view.system.network.available = false;
+        view.system.bluetooth.available = false;
+        view.system.volume.available = false;
+        view.touchscreen = false;
+        assert_eq!(
+            key_actions(&view, &[key(Key::ArrowRight)]),
+            vec![UiAction::ControlCenterFocus(0)]
+        );
+    }
+
+    #[test]
+    fn pointer_press_requests_that_the_keyboard_focus_ring_not_be_painted() {
+        let mut view = state();
+        view.focus_visible = true;
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("control-center-pointer-focus");
+        let point = egui::pos2(236.0, 39.0);
+        let mut clicked = Vec::new();
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(view.width, view.height),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport,
+            egui::ViewportInfo {
+                inner_rect: input.screen_rect,
+                ..Default::default()
+            },
+        );
+        let output = ctx.run_ui(input, |ui| {
+            paint_control_center(
+                ui,
+                &view,
+                view.density,
+                Theme::resolve(&Default::default(), true),
+                &mut Vec::new(),
+                &mut clicked,
+                false,
+            );
+        });
+        output.drop_without_applying_deltas();
+        assert!(
+            clicked
+                .iter()
+                .any(|action| matches!(action, UiAction::ControlCenterFocusVisible(false)))
+        );
+    }
+
+    #[test]
+    fn background_swipe_up_closes_the_panel() {
+        let view = state();
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("control-center-swipe-test");
+        let start = egui::pos2(8.0, 268.0);
+        let end = egui::pos2(8.0, 108.0);
+        let mut clicked = Vec::new();
+        for frame in 0..4 {
+            let events = match frame {
+                0 => Vec::new(),
+                1 => vec![
+                    egui::Event::PointerMoved(start),
+                    egui::Event::PointerButton {
+                        pos: start,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ],
+                2 => vec![egui::Event::PointerMoved(end)],
+                _ => vec![
+                    egui::Event::PointerButton {
+                        pos: end,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                    egui::Event::PointerGone,
+                ],
+            };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(view.width, view.height),
+                )),
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    inner_rect: input.screen_rect,
+                    ..Default::default()
+                },
+            );
+            let output = ctx.run_ui(input, |ui| {
+                paint_control_center(
+                    ui,
+                    &view,
+                    view.density,
+                    Theme::resolve(&Default::default(), true),
+                    &mut Vec::new(),
+                    &mut clicked,
+                    false,
+                );
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            clicked
+                .iter()
+                .any(|action| matches!(action, UiAction::CloseControlCenter)),
+            "swipe did not close the panel: {clicked:?}"
         );
     }
 }

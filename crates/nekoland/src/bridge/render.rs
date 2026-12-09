@@ -150,7 +150,15 @@ fn build_frame_elements(
     if let Some((texture, id, elapsed)) = &visuals.snapshot
         && !visuals.locked
     {
-        push_rotation_snapshot(elements, state, visuals.display_size, texture, id, *elapsed);
+        push_rotation_snapshot(
+            elements,
+            state,
+            visuals.display_size,
+            visuals.scale,
+            texture,
+            id,
+            *elapsed,
+        );
     }
     elements.reverse();
 }
@@ -180,23 +188,15 @@ fn wallpaper_elements(
     let Some((texture, element_id)) = cached_image_texture(state, &path, width, height) else {
         return Vec::new();
     };
-    let logical_size = Size::<i32, Logical>::from((
-        display_size.width.round().max(1.0) as i32,
-        display_size.height.round().max(1.0) as i32,
-    ));
-    vec![NekoElement::Texture(
-        TextureRenderElement::from_static_texture(
+    vec![NekoElement::UiTexture(
+        super::ui_texture::ui_surface_element(
             element_id,
             state.backend.renderer_ref().context_id(),
-            Point::<f64, Physical>::from((0.0, 0.0)),
             texture,
-            1,
+            ShellRect::new(0.0, 0.0, display_size.width, display_size.height),
+            scale,
+            1.0,
             Transform::Normal,
-            None,
-            None,
-            Some(logical_size),
-            None,
-            smithay::backend::renderer::element::Kind::Unspecified,
         ),
     )]
 }
@@ -227,23 +227,15 @@ fn blurred_wallpaper_element(
     let Some((texture, element_id)) = cached_image_texture(state, &path, width, height) else {
         return Vec::new();
     };
-    let logical_size = Size::<i32, Logical>::from((
-        display_size.width.round().max(1.0) as i32,
-        display_size.height.round().max(1.0) as i32,
-    ));
-    vec![NekoElement::Texture(
-        TextureRenderElement::from_static_texture(
+    vec![NekoElement::UiTexture(
+        super::ui_texture::ui_surface_element(
             element_id,
             state.backend.renderer_ref().context_id(),
-            Point::<f64, Physical>::from((0.0, 0.0)),
             texture,
-            1,
+            ShellRect::new(0.0, 0.0, display_size.width, display_size.height),
+            scale,
+            1.0,
             Transform::Normal,
-            None,
-            None,
-            Some(logical_size),
-            None,
-            smithay::backend::renderer::element::Kind::Unspecified,
         ),
     )]
 }
@@ -259,14 +251,14 @@ fn cached_image_texture(
     let mut image = state.ui.cache.images.remove(&key)?;
     image.last_used = use_count;
     if image.texture.is_none()
-        && let Some(rgba) = image.rgba.take()
+        && let Some(rgba) = image.rgba.as_deref()
     {
         let (image_width, image_height) = (image.width, image.height);
         image.texture = state
             .backend
             .renderer()
             .import_memory(
-                &rgba,
+                rgba,
                 Fourcc::Abgr8888,
                 Size::<i32, smithay::utils::Buffer>::from((
                     image_width as i32,
@@ -275,10 +267,14 @@ fn cached_image_texture(
                 false,
             )
             .ok();
+        if image.texture.is_some() {
+            image.rgba = None;
+        }
     }
     let texture = image.texture.clone();
     let element_id = image.element_id.clone();
     state.ui.cache.images.insert(key, image);
+    state.ui.cache.trim_to_limit();
     texture.map(|texture| (texture, element_id))
 }
 
@@ -313,19 +309,15 @@ fn grip_elements(
         }
         let x = rect.x + offset.x + visual.offset.x + rect.width - size - 6.0;
         let y = rect.y + offset.y + visual.offset.y + rect.height - size - 6.0;
-        elements.push(NekoElement::Texture(
-            TextureRenderElement::from_static_texture(
+        elements.push(NekoElement::UiTexture(
+            super::ui_texture::ui_surface_element(
                 element_id.clone(),
                 state.backend.renderer_ref().context_id(),
-                Point::<f64, Physical>::from(((x * scale).round(), (y * scale).round())),
                 texture.clone(),
-                1,
+                ShellRect::new(x, y, size, size),
+                scale,
+                0.78,
                 Transform::Normal,
-                Some(0.78),
-                None,
-                Some(Size::<i32, Logical>::from((size as i32, size as i32))),
-                None,
-                smithay::backend::renderer::element::Kind::Unspecified,
             ),
         ));
     }
@@ -367,6 +359,7 @@ fn push_scene_windows(
 ) {
     let touchscreen = windows_have_touchscreen(state, visuals);
     let grips = grip_elements(state, &visuals.windows, visuals.scale, touchscreen);
+    let mut title_icons = title_bar_icons(state, visuals, &title_bars);
     let Nekoland {
         backend,
         shell,
@@ -449,21 +442,109 @@ fn push_scene_windows(
                 program: clipped_surface.as_ref(),
             },
         );
-        if let Some(title) = title_bars.remove(window_entity) {
-            let relocated = RelocateRenderElement::from_element(
-                title,
+        push_title_bar_overlay(
+            elements,
+            &mut title_bars,
+            &mut title_icons,
+            *window_entity,
+            TitleBarOverlayGeometry {
                 location,
-                smithay::backend::renderer::element::utils::Relocate::Absolute,
-            );
-            elements.push(NekoElement::Title(RescaleRenderElement::from_element(
-                relocated,
                 origin,
-                visual.scale,
-            )));
-        }
+                visual_scale: visual.scale,
+                output_scale: scale,
+            },
+        );
     }
     elements.extend(grips);
     elements.extend(top_bar);
+}
+
+fn push_title_bar_overlay(
+    elements: &mut Vec<NekoElement>,
+    title_bars: &mut std::collections::HashMap<Entity, TextureRenderElement<GlesTexture>>,
+    title_icons: &mut std::collections::HashMap<Entity, NekoElement>,
+    window: Entity,
+    geometry: TitleBarOverlayGeometry,
+) {
+    if let Some(title) = title_bars.remove(&window) {
+        let relocated = RelocateRenderElement::from_element(
+            title,
+            geometry.location,
+            smithay::backend::renderer::element::utils::Relocate::Absolute,
+        );
+        elements.push(NekoElement::Title(RescaleRenderElement::from_element(
+            relocated,
+            geometry.origin,
+            // The inner texture reports its physical size as logical size.
+            // At output scale `scale` its geometry is therefore
+            // `texture_size * scale`; divide by the output scale so the title
+            // bar only follows the window's own visual scale.
+            geometry.visual_scale / geometry.output_scale,
+        )));
+    }
+    if let Some(icon) = title_icons.remove(&window) {
+        elements.push(icon);
+    }
+}
+
+struct TitleBarOverlayGeometry {
+    location: Point<i32, Physical>,
+    origin: Point<i32, Physical>,
+    visual_scale: f64,
+    output_scale: f64,
+}
+
+fn title_bar_icons(
+    state: &mut Nekoland,
+    visuals: &FrameVisuals,
+    title_bars: &[TitleBarFrame],
+) -> std::collections::HashMap<Entity, NekoElement> {
+    let mut icons = std::collections::HashMap::new();
+    for frame in title_bars {
+        let Some(icon) = &frame.icon else {
+            continue;
+        };
+        let Some((_, _, window_rect, offset, visual)) = visuals
+            .windows
+            .iter()
+            .find(|(entity, _, _, _, _)| *entity == frame.window)
+        else {
+            continue;
+        };
+        let dest = title_bar_icon_dest(*window_rect, *offset, visual, icon.rect);
+        let alpha = visual.alpha.clamp(0.0, 1.0) as f32;
+        if let Some(window_icon) = super::icon::window_icon(state, frame.window) {
+            let element =
+                super::icon::texture_element(state, &window_icon, dest, visuals.scale, alpha);
+            icons.insert(frame.window, element);
+            continue;
+        }
+        let Some(path) = &icon.path else {
+            continue;
+        };
+        if let Some(element) = super::icon_element(state, path, dest, visuals.scale, alpha) {
+            icons.insert(frame.window, element);
+        }
+    }
+    icons
+}
+
+fn title_bar_icon_dest(
+    window_rect: ShellRect,
+    offset: ShellPoint,
+    visual: &Visual,
+    icon: ShellRect,
+) -> ShellRect {
+    let outer_x = window_rect.x + offset.x + visual.offset.x;
+    let outer_y = window_rect.y + offset.y + visual.offset.y;
+    let center_x = outer_x + window_rect.width * 0.5;
+    let center_y = outer_y + window_rect.height * 0.5;
+    ShellRect::new(
+        center_x + (outer_x + icon.x - center_x) * visual.scale,
+        center_y + (outer_y + icon.y - center_y) * visual.scale,
+        icon.width * visual.scale,
+        icon.height * visual.scale,
+    )
 }
 
 fn windows_have_touchscreen(state: &Nekoland, visuals: &FrameVisuals) -> bool {
@@ -746,30 +827,23 @@ fn push_rotation_snapshot(
     elements: &mut Vec<NekoElement>,
     state: &mut Nekoland,
     display_size: ShellSize,
+    output_scale: f64,
     texture: &GlesTexture,
     id: &ElementId,
     elapsed: Duration,
 ) {
     let progress = (elapsed.as_secs_f64() / ROTATION_SNAPSHOT_FADE.as_secs_f64()).clamp(0.0, 1.0);
     let alpha = ((1.0 - progress) * (1.0 - progress)) as f32;
-    let size = Size::<i32, Logical>::from((
-        display_size.width.round().max(1.0) as i32,
-        display_size.height.round().max(1.0) as i32,
-    ));
     let renderer = state.backend.renderer();
     elements.push(
-        TextureRenderElement::from_static_texture(
+        super::ui_texture::ui_surface_element(
             id.clone(),
             renderer.context_id(),
-            Point::<f64, Physical>::from((0.0, 0.0)),
             texture.clone(),
-            1,
+            ShellRect::new(0.0, 0.0, display_size.width, display_size.height),
+            output_scale,
+            alpha,
             Transform::Normal,
-            Some(alpha),
-            None,
-            Some(size),
-            None,
-            smithay::backend::renderer::element::Kind::Unspecified,
         )
         .into(),
     );
@@ -877,6 +951,10 @@ fn build_ui_layers(
     ui_scale: f64,
     locked: bool,
 ) -> UiLayers {
+    {
+        let Nekoland { shell, runtime, .. } = state;
+        runtime.ui.prune(shell.world());
+    }
     let top_bar = build_top_bar(state, entity, display_size, ui_scale, locked);
     let control_center = build_control_center(state, entity, display_size, ui_scale, locked)
         .map(|frame| frame.elements)
@@ -1585,4 +1663,21 @@ fn write_png(path: &str, width: u32, height: u32, bgra: &[u8]) -> anyhow::Result
     }
     writer.write_image_data(&rgba)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_bar_icon_scales_around_the_window_center() {
+        let window = ShellRect::new(100.0, 100.0, 300.0, 200.0);
+        let visual = Visual {
+            scale: 2.0,
+            ..Visual::default()
+        };
+        let icon = ShellRect::new(10.0, 4.0, 18.0, 18.0);
+        let dest = title_bar_icon_dest(window, ShellPoint::ZERO, &visual, icon);
+        assert_eq!(dest, ShellRect::new(-30.0, 8.0, 36.0, 36.0));
+    }
 }

@@ -52,6 +52,7 @@ pub struct ControlCenter {
     pub motion: animation::ProgressSpring,
     pub page: system::QuickPage,
     pub focus: usize,
+    pub focus_visible: bool,
     pub opened_by: ui::InputKind,
 }
 use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};

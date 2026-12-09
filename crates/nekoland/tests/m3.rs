@@ -91,6 +91,7 @@ fn content_bounds(
 fn canvas_matches_golden() {
     let compositor = Compositor::start(&[]).unwrap();
     compositor.clock_advance(16).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
     let shot = compositor.runtime_dir().join("canvas-m3.png");
     compositor.screenshot(Some("headless-1"), &shot).unwrap();
     assert_golden(&shot, "canvas.png").unwrap();
@@ -858,6 +859,20 @@ fn title_bar_height(dump: &serde_json::Value) -> Option<i64> {
         .map(|surface| surface["rect"]["height"].as_i64().unwrap())
 }
 
+fn write_theme_icon(compositor: &Compositor, name: &str) {
+    let directory = compositor
+        .runtime_dir()
+        .join(".local/share/icons/hicolor/64x64/apps");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join(format!("{name}.svg")),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<rect width="64" height="64" fill="#fa14c8"/>
+</svg>"##,
+    )
+    .unwrap();
+}
+
 fn spawn_decoration_client(
     compositor: &Compositor,
     app_id: &str,
@@ -1362,6 +1377,139 @@ fn title_bar_matches_the_window_rect_while_the_open_animation_settles() {
         "window content does not start at the title bar seam: {content_edge:?}"
     );
     let _ = height;
+}
+
+#[test]
+fn xdg_toplevel_icon_is_composited_into_the_title_bar() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.xdg-icon",
+                "--title",
+                "Icon",
+                "--color",
+                "40,50,60,255",
+                "--icon-color",
+                "250,20,200,255",
+                "--icon-size",
+                "64",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.xdg-icon")
+        })
+        .unwrap();
+    settle(&compositor, 1_000);
+    let dump = compositor.dump().unwrap();
+    let title = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]
+        .clone();
+    let title_x = title["x"].as_f64().unwrap();
+    let title_y = title["y"].as_f64().unwrap();
+    let title_height = title["height"].as_f64().unwrap();
+
+    let shot = compositor.runtime_dir().join("xdg-toplevel-icon.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/xdg-toplevel-icon.png"),
+    )
+    .unwrap();
+    let (width, _, pixels) = common::read_png(&shot).unwrap();
+    let icon_x = title_x.round() as u32 + 10 + 9;
+    let icon_y = title_y.round() as u32 + (title_height.round() as u32 - 18) / 2 + 9;
+    let offset = ((icon_y * width + icon_x) * 4) as usize;
+    let [red, green, blue, _] = pixels[offset..offset + 4] else {
+        panic!("icon center is outside the screenshot");
+    };
+    assert!(
+        red > 200 && green < 80 && blue > 150,
+        "xdg-toplevel-icon was not composited above the title bar placeholder: {red},{green},{blue}"
+    );
+}
+
+#[test]
+fn xdg_toplevel_icon_name_resolves_through_the_icon_theme() {
+    let compositor = Compositor::start(&[]).unwrap();
+    write_theme_icon(&compositor, "neko-theme-icon");
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _client = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.xdg-icon-name",
+                "--title",
+                "Named Icon",
+                "--color",
+                "40,50,60,255",
+                "--icon-name",
+                "neko-theme-icon",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.xdg-icon-name")
+        })
+        .unwrap();
+    compositor
+        .wait_until(
+            |dump| {
+                dump["ui_cache"]["icon_bytes"]
+                    .as_u64()
+                    .is_some_and(|bytes| bytes > 0)
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    settle(&compositor, 500);
+    let dump = compositor.dump().unwrap();
+    let title = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]
+        .clone();
+    let title_x = title["x"].as_f64().unwrap();
+    let title_y = title["y"].as_f64().unwrap();
+    let title_height = title["height"].as_f64().unwrap();
+
+    let shot = compositor.runtime_dir().join("xdg-toplevel-icon-name.png");
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    std::fs::copy(
+        &shot,
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-artifacts/xdg-toplevel-icon-name.png"),
+    )
+    .unwrap();
+    let (width, _, pixels) = common::read_png(&shot).unwrap();
+    let icon_x = title_x.round() as u32 + 10 + 9;
+    let icon_y = title_y.round() as u32 + (title_height.round() as u32 - 18) / 2 + 9;
+    let offset = ((icon_y * width + icon_x) * 4) as usize;
+    let [red, green, blue, _] = pixels[offset..offset + 4] else {
+        panic!("icon center is outside the screenshot");
+    };
+    assert!(
+        red > 200 && green < 80 && blue > 150,
+        "xdg icon name did not resolve to the theme icon: {red},{green},{blue}"
+    );
 }
 
 #[test]

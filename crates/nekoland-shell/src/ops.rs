@@ -162,6 +162,8 @@ pub enum Op {
     },
     PointerClick {
         output: Entity,
+        x: f64,
+        y: f64,
     },
     ReloadConfig,
     Quit,

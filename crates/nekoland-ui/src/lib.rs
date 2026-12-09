@@ -27,23 +27,52 @@ pub use banner::{BANNER_WIDTH, BannerView, banner_height, paint_banner};
 pub use control_center::{
     CONTROL_CENTER_WIDTH, ControlCenterState, control_center_height, paint_control_center,
 };
-pub use launchpad::{LaunchpadState, paint_launchpad};
+pub use launchpad::{LaunchpadDrag, LaunchpadState, paint_launchpad};
 pub use menu::paint_menu;
 pub use notification_center::{
-    CalendarView, NOTIFICATION_CENTER_WIDTH, NotificationCenterState, notification_center_height,
-    paint_notification_center,
+    CalendarView, NOTIFICATION_CENTER_WIDTH, NotificationCenterState, paint_notification_center,
 };
 pub use osd::{OsdView, paint_osd};
 pub use osk::{OskView, paint_osk};
 pub use power_dialog::{PowerDialogView, paint_power_dialog};
-pub use switcher::{SwitcherEntry, SwitcherView, paint_switcher};
+pub use switcher::{SwitcherCardMetrics, SwitcherEntry, SwitcherView, paint_switcher};
 pub use theme::{
     FontFace, FontSelection, FontSet, Metrics, Theme, accent, is_dark_color, parse_hex_color,
     theme_visuals,
 };
 pub use title_bar::{TitleBarView, paint_title_bar};
-pub use wifi_password::paint_wifi_password;
+pub use wifi_password::{paint_wifi_password, paint_wifi_password_in};
 pub use window_list::{WindowListEntry, WindowListView, paint_window_list};
+
+#[cfg(test)]
+pub(crate) fn run_ui_frame(
+    width: f32,
+    height: f32,
+    paint: impl FnMut(&mut Ui, &mut Vec<Widget>, &mut Vec<UiAction>),
+) -> (Vec<Widget>, Vec<UiAction>) {
+    let ctx = egui::Context::default();
+    let viewport = egui::ViewportId::from_hash_of("nekoland-ui-test");
+    let mut widgets = Vec::new();
+    let mut clicked = Vec::new();
+    let mut input = egui::RawInput {
+        viewport_id: viewport,
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))),
+        ..Default::default()
+    };
+    input.viewports.insert(
+        viewport,
+        egui::ViewportInfo {
+            inner_rect: input.screen_rect,
+            ..Default::default()
+        },
+    );
+    let mut paint = paint;
+    let output = ctx.run_ui(input, |ui| {
+        paint(ui, &mut widgets, &mut clicked);
+    });
+    output.drop_without_applying_deltas();
+    (widgets, clicked)
+}
 
 use egui::{
     Align2, Color32, CornerRadius, FontFamily, FontId, Id, Pos2, Rect, Response, Sense, Stroke,
@@ -61,13 +90,41 @@ pub struct Widget {
     pub action: UiAction,
     pub action_label: String,
     pub text: String,
+    /// Geometry used by `dump` and menus to anchor or click a control.
+    /// This is not a second hit-test implementation: real pointer and touch
+    /// input is still decided by egui's `interact` rectangles.
     pub rect: Rect,
+    /// Optional rectangle for bridge overlays (Launchpad app icons).
+    /// It never changes real egui input.
+    /// `None` means "same as `rect`".
+    pub icon_rect: Option<Rect>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub rect: Rect,
     pub widgets: Vec<Widget>,
+}
+
+/// Expand a visual control to the minimum touch target, keeping it inside
+/// `bounds`. Popup panels can be smaller than a 44 px row, so the bound wins
+/// over the nominal target instead of letting a hit region escape the panel.
+pub(crate) fn touch_target(visual: Rect, min_side: f32, bounds: Rect) -> Rect {
+    let width = visual.width().max(min_side).min(bounds.width());
+    let height = visual.height().max(min_side).min(bounds.height());
+    let min_x = bounds.left() + width * 0.5;
+    let max_x = bounds.right() - width * 0.5;
+    let min_y = bounds.top() + height * 0.5;
+    let max_y = bounds.bottom() - height * 0.5;
+    let center = if min_x <= max_x {
+        Pos2::new(
+            visual.center().x.clamp(min_x, max_x),
+            visual.center().y.clamp(min_y, max_y),
+        )
+    } else {
+        bounds.center()
+    };
+    Rect::from_center_size(center, Vec2::new(width, height))
 }
 
 #[derive(Default)]
@@ -187,9 +244,63 @@ pub fn paint_top_bar(
     }
     x = logo.right() + 4.0;
 
+    let mut right = full.right() - 8.0;
+    let clock_galley = p.layout_no_wrap(state.clock.clone(), regular_font(m.bar_font), text);
+    let clock_slot_width = p
+        .layout_no_wrap("00:00".to_owned(), regular_font(m.bar_font), text)
+        .size()
+        .x
+        .max(clock_galley.size().x)
+        + 18.0;
+    let clock_rect = Rect::from_min_size(
+        Pos2::new(right - clock_slot_width, y),
+        Vec2::new(clock_slot_width, h),
+    );
+    right = clock_rect.left() - 2.0;
+    let cc = Rect::from_min_size(Pos2::new(right - icon_w, y), Vec2::new(icon_w, h));
+    right = cc.left() - 2.0;
+    let battery_width = state.battery.map_or(0.0, |percent| {
+        let galley = p.layout_no_wrap(format!("{percent}%"), regular_font(m.bar_font - 1.0), text);
+        icon * 1.3 + 6.0 + galley.size().x + 16.0 + 2.0
+    });
+    right -= battery_width;
+    let wifi_width = if state.wifi.is_some() {
+        icon_w + 2.0
+    } else {
+        0.0
+    };
+    right -= wifi_width;
+    let ime_width = if state.ime_label.is_some() {
+        icon_w + 2.0
+    } else {
+        0.0
+    };
+    right -= ime_width;
+    let osk_width = if state.osk_item { icon_w } else { 0.0 };
+    right -= osk_width;
+    let app_right_limit = right - 8.0;
     if let Some(app) = &state.app_name {
-        let galley = p.layout_no_wrap(app.clone(), bold_font(m.bar_font), text);
-        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(galley.size().x + 18.0, h));
+        let max_app_rect_width = (right - x - 8.0).max(1.0);
+        let max_app_text_width = (max_app_rect_width - 18.0).max(1.0);
+        let galley = p.layout_job(egui::text::LayoutJob {
+            text: app.clone(),
+            sections: vec![egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: egui::text::ByteIndex::ZERO..egui::text::ByteIndex(app.len()),
+                format: egui::TextFormat {
+                    font_id: bold_font(m.bar_font),
+                    color: text,
+                    ..Default::default()
+                },
+            }],
+            wrap: egui::text::TextWrapping::truncate_at_width(max_app_text_width),
+            break_on_newline: false,
+            ..Default::default()
+        });
+        let rect = Rect::from_min_size(
+            Pos2::new(x, y),
+            Vec2::new(galley.size().x.min(max_app_text_width) + 18.0, h),
+        );
         let (r, was_clicked) = item(
             ui,
             UiAction::OpenAppMenu,
@@ -220,6 +331,13 @@ pub fn paint_top_bar(
     if state.app_name.is_some() {
         let galley = p.layout_no_wrap("窗口".to_owned(), regular_font(m.bar_font), text);
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(galley.size().x + 18.0, h));
+        let rect = Rect::from_min_max(
+            rect.min,
+            Pos2::new(
+                rect.max.x.min(app_right_limit - 4.0).max(rect.min.x),
+                rect.max.y,
+            ),
+        );
         let (r, was_clicked) = item(
             ui,
             UiAction::OpenWindowMenu,
@@ -246,12 +364,6 @@ pub fn paint_top_bar(
         }
     }
 
-    let mut right = full.right() - 8.0;
-    let clock_galley = p.layout_no_wrap(state.clock.clone(), regular_font(m.bar_font), text);
-    let clock_rect = Rect::from_min_size(
-        Pos2::new(right - clock_galley.size().x - 18.0, y),
-        Vec2::new(clock_galley.size().x + 18.0, h),
-    );
     let (r, was_clicked) = item(
         ui,
         UiAction::OpenNotificationCenter,
@@ -277,8 +389,7 @@ pub fn paint_top_bar(
     if was_clicked {
         clicked.push(UiAction::OpenNotificationCenter);
     }
-    right = clock_rect.left() - 2.0;
-
+    let mut right = clock_rect.left() - 2.0;
     let cc = Rect::from_min_size(Pos2::new(right - icon_w, y), Vec2::new(icon_w, h));
     let (r, was_clicked) = item(
         ui,
@@ -442,8 +553,16 @@ fn item(
     rect: Rect,
     open: bool,
 ) -> (Response, bool) {
+    // The visual item is inset from the bar, but touch and pointer input can
+    // use the full bar height. This is the largest target the surface can
+    // provide without stealing client content below it.
+    let full = ui.max_rect();
+    let hit = Rect::from_min_max(
+        Pos2::new(rect.left(), full.top()),
+        Pos2::new(rect.right(), full.bottom()),
+    );
     let r = ui.interact(
-        rect,
+        hit,
         Id::unique((id, top_bar_action_label(&action))),
         Sense::click(),
     );
@@ -482,6 +601,7 @@ fn widget(widgets: &mut Vec<Widget>, rect: Rect, action: UiAction, text: &str) {
         action,
         text: text.to_owned(),
         rect,
+        icon_rect: None,
     });
 }
 
@@ -658,6 +778,143 @@ mod tests {
     }
 
     #[test]
+    fn top_bar_items_click_from_the_full_bar_height() {
+        let state = top_bar_state(None);
+        let (_, widgets) = run_top_bar(&state);
+        let wifi = widgets
+            .iter()
+            .find(|widget| widget.action == UiAction::OpenWifiMenu)
+            .expect("wifi item");
+        let point = Pos2::new(wifi.rect.center().x, 0.5);
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("top-bar-hit-test");
+        let height = top_bar_height(&state, Density::Comfortable);
+        let mut clicked = Vec::new();
+        let mut icons = IconCache::default();
+        for frame in 0..3 {
+            let events = match frame {
+                0 => vec![egui::Event::PointerMoved(point)],
+                1 => vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                }],
+                _ => vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(state.width, height),
+                )),
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    inner_rect: input.screen_rect,
+                    ..Default::default()
+                },
+            );
+            let mut widgets = Vec::new();
+            let output = ctx.run_ui(input, |ui| {
+                paint_top_bar(
+                    ui,
+                    &state,
+                    Density::Comfortable,
+                    Theme::resolve(&Default::default(), true),
+                    &mut widgets,
+                    &mut clicked,
+                    false,
+                    &mut icons,
+                );
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            clicked.contains(&UiAction::OpenWifiMenu),
+            "the full-height bar target did not open the Wi-Fi menu: {clicked:?}"
+        );
+    }
+
+    fn top_bar_rects(width: f32, app_name: &str) -> Vec<Widget> {
+        let mut state = top_bar_state(None);
+        state.width = width;
+        state.app_name = Some(app_name.to_owned());
+        let (_, widgets) = run_top_bar(&state);
+        widgets
+    }
+
+    fn top_bar_clock_rect(clock: &str) -> Rect {
+        let mut state = top_bar_state(None);
+        state.clock = clock.to_owned();
+        let (_, widgets) = run_top_bar(&state);
+        widgets
+            .into_iter()
+            .find(|widget| widget.action == UiAction::OpenNotificationCenter)
+            .expect("clock widget")
+            .rect
+    }
+
+    #[test]
+    fn long_application_names_are_truncated_instead_of_overlapping_the_status_items() {
+        for (width, name) in [
+            (640.0, "A very long application name with many words"),
+            (800.0, "SuperLongApplicationNameThatKeepsGoingAndGoing"),
+        ] {
+            let widgets = top_bar_rects(width, name);
+            let app = widgets
+                .iter()
+                .find(|widget| widget.action == UiAction::OpenAppMenu)
+                .expect("application menu");
+            let window = widgets
+                .iter()
+                .find(|widget| widget.action == UiAction::OpenWindowMenu)
+                .expect("window menu");
+            let right_edge = widgets
+                .iter()
+                .filter(|widget| {
+                    matches!(
+                        widget.action,
+                        UiAction::OpenNotificationCenter
+                            | UiAction::ToggleControlCenter
+                            | UiAction::OpenBatteryMenu
+                            | UiAction::OpenWifiMenu
+                            | UiAction::OpenImeMenu
+                            | UiAction::CycleOsk
+                    )
+                })
+                .filter(|widget| widget.action != UiAction::OpenWindowMenu)
+                .map(|widget| widget.rect.left())
+                .min_by(f32::total_cmp)
+                .unwrap_or(width);
+            assert!(
+                app.rect.right() <= right_edge,
+                "app menu overlaps status items at {width}: app={app:?}, right_edge={right_edge}"
+            );
+            assert!(
+                window.rect.right() <= right_edge,
+                "window menu overlaps status items at {width}: window={window:?}, right_edge={right_edge}"
+            );
+            assert!(
+                app.rect.width() <= width * 0.75,
+                "application menu was not width limited at {width}: {app:?}"
+            );
+            assert!(
+                !app.text.is_empty(),
+                "truncating the application name dropped the label"
+            );
+        }
+    }
+
+    #[test]
     fn accent_contrast_switches_to_dark_text() {
         let theme = Theme::resolve(&Default::default(), true);
         let light = Theme {
@@ -666,5 +923,26 @@ mod tests {
         };
         assert_eq!(light.contrast_text(), Color32::from_rgb(21, 23, 28));
         assert_eq!(theme.contrast_text(), Color32::WHITE);
+    }
+
+    #[test]
+    fn touch_target_clamps_to_the_panel_and_keeps_the_control_center() {
+        let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 80.0));
+        let visual = Rect::from_min_size(Pos2::new(342.0, 8.0), Vec2::splat(24.0));
+        let hit = touch_target(visual, 44.0, panel);
+        assert_eq!(hit.size(), Vec2::splat(44.0));
+        assert!(panel.contains_rect(hit));
+        assert!(hit.contains(visual.center()));
+    }
+
+    #[test]
+    fn clock_slot_keeps_the_same_width_and_left_edge_across_digit_changes() {
+        let a = top_bar_clock_rect("12月2日 周三 14:11");
+        let b = top_bar_clock_rect("12月2日 周三 14:44");
+        assert_eq!(a.width(), b.width());
+        assert_eq!(a.left(), b.left());
+        assert_eq!(a.right(), b.right());
+        let short = top_bar_clock_rect("14:11");
+        assert!(short.width() <= a.width());
     }
 }

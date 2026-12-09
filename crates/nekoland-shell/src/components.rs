@@ -158,6 +158,7 @@ pub struct CommitCount(pub u64);
 pub struct AppInfo {
     pub app_id: String,
     pub title: String,
+    pub icon: Option<String>,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Default)]

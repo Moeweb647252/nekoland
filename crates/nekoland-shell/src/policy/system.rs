@@ -66,6 +66,8 @@ pub fn apply_input_commands(
     mut notification: ResMut<crate::system::NotificationPanel>,
     mut top_bar: ResMut<crate::ui::TopBarMenu>,
     mut window_list: ResMut<crate::components::WindowListState>,
+    mut internal_focus: ResMut<crate::system::InternalFocus>,
+    mut osk: ResMut<crate::osk::Osk>,
 ) {
     for command in commands.read() {
         match command.clone() {
@@ -95,6 +97,8 @@ pub fn apply_input_commands(
                     &mut top_bar,
                     &mut launchpad,
                     &mut window_list,
+                    &mut internal_focus,
+                    &mut osk,
                 );
             }
         }

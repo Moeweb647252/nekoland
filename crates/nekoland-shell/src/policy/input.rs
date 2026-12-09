@@ -704,6 +704,7 @@ pub fn update_top_edge(
                 open: false,
                 progress: progress.progress.clamp(0.0, 1.0),
                 opened_by: InputKind::Touch,
+                focus_visible: false,
                 ..*panel
             });
         }
@@ -1058,6 +1059,8 @@ fn end_touch(
     {
         input_cmds.write(InputCmd::Op(Op::PointerClick {
             output: touch.output,
+            x: touch.pos.x,
+            y: touch.pos.y,
         }));
     }
     input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
@@ -1208,6 +1211,7 @@ fn finish_gesture(
             panel.set_if_neq(crate::ControlCenter {
                 open,
                 opened_by: InputKind::Touch,
+                focus_visible: false,
                 ..**panel
             });
         }
@@ -2380,6 +2384,36 @@ mod tests {
     }
 
     #[test]
+    fn touch_opened_control_center_hides_keyboard_focus_ring() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        app.world_mut()
+            .resource_mut::<crate::ControlCenter>()
+            .focus_visible = true;
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Down, Point::new(400.0, 2.0)));
+        app.update();
+        app.world_mut().write_message(touch(
+            output,
+            0,
+            TouchPhase::Motion,
+            Point::new(400.0, 300.0),
+        ));
+        app.update();
+        let panel = *app.world().resource::<crate::ControlCenter>();
+        assert!(!panel.open);
+        assert!(!panel.focus_visible);
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Up, Point::new(400.0, 300.0)));
+        app.update();
+        let panel = *app.world().resource::<crate::ControlCenter>();
+        assert!(panel.open);
+        assert_eq!(panel.opened_by, InputKind::Touch);
+        assert!(!panel.focus_visible);
+    }
+
+    #[test]
     fn cancelling_a_non_member_touch_keeps_canvas_pan() {
         let mut app = app();
         let output = spawn_output(&mut app, 800.0, 600.0);
@@ -2566,6 +2600,33 @@ mod tests {
             app.world().get::<OutputStage>(output).unwrap().0.mode,
             StageMode::Single(window)
         );
+    }
+
+    #[test]
+    fn stage_pointer_click_carries_the_touch_position() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let pos = Point::new(210.0, 130.0);
+
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Down, pos));
+        app.update();
+        app.world_mut()
+            .write_message(touch(output, 0, TouchPhase::Up, pos));
+        app.update();
+
+        let ops = app
+            .world_mut()
+            .resource_mut::<crate::ops::PendingOps>()
+            .take();
+        let click = ops
+            .iter()
+            .find_map(|op| match op {
+                crate::ops::Op::PointerClick { output, x, y } => Some((*output, *x, *y)),
+                _ => None,
+            })
+            .expect("a stage tap must synthesize a pointer click");
+        assert_eq!(click, (output, pos.x, pos.y));
     }
 
     #[test]

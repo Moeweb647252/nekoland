@@ -21,6 +21,9 @@ use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
+use wayland_protocols::xdg::toplevel_icon::v1::client::{
+    xdg_toplevel_icon_manager_v1, xdg_toplevel_icon_v1,
+};
 use wayland_protocols_misc::server_decoration::client::{
     org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration,
     org_kde_kwin_server_decoration_manager::OrgKdeKwinServerDecorationManager,
@@ -39,6 +42,9 @@ pub struct ToplevelConfig {
     pub app_id: String,
     pub title: String,
     pub color: [u8; 4],
+    pub icon_color: Option<[u8; 4]>,
+    pub icon_name: Option<String>,
+    pub icon_size: u32,
     pub width: u32,
     pub height: u32,
     pub idle: bool,
@@ -78,6 +84,9 @@ impl Default for ToplevelConfig {
             app_id: "neko.test".to_owned(),
             title: "test window".to_owned(),
             color: [40, 180, 120, 255],
+            icon_color: None,
+            icon_name: None,
+            icon_size: 64,
             width: 320,
             height: 240,
             idle: false,
@@ -209,6 +218,9 @@ struct State {
     popup_xdg: Option<(xdg_surface::XdgSurface, xdg_popup::XdgPopup)>,
     popup_buffer: Option<wl_buffer::WlBuffer>,
     popup_configured: bool,
+    toplevel_icon_manager: Option<xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1>,
+    toplevel_icon: Option<xdg_toplevel_icon_v1::XdgToplevelIconV1>,
+    toplevel_icon_buffer: Option<wl_buffer::WlBuffer>,
     text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
     text_input_enabled: bool,
@@ -276,6 +288,9 @@ impl ToplevelClient {
             popup_xdg: None,
             popup_buffer: None,
             popup_configured: false,
+            toplevel_icon_manager: None,
+            toplevel_icon: None,
+            toplevel_icon_buffer: None,
             text_input_manager: None,
             text_input: None,
             text_input_enabled: false,
@@ -300,6 +315,7 @@ impl ToplevelClient {
         }
         let base = state.base_surface.clone().unwrap();
         let buffer = state.buffer.clone().unwrap();
+        state.init_toplevel_icon(&qh)?;
         base.attach(Some(&buffer), 0, 0);
         base.commit();
         if state.config.fullscreen
@@ -426,6 +442,19 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         (),
                     ));
                 }
+                "xdg_toplevel_icon_manager_v1"
+                    if state.config.icon_color.is_some() || state.config.icon_name.is_some() =>
+                {
+                    state.toplevel_icon_manager = Some(
+                        registry
+                            .bind::<xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, _, _>(
+                                name,
+                                1,
+                                qh,
+                                (),
+                            ),
+                    );
+                }
                 "zwp_text_input_manager_v3" if state.config.text_input => {
                     state.text_input_manager = Some(
                         registry.bind::<zwp_text_input_manager_v3::ZwpTextInputManagerV3, _, _>(
@@ -491,7 +520,72 @@ fn make_buffer(
     ))
 }
 
+fn make_icon_buffer(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<State>,
+    color: [u8; 4],
+    size: u32,
+) -> Option<wl_buffer::WlBuffer> {
+    let size = size.max(1);
+    let stride = size * 4;
+    let len = stride * size;
+    let mut file = tempfile::tempfile().ok()?;
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        file.seek(SeekFrom::Start(0)).ok()?;
+        let mut writer = std::io::BufWriter::new(&mut file);
+        for _ in 0..size * size {
+            writer
+                .write_all(&[color[2], color[1], color[0], color[3]])
+                .ok()?;
+        }
+        writer.flush().ok()?;
+    }
+    let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
+    Some(pool.create_buffer(
+        0,
+        size as i32,
+        size as i32,
+        stride as i32,
+        wl_shm::Format::Argb8888,
+        qh,
+        (),
+    ))
+}
+
 impl State {
+    fn init_toplevel_icon(&mut self, qh: &QueueHandle<Self>) -> anyhow::Result<()> {
+        if self.config.icon_color.is_none() && self.config.icon_name.is_none() {
+            return Ok(());
+        }
+        if self.toplevel_icon.is_some() {
+            return Ok(());
+        }
+        let manager = self
+            .toplevel_icon_manager
+            .clone()
+            .context("xdg_toplevel_icon_manager_v1 missing")?;
+        let toplevel = self
+            .xdg_surface
+            .as_ref()
+            .map(|(_, toplevel)| toplevel.clone())
+            .context("toplevel missing for icon")?;
+        let icon = manager.create_icon(qh, ());
+        if let Some(name) = &self.config.icon_name {
+            icon.set_name(name.clone());
+        }
+        if let Some(color) = self.config.icon_color {
+            let shm = self.shm.clone().context("wl_shm missing for icon")?;
+            let buffer = make_icon_buffer(&shm, qh, color, self.config.icon_size)
+                .context("failed to create the icon buffer")?;
+            icon.add_buffer(&buffer, 1);
+            self.toplevel_icon_buffer = Some(buffer);
+        }
+        manager.set_icon(&toplevel, Some(&icon));
+        self.toplevel_icon = Some(icon);
+        Ok(())
+    }
+
     fn init_tablet_seat(&mut self, qh: &QueueHandle<Self>) {
         if self.tablet_seat.is_some() || self.config.tablet_report.is_none() {
             return;
@@ -1098,6 +1192,10 @@ wayland_client::delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(State: ignore wl_buffer::WlBuffer);
 wayland_client::delegate_noop!(State: ignore xdg_wm_dialog_v1::XdgWmDialogV1);
 wayland_client::delegate_noop!(State: ignore xdg_dialog_v1::XdgDialogV1);
+wayland_client::delegate_noop!(
+    State: ignore xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1
+);
+wayland_client::delegate_noop!(State: ignore xdg_toplevel_icon_v1::XdgToplevelIconV1);
 wayland_client::delegate_noop!(State: ignore xdg_positioner::XdgPositioner);
 wayland_client::delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 wayland_client::delegate_noop!(State: ignore OrgKdeKwinServerDecorationManager);
@@ -1227,6 +1325,20 @@ pub fn main() -> anyhow::Result<()> {
                     .map(|part| part.parse::<u8>().map_err(anyhow::Error::from))
                     .collect::<Result<_, _>>()?;
                 config.color = [parts[0], parts[1], parts[2], parts[3]];
+            }
+            "--icon-color" => {
+                let color = args.next().context("--icon-color")?;
+                let parts: Vec<u8> = color
+                    .split(',')
+                    .map(|part| part.parse::<u8>().map_err(anyhow::Error::from))
+                    .collect::<Result<_, _>>()?;
+                config.icon_color = Some([parts[0], parts[1], parts[2], parts[3]]);
+            }
+            "--icon-name" => {
+                config.icon_name = Some(args.next().context("--icon-name")?);
+            }
+            "--icon-size" => {
+                config.icon_size = args.next().context("--icon-size")?.parse()?;
             }
             "--idle" => config.idle = true,
             "--animated" => config.animated = true,

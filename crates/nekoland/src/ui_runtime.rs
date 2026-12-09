@@ -84,6 +84,7 @@ pub struct SurfaceRuntime {
     pub opened_by: InputKind,
     events: Vec<egui::Event>,
     last_input: InputKind,
+    pub launchpad_drag: nekoland_ui::LaunchpadDrag,
 }
 
 impl SurfaceRuntime {
@@ -118,6 +119,10 @@ impl SurfaceRuntime {
         &mut self.events
     }
 
+    pub fn launchpad_drag(&mut self) -> &mut nekoland_ui::LaunchpadDrag {
+        &mut self.launchpad_drag
+    }
+
     pub fn set_last_input(&mut self, input: InputKind) {
         self.last_input = input;
     }
@@ -148,7 +153,7 @@ pub struct UiRuntime {
     surfaces: HashMap<Entity, SurfaceRuntime>,
     ui_touches: HashMap<Entity, HashMap<TouchSlot, UiTouch>>,
     surface_by_kind: HashMap<(Entity, SurfaceKind), Entity>,
-    pending_actions: Vec<(Entity, UiAction)>,
+    pending_actions: Vec<(Entity, Entity, UiAction)>,
 }
 
 impl Default for UiRuntime {
@@ -173,6 +178,10 @@ impl Default for UiRuntime {
 
 impl UiRuntime {
     #[allow(clippy::too_many_arguments)]
+    pub fn set_icon_cache_limit_mb(&mut self, icon_limit_mb: u32) {
+        self.cache.set_limit_mb(icon_limit_mb);
+    }
+
     pub fn ensure_surface(
         &mut self,
         world: &bevy_ecs::prelude::World,
@@ -180,7 +189,6 @@ impl UiRuntime {
         output: Entity,
         kind: SurfaceKind,
     ) -> anyhow::Result<Option<Entity>> {
-        self.prune_surfaces(world);
         if let std::collections::hash_map::Entry::Vacant(entry) = self.outputs.entry(output) {
             let painter = UiPainter::new(renderer)?;
             let mut ui = OutputUi::new(painter);
@@ -213,6 +221,7 @@ impl UiRuntime {
                 opened_by: surface.opened_by,
                 events: Vec::new(),
                 last_input: InputKind::Touch,
+                launchpad_drag: nekoland_ui::LaunchpadDrag::default(),
             });
             self.surface_by_kind.insert((output, kind), entity);
         }
@@ -232,7 +241,7 @@ impl UiRuntime {
     }
 
     fn prune_surfaces(&mut self, world: &bevy_ecs::prelude::World) {
-        let valid: Vec<Entity> = world
+        let valid: std::collections::HashSet<Entity> = world
             .try_query::<(Entity, &UiSurface)>()
             .map(|mut query| query.iter(world).map(|(entity, _)| entity).collect())
             .unwrap_or_default();
@@ -380,37 +389,10 @@ impl UiRuntime {
             .map_or(InputKind::Touch, SurfaceRuntime::last_input)
     }
 
-    pub fn widget_at(
-        &self,
-        world: &bevy_ecs::prelude::World,
-        entity: Entity,
-        x: f64,
-        y: f64,
-    ) -> Option<UiAction> {
-        let surface = self.surfaces.get(&entity)?;
-        let composite = nekoland_shell::ui::UiComposite::of(world, entity);
-        if !surface.contains(composite, x, y) {
-            return None;
-        }
-        let point = surface.local(composite, x, y);
-        surface
-            .rendered
-            .widgets
-            .iter()
-            .rev()
-            .find_map(|widget| widget.rect.contains(point).then(|| widget.action.clone()))
-    }
-
-    pub fn widget_at_kind(
-        &self,
-        world: &bevy_ecs::prelude::World,
-        output: Entity,
-        kind: SurfaceKind,
-        x: f64,
-        y: f64,
-    ) -> Option<UiAction> {
-        let runtime = self.surface_for(output, kind)?;
-        self.widget_at(world, runtime.entity, x, y)
+    pub fn last_input_of(&self, surface: Entity, output: Entity) -> InputKind {
+        self.surfaces
+            .get(&surface)
+            .map_or_else(|| self.last_input(output), SurfaceRuntime::last_input)
     }
 
     pub fn contains_surface(
@@ -480,17 +462,6 @@ impl UiRuntime {
         found.map(|(_, entity)| entity)
     }
 
-    pub fn widget_action_at(
-        &self,
-        world: &bevy_ecs::prelude::World,
-        output: Entity,
-        x: f64,
-        y: f64,
-    ) -> Option<UiAction> {
-        let surface = self.surface_at(world, output, x, y)?;
-        self.widget_at(world, surface, x, y)
-    }
-
     pub fn contains_control_center(
         &self,
         world: &bevy_ecs::prelude::World,
@@ -523,8 +494,8 @@ impl UiRuntime {
             .map(|surface| surface.rect)
     }
 
-    pub fn push_action(&mut self, output: Entity, action: UiAction) {
-        self.pending_actions.push((output, action));
+    pub fn push_action(&mut self, output: Entity, surface: Entity, action: UiAction) {
+        self.pending_actions.push((output, surface, action));
     }
 
     pub fn begin_ui_touch(&mut self, slot: TouchSlot, touch: UiTouch) {
@@ -577,8 +548,12 @@ impl UiRuntime {
         })
     }
 
-    pub fn take_actions(&mut self) -> Vec<(Entity, UiAction)> {
+    pub fn take_actions(&mut self) -> Vec<(Entity, Entity, UiAction)> {
         std::mem::take(&mut self.pending_actions)
+    }
+
+    pub fn prune(&mut self, world: &bevy_ecs::prelude::World) {
+        self.prune_surfaces(world);
     }
 
     pub fn remove_output(&mut self, output: Entity) {
@@ -687,6 +662,9 @@ impl UiRuntime {
     }
 
     pub fn set_fonts(&mut self, fonts: nekoland_ui::FontSet) {
+        if !fonts.any() {
+            return;
+        }
         self.fonts = fonts.clone();
         self.fonts_loaded = true;
         for output in self.outputs.values_mut() {
@@ -791,5 +769,68 @@ mod tests {
             ui.app_display_name("", "Tool — a document"),
             "Tool — a document"
         );
+    }
+
+    #[test]
+    fn an_opening_action_uses_the_surface_input_not_the_top_bar() {
+        let mut world = World::new();
+        let output = world.spawn_empty().id();
+        let top_bar = world.spawn_empty().id();
+        let window_list = world.spawn_empty().id();
+        let mut ui = UiRuntime::default();
+        ui.surfaces.insert(
+            top_bar,
+            SurfaceRuntime {
+                entity: top_bar,
+                output,
+                key: SurfaceKey {
+                    output,
+                    kind: SurfaceKind::TopBar,
+                },
+                texture: Default::default(),
+                rendered: Default::default(),
+                pending_redraw: false,
+                element_id: ElementId::new(),
+                rect: Rect::default(),
+                hit_rect: None,
+                density: Density::Comfortable,
+                opened_by: InputKind::Touch,
+                events: Vec::new(),
+                last_input: InputKind::Pointer,
+                launchpad_drag: nekoland_ui::LaunchpadDrag::default(),
+            },
+        );
+        ui.surfaces.insert(
+            window_list,
+            SurfaceRuntime {
+                entity: window_list,
+                output,
+                key: SurfaceKey {
+                    output,
+                    kind: SurfaceKind::WindowList,
+                },
+                texture: Default::default(),
+                rendered: Default::default(),
+                pending_redraw: false,
+                element_id: ElementId::new(),
+                rect: Rect::default(),
+                hit_rect: None,
+                density: Density::Comfortable,
+                opened_by: InputKind::Pointer,
+                events: Vec::new(),
+                last_input: InputKind::Touch,
+                launchpad_drag: nekoland_ui::LaunchpadDrag::default(),
+            },
+        );
+        assert_eq!(ui.last_input_of(top_bar, output), InputKind::Pointer);
+        assert_eq!(ui.last_input_of(window_list, output), InputKind::Touch);
+    }
+
+    #[test]
+    fn an_empty_font_set_does_not_mark_fonts_as_loaded() {
+        let mut ui = UiRuntime::default();
+        ui.set_fonts(nekoland_ui::FontSet::default());
+        assert!(!ui.fonts_loaded);
+        assert!(!ui.fonts.any());
     }
 }

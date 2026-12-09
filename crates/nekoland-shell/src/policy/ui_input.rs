@@ -16,8 +16,8 @@ use crate::{
     },
     ops::{DbusRequest, FcitxOp, Op, PendingOps, TimerKey},
     system::{
-        InternalFocus, NotificationBanner, NotificationCenter, NotificationPanel, StatusBarReveal,
-        SystemStatus,
+        InternalFocus, Notification, NotificationBanner, NotificationCenter, NotificationPanel,
+        StatusBarReveal, SystemStatus,
     },
     ui::{
         InputKind, Osd, OsdKind, PowerAction, PowerMenu, TopBarMenu, TopBarMenuKind, UiAction,
@@ -151,6 +151,7 @@ impl UiActionParams<'_, '_> {
             &mut self.control,
             &mut self.notification_panel,
             &mut self.menu,
+            &mut self.internal_focus,
             &mut self.status,
             &mut self.osk,
             &mut self.ops,
@@ -216,6 +217,8 @@ impl UiActionParams<'_, '_> {
             &mut self.app_list,
             &mut self.window_list,
             &mut self.ops,
+            &mut self.internal_focus,
+            &mut self.osk,
         ) {
             return true;
         }
@@ -353,6 +356,7 @@ fn handle_panel_actions(
     control: &mut ResMut<ControlCenter>,
     notification_panel: &mut ResMut<NotificationPanel>,
     menu: &mut ResMut<TopBarMenu>,
+    internal_focus: &mut ResMut<InternalFocus>,
     status: &mut ResMut<SystemStatus>,
     osk: &mut ResMut<crate::osk::Osk>,
     ops: &mut ResMut<PendingOps>,
@@ -376,7 +380,15 @@ fn handle_panel_actions(
         }
         return true;
     }
-    if handle_center_actions(&message, opened_by, control, notification_panel, menu) {
+    if handle_center_actions(
+        &message,
+        opened_by,
+        control,
+        notification_panel,
+        menu,
+        internal_focus,
+        osk,
+    ) {
         return true;
     }
     if handle_calendar_actions(&message, notification_panel) {
@@ -422,6 +434,8 @@ fn handle_center_actions(
     control: &mut ResMut<ControlCenter>,
     notification_panel: &mut ResMut<NotificationPanel>,
     menu: &mut ResMut<TopBarMenu>,
+    internal_focus: &mut ResMut<InternalFocus>,
+    osk: &mut ResMut<crate::osk::Osk>,
 ) -> bool {
     match message.action.clone() {
         UiAction::CloseControlCenter => {
@@ -432,6 +446,18 @@ fn handle_center_actions(
                 open: false,
                 ..**control
             });
+            clear_internal_text_focus(internal_focus, osk);
+            true
+        }
+        UiAction::ControlCenterFocus(focus) => {
+            control.focus = focus;
+            control.focus_visible = true;
+            true
+        }
+        UiAction::ControlCenterFocusVisible(visible) => {
+            if control.focus_visible != visible {
+                control.focus_visible = visible;
+            }
             true
         }
         UiAction::ToggleControlCenter => {
@@ -444,6 +470,7 @@ fn handle_center_actions(
                 open,
                 opened_by: if open { opened_by } else { control.opened_by },
                 focus: if open { 0 } else { control.focus },
+                focus_visible: open && opened_by == InputKind::Keyboard,
                 ..**control
             });
             if open {
@@ -456,6 +483,8 @@ fn handle_center_actions(
                     open: false,
                     ..notification_panel.clone()
                 });
+            } else {
+                clear_internal_text_focus(internal_focus, osk);
             }
             true
         }
@@ -689,6 +718,7 @@ fn handle_network_actions(
                 open: true,
                 page: crate::system::QuickPage::Network,
                 focus: 0,
+                focus_visible: opened_by == InputKind::Keyboard,
                 opened_by,
                 ..**control
             });
@@ -703,6 +733,7 @@ fn handle_network_actions(
                 open: true,
                 page: crate::system::QuickPage::Bluetooth,
                 focus: 0,
+                focus_visible: opened_by == InputKind::Keyboard,
                 opened_by,
                 ..**control
             });
@@ -710,8 +741,10 @@ fn handle_network_actions(
         }
         UiAction::NetworkBack => {
             control.page = crate::system::QuickPage::Main;
+            control.focus = 0;
             status.password_ssid = None;
             status.network.error = None;
+            clear_internal_text_focus(internal_focus, osk);
             true
         }
         UiAction::NetworkScan => {
@@ -719,7 +752,16 @@ fn handle_network_actions(
             true
         }
         UiAction::ConnectNetwork(ssid) => {
-            connect_network(ssid, status, fields, ops, internal_focus, osk, commands);
+            connect_network(
+                ssid,
+                status,
+                fields,
+                password_draft,
+                ops,
+                internal_focus,
+                osk,
+                commands,
+            );
             true
         }
         UiAction::SubmitNetworkPassword => {
@@ -727,15 +769,18 @@ fn handle_network_actions(
                 return true;
             };
             let key = format!("network-password:{ssid}");
-            let password = fields
-                .iter()
-                .find(|(_, field)| field.key == key)
-                .map(|(_, field)| field.value.clone())
-                .unwrap_or_default();
+            let password = if password_draft.key == key {
+                password_draft.value.clone()
+            } else {
+                fields
+                    .iter()
+                    .find(|(_, field)| field.key == key)
+                    .map(|(_, field)| field.value.clone())
+                    .unwrap_or_default()
+            };
             status.network.connecting = Some(ssid.clone());
             status.password_ssid = None;
-            internal_focus.0 = None;
-            osk.internal_deactivated();
+            clear_internal_text_focus(internal_focus, osk);
             ops.push(Op::Dbus(DbusRequest::ConnectWifi {
                 ssid,
                 password: Some(password),
@@ -768,6 +813,7 @@ fn connect_network(
     ssid: String,
     status: &mut ResMut<SystemStatus>,
     fields: &Query<'_, '_, (Entity, &'static mut UiTextField)>,
+    password_draft: &mut ResMut<UiPasswordDraft>,
     ops: &mut ResMut<PendingOps>,
     internal_focus: &mut ResMut<InternalFocus>,
     osk: &mut ResMut<crate::osk::Osk>,
@@ -785,6 +831,8 @@ fn connect_network(
     if network.secured && !network.saved {
         let key = format!("network-password:{ssid}");
         status.password_ssid = Some(ssid.clone());
+        password_draft.key = key.clone();
+        password_draft.value.clear();
         if !fields.iter().any(|(_, field)| field.key == key) {
             let entity = commands
                 .spawn(UiTextField {
@@ -897,6 +945,7 @@ fn handle_notification_actions(
                     reason: 2,
                 }));
             }
+            consume_banner(&notifications.items, banner, ops);
             notifications.items.clear();
             true
         }
@@ -904,14 +953,11 @@ fn handle_notification_actions(
             notifications
                 .items
                 .retain(|notification| notification.id != id);
-            if banner
-                .notification
-                .as_ref()
-                .is_some_and(|notification| notification.id == id)
-            {
-                banner.visible = false;
-                banner.notification = None;
-            }
+            let removed = [Notification {
+                id,
+                ..Notification::default()
+            }];
+            consume_banner(&removed, banner, ops);
             ops.push(Op::Dbus(DbusRequest::NotificationClose { id, reason: 2 }));
             true
         }
@@ -920,35 +966,42 @@ fn handle_notification_actions(
                 .items
                 .iter()
                 .find(|notification| notification.id == id)
-                .and_then(|notification| notification.actions.first())
-                .cloned();
+                .and_then(|notification| notification.default_action())
+                .map(str::to_owned);
             if let Some(action) = action {
                 ops.push(Op::Dbus(DbusRequest::NotificationAction { id, action }));
             }
+            let removed = notifications
+                .items
+                .iter()
+                .filter(|notification| notification.id == id)
+                .cloned()
+                .collect::<Vec<_>>();
             ops.push(Op::Dbus(DbusRequest::NotificationClose { id, reason: 2 }));
             notifications
                 .items
                 .retain(|notification| notification.id != id);
+            consume_banner(&removed, banner, ops);
             true
         }
-        UiAction::NotificationAction(index) => {
+        UiAction::NotificationAction(key) => {
             if let Some(notification) = banner.notification.as_ref() {
-                if let Some(action) = notification.actions.get(index + 1).cloned() {
+                if notification.action_label(&key).is_some() {
                     ops.push(Op::Dbus(DbusRequest::NotificationAction {
                         id: notification.id,
-                        action,
+                        action: key,
                     }));
                 }
                 ops.push(Op::Dbus(DbusRequest::NotificationClose {
                     id: notification.id,
                     reason: 2,
                 }));
+                let removed = [notification.clone()];
                 notifications
                     .items
                     .retain(|item| item.id != notification.id);
+                consume_banner(&removed, banner, ops);
             }
-            banner.visible = false;
-            banner.notification = None;
             true
         }
         UiAction::DismissNotification | UiAction::DismissBanner => {
@@ -958,6 +1011,22 @@ fn handle_notification_actions(
             true
         }
         _ => false,
+    }
+}
+
+fn consume_banner(removed: &[Notification], banner: &mut NotificationBanner, ops: &mut PendingOps) {
+    let Some(id) = banner
+        .notification
+        .as_ref()
+        .map(|notification| notification.id)
+    else {
+        return;
+    };
+    if removed.iter().any(|notification| notification.id == id) {
+        banner.visible = false;
+        banner.notification = None;
+        banner.output = None;
+        ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
     }
 }
 
@@ -972,6 +1041,8 @@ fn handle_launchpad_actions(
     app_list: &mut ResMut<AppList>,
     window_list: &mut ResMut<WindowListState>,
     ops: &mut ResMut<PendingOps>,
+    internal_focus: &mut ResMut<InternalFocus>,
+    osk: &mut ResMut<crate::osk::Osk>,
 ) -> bool {
     if handle_launchpad_toggle(
         &message,
@@ -981,6 +1052,8 @@ fn handle_launchpad_actions(
         menu,
         launchpad,
         window_list,
+        internal_focus,
+        osk,
     ) {
         return true;
     }
@@ -995,6 +1068,8 @@ fn handle_launchpad_toggle(
     menu: &mut ResMut<TopBarMenu>,
     launchpad: &mut ResMut<Launchpad>,
     window_list: &mut ResMut<WindowListState>,
+    internal_focus: &mut ResMut<InternalFocus>,
+    osk: &mut ResMut<crate::osk::Osk>,
 ) -> bool {
     match message.action.clone() {
         UiAction::OpenLaunchpad => {
@@ -1005,11 +1080,14 @@ fn handle_launchpad_toggle(
                 menu,
                 launchpad,
                 window_list,
+                internal_focus,
+                osk,
             );
             true
         }
         UiAction::CloseLaunchpad => {
             close_launchpad(launchpad);
+            clear_internal_text_focus(internal_focus, osk);
             true
         }
         _ => false,
@@ -1023,6 +1101,8 @@ pub(crate) fn toggle_launchpad(
     menu: &mut TopBarMenu,
     launchpad: &mut Launchpad,
     window_list: &mut WindowListState,
+    internal_focus: &mut InternalFocus,
+    osk: &mut crate::osk::Osk,
 ) {
     set_launchpad(
         !launchpad.open,
@@ -1032,6 +1112,8 @@ pub(crate) fn toggle_launchpad(
         menu,
         launchpad,
         window_list,
+        internal_focus,
+        osk,
     );
 }
 
@@ -1043,12 +1125,15 @@ pub(crate) fn set_launchpad(
     menu: &mut TopBarMenu,
     launchpad: &mut Launchpad,
     window_list: &mut WindowListState,
+    internal_focus: &mut InternalFocus,
+    osk: &mut crate::osk::Osk,
 ) {
     if launchpad.open == open {
         return;
     }
     launchpad.open = open;
     if open {
+        clear_internal_text_focus(internal_focus, osk);
         launchpad
             .motion
             .release(1.0, crate::animation::SpringConfig::default());
@@ -1084,6 +1169,12 @@ pub(crate) fn close_launchpad(launchpad: &mut Launchpad) {
     launchpad.open = false;
     launchpad.search_focus = false;
     launchpad.context_app = None;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clear_internal_text_focus(internal_focus: &mut InternalFocus, osk: &mut crate::osk::Osk) {
+    internal_focus.0 = None;
+    osk.internal_deactivated();
 }
 
 fn handle_launchpad_list(

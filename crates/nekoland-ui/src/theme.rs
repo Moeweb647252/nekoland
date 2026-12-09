@@ -14,6 +14,12 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    pub fn edge_gutter(self) -> f32 {
+        self.control_height
+    }
+}
+
+impl Metrics {
     pub fn of(density: Density) -> Self {
         let metrics = UiMetrics::of(density);
         Self {

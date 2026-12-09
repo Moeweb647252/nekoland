@@ -14,6 +14,7 @@ struct BannerInput {
     theme: nekoland_ui::Theme,
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn build_banner(
     state: &mut Nekoland,
     output: Entity,
@@ -39,7 +40,17 @@ pub(super) fn build_banner(
         .get_resource::<nekoland_shell::ShellConfig>()
         .map(|config| config.0.clone())
         .unwrap_or_default();
-    let density = nekoland_shell::ui::Density::resolve(&config, true, true);
+    let touchscreen = state
+        .shell
+        .world()
+        .get_resource::<InputDevices>()
+        .is_some_and(|devices| {
+            devices
+                .touchscreens
+                .values()
+                .any(|mapped| *mapped == output)
+        });
+    let density = nekoland_shell::ui::Density::resolve_popup(&config, touchscreen);
     let dark = state
         .ui
         .cache
@@ -185,7 +196,7 @@ fn refresh_banner(state: &mut Nekoland, output: Entity, entity: Entity, input: &
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -203,24 +214,16 @@ fn banner_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<B
     let texture = surface.texture()?.clone();
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let rect = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
-    let element = TextureRenderElement::from_static_texture(
+    let element = super::ui_texture::ui_surface_element(
         surface.element_id.clone(),
         context_id,
-        Point::<f64, Physical>::from(((rect.x * scale).round(), (rect.y * scale).round())),
         texture,
-        1,
+        rect,
+        scale,
+        composite.opacity.0.clamp(0.0, 1.0),
         Transform::Flipped180,
-        Some(composite.opacity.0.clamp(0.0, 1.0)),
-        None,
-        Some(logical_size),
-        None,
-        smithay::backend::renderer::element::Kind::Unspecified,
     );
     Some(BannerFrame {
-        elements: vec![NekoElement::Texture(element)],
+        elements: vec![NekoElement::UiTexture(element)],
     })
 }

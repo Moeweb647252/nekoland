@@ -902,7 +902,11 @@ pub fn ingest_switcher(
                 let Some(output) = active.0 else {
                     continue;
                 };
-                let Some(count) = stages.get(output).ok().map(|stage| stage.0.recents.len()) else {
+                let Some(count) = stages
+                    .get(output)
+                    .ok()
+                    .map(|stage| stage.0.switcher_candidate_count())
+                else {
                     continue;
                 };
                 if switcher.active && switcher.output != Some(output) {

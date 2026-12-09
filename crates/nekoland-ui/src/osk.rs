@@ -105,6 +105,7 @@ pub fn paint_osk(
         action_label: "osk.drag".to_owned(),
         text: "拖动".to_owned(),
         rect: drag,
+        icon_rect: None,
     });
 
     let form_button = to_egui(view.form_button);
@@ -120,6 +121,7 @@ pub fn paint_osk(
         action_label: "osk.form-menu".to_owned(),
         text: "⋯".to_owned(),
         rect: form_button,
+        icon_rect: None,
     });
 
     if !view.candidates.is_empty() || !view.ime_name.is_empty() {
@@ -151,6 +153,7 @@ pub fn paint_osk(
                 action_label: "osk.candidate".to_owned(),
                 text: item.clone(),
                 rect,
+                icon_rect: None,
             });
             x += width + 4.0;
             if x > candidate.right() - 32.0 {
@@ -196,6 +199,7 @@ pub fn paint_osk(
             action_label: "osk.key".to_owned(),
             text: key.label.clone(),
             rect,
+            icon_rect: None,
         });
     }
 
@@ -232,6 +236,7 @@ pub fn paint_osk(
                 action_label: "osk.alternate".to_owned(),
                 text: option.clone(),
                 rect,
+                icon_rect: None,
             });
         }
     }
@@ -257,6 +262,7 @@ pub fn paint_osk(
             action_label: "osk.form-backdrop".to_owned(),
             text: String::new(),
             rect: panel,
+            icon_rect: None,
         });
         for option in options {
             let rect = to_egui(option.rect);
@@ -281,6 +287,7 @@ pub fn paint_osk(
                 action_label: "osk.form".to_owned(),
                 text: form_label(option.form).to_owned(),
                 rect,
+                icon_rect: None,
             });
         }
     }

@@ -3,9 +3,13 @@ use std::hash::{Hash, Hasher};
 use egui::{
     Align2, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
-use nekoland_shell::{UiAction, system::Notification, ui::Density};
+use nekoland_shell::{
+    UiAction,
+    system::Notification,
+    ui::{Density, NotificationCenterMetrics},
+};
 
-use crate::{Metrics, Theme, Widget};
+use crate::{Metrics, Theme, Widget, touch_target};
 
 pub const NOTIFICATION_CENTER_WIDTH: f32 = 360.0;
 
@@ -54,13 +58,6 @@ impl Hash for NotificationCenterState {
     }
 }
 
-pub fn notification_center_height(items: usize, density: Density) -> f32 {
-    let metrics = Metrics::of(density);
-    let header = 48.0;
-    let card = 88.0;
-    (header + items.max(1) as f32 * card + 190.0 + metrics.panel_padding * 2.0).max(340.0)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn paint_notification_center(
     ui: &mut Ui,
@@ -76,6 +73,7 @@ pub fn paint_notification_center(
         clicked.push(UiAction::CloseNotificationCenter);
     }
     let metrics = Metrics::of(density);
+    let layout = NotificationCenterMetrics::of(density);
     let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
     ui.painter()
         .rect_filled(panel, CornerRadius::same(14), theme.surface_1);
@@ -86,7 +84,7 @@ pub fn paint_notification_center(
         StrokeKind::Inside,
     );
 
-    let title_pos = Pos2::new(16.0, 14.0);
+    let title_pos = Pos2::new(layout.padding, layout.padding * 0.75);
     ui.painter().text(
         title_pos,
         Align2::LEFT_TOP,
@@ -95,9 +93,16 @@ pub fn paint_notification_center(
         theme.text,
     );
 
-    let clear = Rect::from_min_size(Pos2::new(state.width - 104.0, 8.0), Vec2::new(88.0, 32.0));
+    let clear = Rect::from_min_size(
+        Pos2::new(
+            state.width - layout.padding - layout.clear_width,
+            layout.padding * 0.5,
+        ),
+        Vec2::new(layout.clear_width, layout.clear_height),
+    );
+    let clear_hit = touch_target(clear, metrics.control_height, panel);
     let clear_response = ui.interact(
-        clear,
+        clear_hit,
         Id::unique("notification-center-clear"),
         Sense::click(),
     );
@@ -114,13 +119,17 @@ pub fn paint_notification_center(
             action_label: "notification-center.clear".to_owned(),
             text: "清除全部".to_owned(),
             rect: clear,
+            icon_rect: None,
         });
         if clear_response.clicked() {
             clicked.push(UiAction::ClearNotifications);
         }
     }
 
-    let dnd = Rect::from_min_size(Pos2::new(16.0, 48.0), Vec2::new(state.width - 32.0, 36.0));
+    let dnd = Rect::from_min_size(
+        Pos2::new(layout.padding, layout.padding + layout.header_height),
+        Vec2::new(state.width - layout.padding * 2.0, metrics.control_height),
+    );
     let dnd_response = ui.interact(dnd, Id::unique("notification-center-dnd"), Sense::click());
     ui.painter()
         .rect_filled(dnd, CornerRadius::same(8), theme.surface_2);
@@ -144,12 +153,24 @@ pub fn paint_notification_center(
         action_label: "notification-center.dnd".to_owned(),
         text: "勿扰模式".to_owned(),
         rect: dnd,
+        icon_rect: None,
     });
     if dnd_response.clicked() {
         clicked.push(UiAction::ToggleDoNotDisturb);
     }
 
-    let mut y = 96.0;
+    let cards_top = layout.cards_top;
+    let (viewport_x, viewport_y, viewport_width, viewport_height) =
+        layout.cards_viewport(state.width, state.height);
+    let cards_viewport = Rect::from_min_size(
+        Pos2::new(viewport_x, viewport_y),
+        Vec2::new(viewport_width, viewport_height),
+    );
+    let scroll_id = Id::unique(("notification-center-scroll", state.expanded_app.as_deref()));
+    let mut scroll = ui
+        .ctx()
+        .data(|data| data.get_temp(scroll_id))
+        .unwrap_or(0.0);
     if state.items.is_empty() {
         ui.painter().text(
             Pos2::new(state.width * 0.5, state.height * 0.5),
@@ -159,6 +180,31 @@ pub fn paint_notification_center(
             theme.text_3,
         );
         return;
+    }
+    let scroll_response = ui.interact(cards_viewport, scroll_id.with("drag"), Sense::drag());
+    if scroll_response.dragged() {
+        scroll -= scroll_response.drag_delta().y;
+        ui.ctx().request_repaint();
+    }
+    let wheel = ui.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                _ => None,
+            })
+            .sum::<f32>()
+    });
+    let pointer_over_cards = ui
+        .input(|input| input.pointer.interact_pos())
+        .is_some_and(|pointer| cards_viewport.contains(pointer));
+    if pointer_over_cards {
+        scroll -= wheel;
+        if wheel != 0.0 {
+            ui.ctx().request_repaint();
+        }
     }
     let mut groups: Vec<(String, Vec<&Notification>)> = Vec::new();
     for notification in &state.items {
@@ -171,14 +217,35 @@ pub fn paint_notification_center(
             groups.push((notification.app_name.clone(), vec![notification]));
         }
     }
+    let card_step = layout.card_step;
+    let card_height = layout.card_height;
+    let content_height = groups
+        .iter()
+        .map(|(app, group)| {
+            let collapsed = group.len() > 1 && state.expanded_app.as_deref() != Some(app.as_str());
+            if collapsed { 1.0 } else { group.len() as f32 }
+        })
+        .sum::<f32>()
+        * card_step;
+    let max_scroll = (content_height - cards_viewport.height()).max(0.0);
+    scroll = scroll.clamp(0.0, max_scroll);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(scroll_id, scroll));
+    let clip = ui.clip_rect();
+    ui.shrink_clip_rect(cards_viewport);
+    let mut content_y = 0.0;
     for (app, group) in groups {
-        if y + 80.0 > state.height {
-            break;
-        }
         let collapsed = group.len() > 1 && state.expanded_app.as_deref() != Some(app.as_str());
         if collapsed {
             let latest = group.last().expect("notification group is non-empty");
-            let card = Rect::from_min_size(Pos2::new(16.0, y), Vec2::new(state.width - 32.0, 80.0));
+            let card = Rect::from_min_size(
+                Pos2::new(layout.padding, cards_top + content_y - scroll),
+                Vec2::new(state.width - layout.padding * 2.0, card_height),
+            );
+            content_y += card_step;
+            if !card.intersects(cards_viewport) {
+                continue;
+            }
             let response = ui.interact(
                 card,
                 Id::unique(("notification-stack", app.as_str())),
@@ -212,23 +279,26 @@ pub fn paint_notification_center(
                 action_label: "notification-center.expand".to_owned(),
                 text: app.clone(),
                 rect: card,
+                icon_rect: None,
             });
             if response.clicked() {
                 clicked.push(UiAction::ToggleNotificationGroup(app));
             }
-            y += 88.0;
         } else {
             for notification in group {
-                if y + 80.0 > state.height {
-                    break;
+                let card = Rect::from_min_size(
+                    Pos2::new(layout.padding, cards_top + content_y - scroll),
+                    Vec2::new(state.width - layout.padding * 2.0, card_height),
+                );
+                content_y += card_step;
+                if !card.intersects(cards_viewport) {
+                    continue;
                 }
-                let card =
-                    Rect::from_min_size(Pos2::new(16.0, y), Vec2::new(state.width - 32.0, 80.0));
                 paint_notification_card(ui, notification, card, metrics, theme, widgets, clicked);
-                y += 88.0;
             }
         }
     }
+    ui.set_clip_rect(clip);
     paint_calendar(ui, state, theme, metrics, state.height, widgets, clicked);
 }
 
@@ -248,8 +318,9 @@ fn paint_notification_card(
         Pos2::new(card.right() - 32.0, card.top() + 8.0),
         Vec2::new(24.0, 24.0),
     );
+    let close_hit = touch_target(close, metrics.control_height, card);
     let close_response = ui.interact(
-        close,
+        close_hit,
         Id::unique(("notification-close", notification.id)),
         Sense::click(),
     );
@@ -268,6 +339,7 @@ fn paint_notification_card(
         action_label: "notification-center.close".to_owned(),
         text: "关闭".to_owned(),
         rect: close,
+        icon_rect: None,
     });
     ui.painter().text(
         Pos2::new(card.left() + 12.0, card.top() + 12.0),
@@ -304,19 +376,26 @@ fn paint_calendar(
     let Some(calendar) = state.calendar else {
         return;
     };
-    let top = (panel_height - 176.0).max(96.0);
+    let layout = NotificationCenterMetrics::of(state.density);
+    let top = (panel_height - layout.calendar_height).max(layout.cards_top);
     let previous = Rect::from_min_size(Pos2::new(16.0, top - 14.0), Vec2::new(32.0, 28.0));
     let next = Rect::from_min_size(
         Pos2::new(state.width - 48.0, top - 14.0),
         Vec2::new(32.0, 28.0),
     );
+    let calendar_bounds = Rect::from_min_max(
+        Pos2::new(0.0, top - 22.0),
+        Pos2::new(state.width, panel_height),
+    );
+    let previous_hit = touch_target(previous, metrics.control_height, calendar_bounds);
+    let next_hit = touch_target(next, metrics.control_height, calendar_bounds);
     let previous_response = ui.interact(
-        previous,
+        previous_hit,
         Id::unique("notification-center-calendar-previous"),
         Sense::click(),
     );
     let next_response = ui.interact(
-        next,
+        next_hit,
         Id::unique("notification-center-calendar-next"),
         Sense::click(),
     );
@@ -339,12 +418,14 @@ fn paint_calendar(
         action_label: "notification-center.calendar-previous".to_owned(),
         text: "上个月".to_owned(),
         rect: previous,
+        icon_rect: None,
     });
     widgets.push(Widget {
         action: UiAction::CalendarNext,
         action_label: "notification-center.calendar-next".to_owned(),
         text: "下个月".to_owned(),
         rect: next,
+        icon_rect: None,
     });
     if previous_response.clicked() {
         clicked.push(UiAction::CalendarPrevious);
@@ -363,7 +444,10 @@ fn paint_calendar(
     let cell = (state.width - 32.0) / 7.0;
     for (index, label) in week.iter().enumerate() {
         ui.painter().text(
-            Pos2::new(16.0 + cell * index as f32 + cell * 0.5, top + 30.0),
+            Pos2::new(
+                16.0 + cell * index as f32 + cell * 0.5,
+                top + layout.calendar_weekday_top,
+            ),
             Align2::CENTER_CENTER,
             *label,
             FontId::proportional(metrics.bar_font - 3.0),
@@ -377,10 +461,10 @@ fn paint_calendar(
         let col = cell_index % 7;
         let row = cell_index / 7;
         let x = 16.0 + cell * col as f32 + cell * 0.5;
-        let y = top + 54.0 + row as f32 * 28.0;
+        let y = top + layout.calendar_days_top + row as f32 * layout.calendar_day_step;
         if day == calendar.day as u32 {
             ui.painter()
-                .circle_filled(Pos2::new(x, y), 12.0, theme.accent);
+                .circle_filled(Pos2::new(x, y), layout.calendar_day_radius, theme.accent);
         }
         ui.painter().text(
             Pos2::new(x, y),
@@ -392,6 +476,149 @@ fn paint_calendar(
             } else {
                 theme.text_2
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notification(id: u32, app_name: &str) -> Notification {
+        Notification {
+            id,
+            app_name: app_name.to_owned(),
+            summary: format!("Summary {id}"),
+            body: "Body".to_owned(),
+            urgency: 1,
+            actions: Vec::new(),
+            received: std::time::Duration::ZERO,
+        }
+    }
+
+    fn state(items: Vec<Notification>) -> NotificationCenterState {
+        NotificationCenterState {
+            width: NOTIFICATION_CENTER_WIDTH,
+            height: 480.0,
+            density: Density::Comfortable,
+            items,
+            do_not_disturb: false,
+            calendar: Some(CalendarView {
+                year: 2026,
+                month: 12,
+                day: 8,
+                first_weekday: 1,
+                days: 31,
+            }),
+            expanded_app: None,
+        }
+    }
+
+    fn run(state: &NotificationCenterState, events: Vec<egui::Event>, frame: usize) -> Vec<Widget> {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("notification-center-test");
+        let mut widgets = Vec::new();
+        let mut clicked = Vec::new();
+        for current in 0..=frame {
+            let events = if current == frame {
+                events.clone()
+            } else {
+                Vec::new()
+            };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(state.width, state.height),
+                )),
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    inner_rect: input.screen_rect,
+                    ..Default::default()
+                },
+            );
+            widgets.clear();
+            clicked.clear();
+            let output = ctx.run_ui(input, |ui| {
+                paint_notification_center(
+                    ui,
+                    state,
+                    state.density,
+                    Theme::resolve(&Default::default(), true),
+                    &mut widgets,
+                    &mut clicked,
+                    false,
+                );
+            });
+            output.drop_without_applying_deltas();
+        }
+        widgets
+    }
+
+    #[test]
+    fn cards_stop_above_the_calendar_reserved_area() {
+        let widgets = run(
+            &state(vec![notification(1, "Mail"), notification(2, "Chat")]),
+            Vec::new(),
+            0,
+        );
+        let cards = widgets
+            .iter()
+            .filter(|widget| matches!(widget.action, UiAction::ClearNotification(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(cards.len(), 2);
+        assert!(
+            cards
+                .iter()
+                .all(|widget| widget.rect.bottom() <= 480.0 - 176.0),
+            "notification cards overlap the reserved calendar area: {cards:?}"
+        );
+    }
+
+    #[test]
+    fn wheel_scrolls_cards_inside_the_viewport() {
+        let state = state(vec![
+            notification(1, "Mail"),
+            notification(2, "Chat"),
+            notification(3, "Music"),
+            notification(4, "Calendar"),
+            notification(5, "Notes"),
+            notification(6, "Photos"),
+        ]);
+        let pointer = Pos2::new(100.0, 200.0);
+        let widgets = run(
+            &state,
+            vec![
+                egui::Event::PointerMoved(pointer),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -400.0),
+                    modifiers: egui::Modifiers::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+            1,
+        );
+        let cards = widgets
+            .iter()
+            .filter(|widget| matches!(widget.action, UiAction::ClearNotification(_)))
+            .collect::<Vec<_>>();
+        assert!(
+            cards
+                .iter()
+                .any(|widget| widget.action == UiAction::ClearNotification(6)),
+            "the last notification was not reachable by scrolling: {cards:?}"
+        );
+        assert!(
+            cards
+                .iter()
+                .all(|widget| widget.rect.bottom() <= 480.0 - 176.0),
+            "scrolled cards escaped the reserved area: {cards:?}"
         );
     }
 }

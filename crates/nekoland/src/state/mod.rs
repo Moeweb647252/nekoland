@@ -295,6 +295,7 @@ fn start_services(state: &mut Nekoland, config: &nekoland_config::Config) -> any
     if let Some(tty) = state.backend.tty_mut() {
         tty.install_sources(&loop_handle)?;
     }
+    state.ui.cache.set_limit_mb(config.debug.icon_cache_mb);
     crate::loader::start(state, config.ui.font.clone(), config.ui.font_cjk.clone())?;
     crate::dbus::start(state)?;
     crate::xwayland::start(state);

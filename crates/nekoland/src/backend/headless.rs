@@ -64,7 +64,11 @@ impl HeadlessOutput {
             textures: [first, second],
             current: 0,
             front: 0,
-            damage: OutputDamageTracker::new(physical_size, scale, Transform::Normal),
+            // Headless textures are kept in logical orientation so screenshots
+            // and image-copy captures do not depend on the output transform.
+            // Applying the transform here as well would rotate the scene into
+            // the physical orientation and clip it against the logical buffer.
+            damage: OutputDamageTracker::new(render_size, scale, Transform::Normal),
             age: 0,
             frames_rendered: 0,
             frames_skipped: 0,
@@ -111,7 +115,8 @@ impl HeadlessOutput {
         self.textures = [first, second];
         self.current = 0;
         self.front = 0;
-        self.damage = OutputDamageTracker::new(self.physical_size, self.scale.to_f64(), transform);
+        self.damage =
+            OutputDamageTracker::new(self.render_size, self.scale.to_f64(), Transform::Normal);
         self.age = 0;
         self.frames_skipped = 0;
         Ok(())
@@ -139,7 +144,8 @@ impl HeadlessOutput {
         self.textures = [first, second];
         self.current = 0;
         self.front = 0;
-        self.damage = OutputDamageTracker::new(physical_size, self.scale.to_f64(), self.transform);
+        self.damage =
+            OutputDamageTracker::new(self.render_size, self.scale.to_f64(), Transform::Normal);
         self.age = 0;
         self.frames_skipped = 0;
         Ok(())
@@ -151,17 +157,16 @@ impl HeadlessOutput {
             return;
         }
         self.scale = scale;
-        self.damage = OutputDamageTracker::new(self.physical_size, scale.to_f64(), self.transform);
+        self.damage = OutputDamageTracker::new(self.render_size, scale.to_f64(), Transform::Normal);
         self.age = 0;
         self.frames_skipped = 0;
     }
 
     pub fn clear(&mut self, renderer: &mut GlesRenderer) -> anyhow::Result<()> {
         let size_px = self.render_size;
-        let transform = self.transform;
         let target = self.next_frame();
         let mut framebuffer = renderer.bind(target)?;
-        let mut frame = renderer.render(&mut framebuffer, size_px, transform)?;
+        let mut frame = renderer.render(&mut framebuffer, size_px, Transform::Normal)?;
         use smithay::backend::renderer::Frame;
         frame.clear(
             smithay::backend::renderer::Color32F::new(0.0, 0.0, 0.0, 1.0),

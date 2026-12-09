@@ -381,6 +381,7 @@ impl XdgShellHandler for Nekoland {
             "",
             None,
             None,
+            None,
             nekoland_shell::components::ParentChange::Keep,
             None,
             false,
@@ -538,6 +539,8 @@ impl XdgShellHandler for Nekoland {
         }
         self.handles.windows.remove(&entity);
         self.handles.toplevels.remove(&entity);
+        self.handles.window_icons.remove(&entity);
+        self.handles.pending_window_icons.remove(&entity);
         crate::transaction::remove_window(self, entity);
         self.shell.despawn(entity);
         self.queue_redraw(output);

@@ -38,6 +38,7 @@ fn bench_shell() -> (Shell, UpdateOutput) {
             Some(output),
             &format!("bench.{index}"),
             &format!("Window {index}"),
+            None,
             Some(Size::new(320.0, 200.0)),
             Some(SizeHints::default()),
             ParentChange::Keep,

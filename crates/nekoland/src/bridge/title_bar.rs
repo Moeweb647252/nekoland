@@ -5,6 +5,12 @@ use std::hash::{Hash, Hasher};
 pub(super) struct TitleBarFrame {
     pub(super) window: Entity,
     pub(super) element: TextureRenderElement<GlesTexture>,
+    pub(super) icon: Option<TitleBarIcon>,
+}
+
+pub(super) struct TitleBarIcon {
+    pub(super) path: Option<PathBuf>,
+    pub(super) rect: ShellRect,
 }
 
 struct TitleBarInput {
@@ -122,7 +128,7 @@ fn push_title_bar_frame(
     if entity != surface_entity {
         tracing::debug!("title bar surface entity changed while initializing");
     }
-    let (title, focused, maximized) = {
+    let (title, icon_name, focused, maximized) = {
         let world = state.shell.world();
         let info = world.get::<AppInfo>(window);
         let states = world.get::<TargetStates>(window);
@@ -135,15 +141,21 @@ fn push_title_bar_frame(
                 }
             })
             .unwrap_or_default(),
+            info.and_then(|info| info.icon.clone()),
             states.is_some_and(|states| states.activated),
             states.is_some_and(|states| states.maximized),
         )
     };
+    let icon_path = super::icon::window_icon_path(state, window);
+    let icon = icon_name.or_else(|| icon_path.as_ref().map(|path| path.display().to_string()));
+    let window_icon_present = state.handles.window_icons.contains_key(&window);
     let view = TitleBarView {
         window,
         width: rect.width as f32,
         height: rect.height as f32,
         title,
+        icon: icon.or_else(|| window_icon_present.then(|| "window".to_owned())),
+        icon_path,
         focused,
         maximized,
     };
@@ -162,7 +174,15 @@ fn push_title_bar_frame(
     };
     refresh_title_bar(state, output, entity, &input);
     if let Some(element) = title_bar_element(state, entity, window) {
-        frames.push(TitleBarFrame { window, element });
+        let icon = (input.view.icon_path.is_some() || window_icon_present).then(|| TitleBarIcon {
+            path: input.view.icon_path.clone(),
+            rect: nekoland_shell::ui::title_bar_icon_rect(rect.height as f32),
+        });
+        frames.push(TitleBarFrame {
+            window,
+            element,
+            icon,
+        });
     }
 }
 
@@ -229,7 +249,7 @@ fn refresh_title_bar(state: &mut Nekoland, output: Entity, entity: Entity, input
         surface.rendered.widgets = layout.widgets;
     }
     for action in actions {
-        state.ui.push_action(output, action);
+        state.ui.push_action(output, entity, action);
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
@@ -246,31 +266,23 @@ fn title_bar_element(
     entity: Entity,
     window: Entity,
 ) -> Option<TextureRenderElement<GlesTexture>> {
-    let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
-    let rect = surface.rect;
     let alpha = state
         .shell
         .world()
         .get::<Visual>(window)
         .map(|visual| visual.alpha.clamp(0.0, 1.0) as f32)
         .unwrap_or(1.0);
-    let logical_size = Size::<i32, Logical>::from((
-        rect.width.round().max(1.0) as i32,
-        rect.height.round().max(1.0) as i32,
-    ));
-    Some(TextureRenderElement::from_static_texture(
+    // Title bars are rastered at the output scale; the inner element must use
+    // the physical texture size as its logical size so the whole texture is
+    // sampled. `Title` then relocates and applies the window's visual scale.
+    Some(super::ui_texture::ui_texture_inner(
         surface.element_id.clone(),
-        context_id,
-        Point::<f64, Physical>::from((0.0, 0.0)),
+        state.backend.renderer_ref().context_id(),
         texture,
-        1,
+        Point::<i32, Physical>::from((0, 0)),
         Transform::Flipped180,
-        Some(alpha),
-        None,
-        Some(logical_size),
-        None,
-        smithay::backend::renderer::element::Kind::Unspecified,
+        alpha,
     ))
 }

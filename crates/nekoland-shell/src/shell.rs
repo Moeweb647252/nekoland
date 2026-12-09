@@ -324,6 +324,10 @@ impl Shell {
             .write_message(crate::policy::ClientMsg::Destroyed(entity));
     }
 
+    /// Update the projected window state.
+    ///
+    /// `icon` is a patch: `None` keeps the current icon, `Some(None)` clears
+    /// it, and `Some(Some(name))` sets the xdg icon name.
     #[allow(clippy::too_many_arguments)]
     pub fn sync_window(
         &mut self,
@@ -331,6 +335,7 @@ impl Shell {
         output: Option<Entity>,
         app_id: &str,
         title: &str,
+        icon: Option<Option<String>>,
         size: Option<Size>,
         hints: Option<SizeHints>,
         parent: ParentChange,
@@ -348,11 +353,13 @@ impl Shell {
         {
             world.entity_mut(entity).insert(OnOutput(output));
         }
-        if let Some(mut info) = world.get_mut::<AppInfo>(entity)
-            && (info.app_id != app_id || info.title != title)
-        {
-            info.app_id = app_id.to_owned();
-            info.title = title.to_owned();
+        if let Some(mut info) = world.get_mut::<AppInfo>(entity) {
+            let next_icon = icon.unwrap_or_else(|| info.icon.clone());
+            if info.app_id != app_id || info.title != title || info.icon != next_icon {
+                info.app_id = app_id.to_owned();
+                info.title = title.to_owned();
+                info.icon = next_icon;
+            }
         }
         if commit && let Some(mut count) = world.get_mut::<CommitCount>(entity) {
             count.0 = count.0.saturating_add(1);
@@ -646,6 +653,9 @@ impl Shell {
         if let Some(entity) = touch_on_top_band(world, output, point) {
             return TouchOwner::Ui(entity);
         }
+        if let Some(entity) = touch_on_window_list(world, output, point) {
+            return entity;
+        }
         if touch_on_layer(world, output, point, LayerLevel::Top) {
             return TouchOwner::Client;
         }
@@ -718,6 +728,9 @@ impl Shell {
         }
         if let Some(entity) = touch_on_top_band(world, output, point) {
             return TouchOwner::Ui(entity);
+        }
+        if let Some(entity) = touch_on_window_list(world, output, point) {
+            return entity;
         }
         if touch_on_layer(world, output, point, LayerLevel::Top) {
             return TouchOwner::Client;
@@ -929,6 +942,24 @@ fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<En
     surfaces.pop().map(|(_, entity)| entity)
 }
 
+fn touch_on_window_list(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+    if !world
+        .get_resource::<crate::components::WindowListState>()
+        .is_some_and(|list| list.open || list.progress > 0.0)
+    {
+        return None;
+    }
+    let entity = ui_surface_on_output(world, output, crate::ui::SurfaceKind::WindowList)?;
+    let surface = world.get::<crate::ui::UiSurface>(entity)?;
+    (surface.output == output
+        && crate::ui::UiSurface::composited_rect(
+            surface.rect,
+            crate::ui::UiComposite::of(world, entity),
+        )
+        .contains(point))
+    .then_some(TouchOwner::Ui(entity))
+}
+
 fn touch_on_power_dialog(
     world: &World,
     output: Entity,
@@ -1064,19 +1095,17 @@ fn touch_on_top_band(world: &World, output: Entity, point: Point) -> Option<Enti
         })
 }
 
-fn title_bar_owner(entity: Entity, rect: Rect, point: Point) -> TouchOwner {
-    let button_size = (rect.height - 8.0).max(16.0);
+fn title_bar_owner(
+    entity: Entity,
+    rect: Rect,
+    density: crate::ui::Density,
+    point: Point,
+) -> TouchOwner {
     let local_x = point.x - rect.x;
     let local_y = point.y - rect.y;
-    let close = Rect::new(
-        rect.width - button_size - 8.0,
-        4.0,
-        button_size,
-        button_size,
-    );
-    let maximize = Rect::new(close.x - button_size - 4.0, 4.0, button_size, button_size);
+    let buttons = crate::ui::title_bar_button_rects(rect.width as f32, rect.height as f32, density);
     let local = Point::new(local_x, local_y);
-    if close.contains(local) || maximize.contains(local) {
+    if buttons.close_hit.contains(local) || buttons.maximize_hit.contains(local) {
         TouchOwner::Ui(entity)
     } else {
         TouchOwner::Stage
@@ -1126,7 +1155,11 @@ fn touch_on_window(world: &World, output: Entity, point: Point) -> Option<TouchO
             .iter()
             .find(|(_, bar_rect, window)| *window == entity && bar_rect.contains(point))
         {
-            return Some(title_bar_owner(*bar, *bar_rect, point));
+            let density = world
+                .get::<crate::ui::UiSurface>(*bar)
+                .map(|surface| surface.density)
+                .unwrap_or(crate::ui::Density::Compact);
+            return Some(title_bar_owner(*bar, *bar_rect, density, point));
         }
         if rect.contains(point) {
             return Some(TouchOwner::Client);
@@ -2174,6 +2207,43 @@ mod tests {
     }
 
     #[test]
+    fn title_bar_buttons_accept_their_full_hit_slot() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 300.0, 200.0));
+        shell.app.world_mut().spawn(crate::ui::UiSurface {
+            output,
+            kind: crate::ui::SurfaceKind::TitleBar(window),
+            rect: Rect::new(100.0, 100.0, 300.0, 40.0),
+            density: crate::ui::Density::Comfortable,
+            opened_by: InputKind::Touch,
+        });
+        let buttons =
+            crate::ui::title_bar_button_rects(300.0, 40.0, crate::ui::Density::Comfortable);
+
+        // Four pixels left of the 32 px close visual, still inside the 44 px
+        // touch slot. This is exactly the strip the old visual-sized owner
+        // dropped on the floor.
+        let point = Point::new(
+            100.0 + buttons.close_visual.x - 2.0,
+            100.0 + buttons.close_visual.y + 10.0,
+        );
+        assert!(matches!(
+            shell.touch_owner(output, point, 0),
+            TouchOwner::Ui(_)
+        ));
+        assert!(matches!(
+            shell.pointer_owner(output, point),
+            TouchOwner::Ui(_)
+        ));
+
+        let outside = Point::new(
+            100.0 + buttons.maximize_hit.x - 1.0,
+            100.0 + buttons.close_hit.y + 10.0,
+        );
+        assert_eq!(shell.touch_owner(output, outside, 0), TouchOwner::Stage);
+    }
+
+    #[test]
     fn split_divider_wins_over_the_windows_it_overlaps() {
         let (mut shell, output) = output_shell();
         let first = canvas_window(&mut shell, output, Rect::new(0.0, 0.0, 400.0, 600.0));
@@ -3054,6 +3124,103 @@ mod tests {
     }
 
     #[test]
+    fn opening_launchpad_clears_internal_text_focus_and_password_osk() {
+        let (mut shell, output, _surface) = with_ui_surface(crate::ui::SurfaceKind::ControlCenter);
+        {
+            let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
+            panel.open = true;
+            panel.progress = 1.0;
+            panel.page = crate::system::QuickPage::Network;
+        }
+        let field = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiTextField {
+                key: "network-password:test".to_owned(),
+                value: String::new(),
+                secret: true,
+                placeholder: String::new(),
+            })
+            .id();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::InternalFocus>()
+            .0 = Some(field);
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::osk::Osk>()
+            .internal_activated(true);
+
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action: crate::ui::UiAction::OpenLaunchpad,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        assert_eq!(
+            shell
+                .app
+                .world()
+                .resource::<crate::system::InternalFocus>()
+                .0,
+            None,
+            "opening Launchpad must drop the internal text field focus"
+        );
+        assert!(
+            !shell.app.world().resource::<crate::osk::Osk>().visible,
+            "opening Launchpad must not leave the password OSK visible"
+        );
+    }
+
+    #[test]
+    fn consuming_a_banner_clears_it_and_disarms_the_hide_timer() {
+        let (mut shell, output) = output_shell();
+        let notification = crate::system::Notification {
+            id: 7,
+            app_name: "test".to_owned(),
+            summary: "banner".to_owned(),
+            body: String::new(),
+            urgency: 1,
+            actions: vec!["default".to_owned(), "Open".to_owned()],
+            received: Duration::ZERO,
+        };
+        {
+            let world = shell.app.world_mut();
+            world
+                .resource_mut::<crate::system::NotificationCenter>()
+                .items
+                .push(notification.clone());
+            let mut banner = world.resource_mut::<crate::system::NotificationBanner>();
+            banner.visible = true;
+            banner.output = Some(output);
+            banner.notification = Some(notification);
+        }
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action: crate::ui::UiAction::NotificationDefault(7),
+        });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let world = shell.app.world();
+        let banner = world.resource::<crate::system::NotificationBanner>();
+        assert!(!banner.visible);
+        assert_eq!(banner.notification, None);
+        assert!(
+            out.ops.contains(&crate::ops::Op::DisarmTimer(
+                crate::ops::TimerKey::NotificationHide
+            )),
+            "default action did not disarm the banner timer: {:?}",
+            out.ops
+        );
+    }
+
+    #[test]
     fn escape_routes_to_power_dialog() {
         let (mut shell, output, entity) = with_ui_surface(crate::ui::SurfaceKind::PowerDialog);
         shell
@@ -3170,6 +3337,26 @@ mod tests {
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
             KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn overview_window_list_owns_touch_before_stage() {
+        let (shell, output, _first, _second) = overview_with_two_windows();
+        let window_list = shell
+            .app
+            .world()
+            .try_query::<(Entity, &crate::ui::UiSurface)>()
+            .and_then(|mut query| {
+                query
+                    .iter(shell.world())
+                    .find(|(_, surface)| surface.kind == crate::ui::SurfaceKind::WindowList)
+                    .map(|(entity, _)| entity)
+            })
+            .expect("overview did not create a window list surface");
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 300.0), 0),
+            TouchOwner::Ui(window_list)
         );
     }
 
@@ -3541,6 +3728,49 @@ mod tests {
     }
 
     #[test]
+    fn control_center_keyboard_focus_wraps_and_visibility_is_synced() {
+        let (mut shell, output, entity) = with_ui_surface(crate::ui::SurfaceKind::ControlCenter);
+        let mut out = UpdateOutput::default();
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: Some(entity),
+            opened_by: InputKind::Keyboard,
+            action: UiAction::ToggleControlCenter,
+        });
+        shell.update(&FrameInput::default(), &mut out);
+        let panel = *shell.world().resource::<crate::ControlCenter>();
+        assert!(panel.open);
+        assert!(panel.focus_visible);
+
+        for focus in [1, 4, 0] {
+            shell.send(crate::policy::UiActionMsg {
+                output,
+                surface: Some(entity),
+                opened_by: InputKind::Keyboard,
+                action: UiAction::ControlCenterFocus(focus),
+            });
+            shell.update(&FrameInput::default(), &mut out);
+            let panel = *shell.world().resource::<crate::ControlCenter>();
+            assert_eq!(panel.focus, focus);
+            assert!(panel.focus_visible);
+        }
+
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: Some(entity),
+            opened_by: InputKind::Pointer,
+            action: UiAction::ControlCenterFocusVisible(false),
+        });
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            !shell
+                .world()
+                .resource::<crate::ControlCenter>()
+                .focus_visible
+        );
+    }
+
+    #[test]
     fn send_uses_the_public_message_path() {
         let mut shell = shell();
         shell.send(crate::policy::SystemMsg::TabletMode(true));
@@ -3583,9 +3813,55 @@ mod tests {
             "title",
             None,
             None,
+            None,
             ParentChange::Keep,
             None,
             true,
+        );
+    }
+
+    #[test]
+    fn sync_window_can_set_and_clear_the_icon_name() {
+        let mut shell = shell();
+        let window = shell.spawn_window();
+        shell.sync_window(
+            window,
+            None,
+            "app",
+            "title",
+            Some(Some("app-icon".to_owned())),
+            None,
+            None,
+            ParentChange::Keep,
+            None,
+            false,
+        );
+        assert_eq!(
+            shell
+                .world()
+                .get::<AppInfo>(window)
+                .and_then(|info| info.icon.as_deref()),
+            Some("app-icon")
+        );
+
+        shell.sync_window(
+            window,
+            None,
+            "app",
+            "title",
+            Some(None),
+            None,
+            None,
+            ParentChange::Keep,
+            None,
+            false,
+        );
+        assert_eq!(
+            shell
+                .world()
+                .get::<AppInfo>(window)
+                .and_then(|info| info.icon.as_deref()),
+            None
         );
     }
 
@@ -3622,6 +3898,7 @@ mod tests {
             Some(left),
             "",
             "",
+            None,
             None,
             None,
             ParentChange::Keep,
@@ -3755,6 +4032,7 @@ mod tests {
             AppInfo {
                 app_id: app_id.to_owned(),
                 title: app_id.to_owned(),
+                icon: None,
             },
             Stacking(stacking),
             TargetStates {
@@ -3980,6 +4258,7 @@ mod tests {
             Some(output),
             "test",
             "test",
+            None,
             Some(Size::new(400.0, 300.0)),
             None,
             ParentChange::Keep,
@@ -4009,6 +4288,7 @@ mod tests {
             Some(output),
             "test",
             "test",
+            None,
             Some(Size::new(400.0, 300.0)),
             None,
             ParentChange::Keep,
@@ -4392,6 +4672,7 @@ mod tests {
             Some(output),
             "",
             "",
+            None,
             None,
             None,
             ParentChange::Clear,

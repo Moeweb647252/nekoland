@@ -52,11 +52,57 @@ impl Density {
     }
 
     pub fn bar_height(self) -> f32 {
-        match self {
-            Self::Compact => 28.0,
-            Self::Comfortable => 36.0,
-        }
+        UiMetrics::of(self).bar_height
     }
+}
+
+/// Visual and hit rectangles for the two title-bar buttons.
+///
+/// The spec's comfortable hit target is 44 px wide, but the title bar itself
+/// is only 40 px high. The only geometry that fits without leaking into the
+/// client area is a 44 x 40 hit slot; keep both consumers on this one
+/// definition so shell ownership and egui interaction cannot drift apart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleBarButtonRects {
+    pub close_visual: Rect,
+    pub maximize_visual: Rect,
+    pub close_hit: Rect,
+    pub maximize_hit: Rect,
+}
+
+pub fn title_bar_button_rects(width: f32, height: f32, density: Density) -> TitleBarButtonRects {
+    let width = width.max(1.0) as f64;
+    let height = height.max(1.0) as f64;
+    let visual = (height - 8.0).max(16.0);
+    let hit_width: f64 = match density {
+        Density::Compact => 32.0,
+        Density::Comfortable => 44.0,
+    };
+    let close_hit = Rect::new(width - hit_width, 0.0, hit_width, height);
+    let maximize_hit = Rect::new((width - hit_width * 2.0).max(0.0), 0.0, hit_width, height);
+    let visual_rect = |hit: Rect| {
+        Rect::new(
+            hit.x + (hit.width - visual) * 0.5,
+            hit.y + (hit.height - visual) * 0.5,
+            visual,
+            visual,
+        )
+    };
+    TitleBarButtonRects {
+        close_visual: visual_rect(close_hit),
+        maximize_visual: visual_rect(maximize_hit),
+        close_hit,
+        maximize_hit,
+    }
+}
+
+pub fn title_bar_icon_rect(height: f32) -> Rect {
+    let size = 18.0_f64.min(height.max(1.0) as f64);
+    Rect::new(10.0, (height as f64 - size) * 0.5, size, size)
+}
+
+pub fn wifi_password_height(metrics: UiMetrics) -> f32 {
+    metrics.control_height * 2.0 + 10.0
 }
 
 pub fn power_dialog_panel(output: Size, confirm: bool) -> Rect {
@@ -398,7 +444,7 @@ pub enum UiAction {
     ClearNotification(u32),
     ClearNotifications,
     NotificationDefault(u32),
-    NotificationAction(usize),
+    NotificationAction(String),
     DismissNotification,
     Lock,
     Suspend,
@@ -409,6 +455,8 @@ pub enum UiAction {
     ConfirmPower(PowerAction),
     CancelPower,
     PowerMenuFocus(isize),
+    ControlCenterFocus(usize),
+    ControlCenterFocusVisible(bool),
     OskKey(crate::osk::OskKeyId),
     OskAlternate(usize),
     OskCandidate(usize),
@@ -765,7 +813,7 @@ fn collect_output_infos(
         let (kind, recents) = stages
             .get(output)
             .ok()
-            .map(|stage| (stage.0.mode.kind(), stage.0.recents.len()))
+            .map(|stage| (stage.0.mode.kind(), stage.0.switcher_candidate_count()))
             .unwrap_or((StageKind::Canvas, 0));
         let fullscreen = title_windows
             .iter()
@@ -977,15 +1025,16 @@ fn push_top_bar(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, visible
     if !visible {
         return;
     }
+    let rect = Rect::new(
+        0.0,
+        0.0,
+        ctx.logical.width,
+        ctx.bar_height.min(ctx.logical.height).max(1.0),
+    );
     desired.push((
         ctx.output,
         SurfaceKind::TopBar,
-        Rect::new(
-            0.0,
-            0.0,
-            ctx.logical.width,
-            ctx.bar_height.min(ctx.logical.height).max(1.0),
-        ),
+        rect,
         ctx.bar_density,
         InputKind::Touch,
     ));
@@ -1011,15 +1060,16 @@ fn push_title_bars(
         if window.rect.width <= 1.0 {
             continue;
         }
+        let rect = Rect::new(
+            window.rect.x,
+            window.rect.y,
+            window.rect.width,
+            (metrics.title_bar_height as f64).min(window.rect.height),
+        );
         desired.push((
             ctx.output,
             SurfaceKind::TitleBar(window.window),
-            Rect::new(
-                window.rect.x,
-                window.rect.y,
-                window.rect.width,
-                (metrics.title_bar_height as f64).min(window.rect.height),
-            ),
+            rect,
             ctx.bar_density,
             if ctx.touchscreen {
                 InputKind::Touch
@@ -1044,16 +1094,18 @@ fn push_control_center(
         panel.page,
         state.system.network.networks.len(),
         state.password_visible,
+        density,
+    );
+    let rect = Rect::new(
+        (ctx.logical.width - 320.0 - 8.0).max(0.0),
+        (ctx.bar_height + 4.0).min(ctx.logical.height),
+        320.0,
+        height,
     );
     desired.push((
         ctx.output,
         SurfaceKind::ControlCenter,
-        Rect::new(
-            (ctx.logical.width - 320.0 - 8.0).max(0.0),
-            (ctx.bar_height + 4.0).min(ctx.logical.height),
-            320.0,
-            height,
-        ),
+        rect,
         density,
         panel.opened_by,
     ));
@@ -1063,16 +1115,198 @@ pub fn control_center_height(
     page: crate::system::QuickPage,
     network_rows: usize,
     password_visible: bool,
+    density: Density,
 ) -> f64 {
-    match page {
-        crate::system::QuickPage::Main => 280.0,
-        crate::system::QuickPage::Network => {
-            let rows = network_rows.min(6) as f64;
-            let password = if password_visible { 96.0 } else { 0.0 };
-            12.0 + 36.0 + 44.0 + rows * 42.0 + password + 12.0
+    f64::from(ControlCenterMetrics::of(page, network_rows, password_visible, density).height)
+}
+
+/// One layout definition shared by the shell surface and the UI painter.
+/// Visual colors, radii and font sizes stay in `nekoland-ui`; every rectangle
+/// that affects the panel boundary or hit testing lives here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ControlCenterMetrics {
+    pub width: f32,
+    pub padding: f32,
+    pub gap: f32,
+    pub row_height: f32,
+    pub network_rows: usize,
+    pub back_width: f32,
+    pub back_height: f32,
+    pub toggle_width: f32,
+    pub toggle_height: f32,
+    pub network_width: f32,
+    pub network_height: f32,
+    pub header_height: f32,
+    pub small_height: f32,
+    pub module_height: f32,
+    pub slider_height: f32,
+    pub password_height: f32,
+    pub height: f32,
+}
+
+impl ControlCenterMetrics {
+    pub fn of(
+        page: crate::system::QuickPage,
+        network_rows: usize,
+        password_visible: bool,
+        density: Density,
+    ) -> Self {
+        let metrics = UiMetrics::of(density);
+        let padding = metrics.popup_padding;
+        let gap = 8.0;
+        let row_height = metrics.control_height;
+        let back_width = 48.0;
+        let back_height = 32.0;
+        let toggle_width = 44.0;
+        let toggle_height = 24.0;
+        let network_width = 190.0;
+        let header_height = row_height;
+        let module_height = padding * 2.0 + metrics.bar_font + row_height;
+        let slider_height = metrics.control_height * 0.5;
+        let password_height = if password_visible {
+            wifi_password_height(metrics)
+        } else {
+            0.0
+        };
+        let height = match page {
+            crate::system::QuickPage::Main => {
+                let network = padding * 2.0 + gap + row_height * 2.0;
+                let display = padding * 2.0 + metrics.bar_font + row_height;
+                padding + network + gap + display + gap + display + padding
+            }
+            crate::system::QuickPage::Network => {
+                let rows = network_rows.min(6) as f32;
+                padding + header_height + rows * row_height + password_height + padding
+            }
+            crate::system::QuickPage::Bluetooth => {
+                padding + row_height + gap + metrics.bar_font + padding
+            }
+        };
+        Self {
+            width: 320.0,
+            padding,
+            gap,
+            row_height,
+            network_rows: network_rows.min(6),
+            back_width,
+            back_height,
+            toggle_width,
+            toggle_height,
+            network_width,
+            network_height: padding * 2.0 + gap + row_height * 2.0,
+            header_height,
+            small_height: (padding * 2.0 + gap + row_height * 2.0 - gap) * 0.5,
+            module_height,
+            slider_height,
+            password_height,
+            height,
         }
-        crate::system::QuickPage::Bluetooth => 132.0,
     }
+
+    pub fn main_rects(self) -> ControlCenterMainRects {
+        let network = Rect::new(
+            self.padding as f64,
+            self.padding as f64,
+            self.network_width as f64,
+            self.network_height as f64,
+        );
+        let right_width = self.width - self.padding * 2.0 - self.network_width - self.gap;
+        let dnd = Rect::new(
+            network.x + network.width + self.gap as f64,
+            self.padding as f64,
+            right_width as f64,
+            self.small_height as f64,
+        );
+        let small_y = dnd.y + dnd.height + self.gap as f64;
+        let small_width = (right_width - self.gap) * 0.5;
+        let rotation = Rect::new(dnd.x, small_y, small_width as f64, self.small_height as f64);
+        let osk = Rect::new(
+            rotation.x + rotation.width + self.gap as f64,
+            small_y,
+            small_width as f64,
+            self.small_height as f64,
+        );
+        let display = Rect::new(
+            self.padding as f64,
+            network.y + network.height + self.gap as f64,
+            (self.width - self.padding * 2.0) as f64,
+            self.module_height as f64,
+        );
+        let sound = Rect::new(
+            display.x,
+            display.y + display.height + self.gap as f64,
+            display.width,
+            display.height,
+        );
+        ControlCenterMainRects {
+            network,
+            dnd,
+            rotation,
+            osk,
+            display,
+            sound,
+        }
+    }
+
+    /// Rows inside the Main page's network module. They share the same
+    /// inset as the network tile (8 px), not the 12 px detail-page rows.
+    pub fn network_module_row_rect(self) -> Rect {
+        let network = self.main_rects().network;
+        Rect::new(
+            network.x + 8.0,
+            network.y + 8.0,
+            (network.width - 16.0).max(0.0),
+            self.row_height as f64,
+        )
+    }
+
+    pub fn back_rect(self) -> Rect {
+        Rect::new(12.0, 10.0, self.back_width as f64, self.back_height as f64)
+    }
+
+    pub fn header_toggle_rect(self) -> Rect {
+        let back = self.back_rect();
+        Rect::new(
+            self.width as f64 - self.toggle_width as f64 - 14.0,
+            back.y + 4.0,
+            self.toggle_width as f64,
+            self.toggle_height as f64,
+        )
+    }
+
+    pub fn network_rows_top(self) -> f64 {
+        self.back_rect().y + self.row_height as f64
+    }
+
+    pub fn network_row_rect(self, index: usize) -> Rect {
+        Rect::new(
+            12.0,
+            self.network_rows_top() + index as f64 * self.row_height as f64,
+            (self.width - 24.0) as f64,
+            self.row_height as f64,
+        )
+    }
+
+    pub fn network_password_rect(self) -> Rect {
+        let rows_top = self.network_rows_top();
+        let password_top = rows_top + self.network_rows as f64 * self.row_height as f64 + 4.0;
+        Rect::new(
+            12.0,
+            password_top,
+            (self.width - 24.0) as f64,
+            self.password_height as f64,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ControlCenterMainRects {
+    pub network: Rect,
+    pub dnd: Rect,
+    pub rotation: Rect,
+    pub osk: Rect,
+    pub display: Rect,
+    pub sound: Rect,
 }
 
 fn push_notification_center(
@@ -1085,7 +1319,8 @@ fn push_notification_center(
         return;
     }
     let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
-    let height = (ctx.logical.height - ctx.bar_height - 16.0).max(180.0);
+    let height =
+        crate::ui::notification_center_surface_height(ctx.logical.height, ctx.bar_height, density);
     let width = 360.0_f64.min((ctx.logical.width - 16.0).max(1.0));
     desired.push((
         ctx.output,
@@ -1099,6 +1334,16 @@ fn push_notification_center(
         density,
         panel.opened_by,
     ));
+}
+
+/// Height of the notification-center surface on a given output. The top is
+/// anchored under the bar; the bottom keeps the spec's 8 px inset.
+pub fn notification_center_surface_height(
+    logical_height: f64,
+    bar_height: f64,
+    _density: Density,
+) -> f64 {
+    (logical_height - bar_height - 8.0).max(180.0)
 }
 
 fn push_launchpad(
@@ -1176,23 +1421,208 @@ fn push_osd(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &Out
     if !osd.visible || ctx.locked || ctx.power_off {
         return;
     }
-    let height: f64 = if osd.value.is_some() { 78.0 } else { 52.0 };
+    let density = Density::resolve_popup(ctx.config, ctx.touchscreen);
+    let layout = crate::ui::OsdMetrics::of(osd.value.is_some(), density);
     desired.push((
         ctx.output,
         SurfaceKind::Osd,
         Rect::new(
-            (ctx.logical.width - 288.0).max(0.0),
+            (ctx.logical.width - layout.width as f64 - 8.0).max(0.0),
             (ctx.bar_height + 8.0).min(ctx.logical.height),
-            280.0,
-            height.min(ctx.logical.height),
+            layout.width as f64,
+            layout.height.min(ctx.logical.height as f32) as f64,
         ),
-        Density::resolve_popup(ctx.config, ctx.touchscreen),
+        density,
         if ctx.touchscreen {
             InputKind::Touch
         } else {
             InputKind::Pointer
         },
     ));
+}
+
+pub fn osd_height(osd: &Osd, density: Density) -> f64 {
+    f64::from(OsdMetrics::of(osd.value.is_some(), density).height)
+}
+
+/// OSD layout geometry shared by the shell surface and the UI painter.
+/// Icon and slider rectangles affect the panel boundary and hit testing;
+/// colors, radii and font sizes stay in `nekoland-ui`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OsdMetrics {
+    pub width: f32,
+    pub height: f32,
+    pub padding: f32,
+    pub icon_size: f32,
+    pub icon_center_radius: f32,
+    pub text_left: f32,
+    pub value_right: f32,
+    pub value_top: f32,
+    pub slider: Option<OsdSliderMetrics>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OsdSliderMetrics {
+    pub rect: Rect,
+    pub track_height: f32,
+}
+
+impl OsdMetrics {
+    pub fn of(has_value: bool, density: Density) -> Self {
+        let metrics = UiMetrics::of(density);
+        let width = 280.0;
+        let padding = metrics.popup_padding * 0.875;
+        let icon_size = metrics.control_height * 0.64;
+        let text_top = padding + metrics.bar_font * 0.47;
+        let height = if has_value {
+            padding + metrics.control_height + padding
+        } else {
+            (metrics.bar_font + padding * 2.0).max(44.0)
+        };
+        let slider = has_value.then(|| {
+            let top = (height - padding - metrics.control_height).max(text_top);
+            OsdSliderMetrics {
+                rect: Rect::new(
+                    padding as f64,
+                    top as f64,
+                    (width - padding * 2.0) as f64,
+                    (height - padding - top).max(0.0) as f64,
+                ),
+                track_height: 6.0,
+            }
+        });
+        Self {
+            width,
+            height,
+            padding,
+            icon_size,
+            icon_center_radius: icon_size * 0.464_285_7,
+            text_left: padding + icon_size + 12.0,
+            value_right: width - 16.0,
+            value_top: text_top,
+            slider,
+        }
+    }
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+
+    #[test]
+    fn osd_geometry_changes_with_density_and_contains_its_controls() {
+        for density in [Density::Compact, Density::Comfortable] {
+            let info = OsdMetrics::of(false, density);
+            let volume = OsdMetrics::of(true, density);
+            assert!(volume.height > info.height);
+            assert!(volume.padding + volume.icon_size < volume.height);
+            if let Some(slider) = volume.slider {
+                assert!(slider.rect.y >= 0.0);
+                assert!(
+                    slider.rect.y + slider.rect.height <= f64::from(volume.height),
+                    "{density:?}: slider escaped the OSD panel"
+                );
+                assert!(slider.rect.x >= 0.0);
+                assert!(slider.rect.x + slider.rect.width <= f64::from(volume.width));
+            }
+        }
+        assert!(
+            OsdMetrics::of(true, Density::Comfortable).height
+                > OsdMetrics::of(true, Density::Compact).height
+        );
+    }
+
+    #[test]
+    fn title_bar_hit_slots_and_icon_stay_inside_the_surface() {
+        for density in [Density::Compact, Density::Comfortable] {
+            let metrics = UiMetrics::of(density);
+            let height = metrics.title_bar_height;
+            let buttons = title_bar_button_rects(640.0, height, density);
+            let icon = title_bar_icon_rect(height);
+            let surface = Rect::new(0.0, 0.0, 640.0, height as f64);
+            assert!(surface.contains(buttons.close_hit.loc()));
+            assert!(surface.contains(buttons.maximize_hit.loc()));
+            assert!(
+                buttons.close_hit.x + buttons.close_hit.width <= 640.0
+                    && buttons.maximize_hit.x + buttons.maximize_hit.width <= 640.0
+            );
+            assert!(buttons.close_hit.y + buttons.close_hit.height <= height as f64);
+            assert!(surface.contains(icon.loc()));
+            assert!(icon.y + icon.height <= height as f64);
+        }
+    }
+
+    #[test]
+    fn notification_calendar_reserves_six_week_rows() {
+        for density in [Density::Compact, Density::Comfortable] {
+            let metrics = NotificationCenterMetrics::of(density);
+            let last_row_bottom = metrics.calendar_days_top
+                + 5.0 * metrics.calendar_day_step
+                + metrics.calendar_day_radius;
+            assert!(
+                last_row_bottom <= metrics.calendar_height + f32::EPSILON,
+                "{density:?}: six-week calendar escapes its reserved height"
+            );
+        }
+    }
+}
+
+/// Layout geometry for the notification center. The panel height is driven by
+/// the output, but the calendar reserve, card step, and viewport top are the
+/// same facts the UI uses to place and clip cards; keep one definition here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NotificationCenterMetrics {
+    pub padding: f32,
+    pub header_height: f32,
+    pub clear_width: f32,
+    pub clear_height: f32,
+    pub cards_top: f32,
+    pub card_step: f32,
+    pub card_height: f32,
+    pub calendar_height: f32,
+    pub calendar_weekday_top: f32,
+    pub calendar_days_top: f32,
+    pub calendar_day_step: f32,
+    pub calendar_day_radius: f32,
+}
+
+impl NotificationCenterMetrics {
+    pub fn of(density: Density) -> Self {
+        let metrics = UiMetrics::of(density);
+        let padding = metrics.popup_padding;
+        let header_height = metrics.control_height + padding;
+        let cards_top = header_height + padding;
+        let card_step = metrics.control_height + metrics.bar_font + 20.0;
+        let card_height = (card_step - 8.0).max(1.0);
+        let calendar_weekday_top = 30.0;
+        let calendar_days_top = 54.0;
+        let calendar_day_step = 28.0;
+        let calendar_day_radius = 12.0;
+        // A month can start on Saturday and need six week rows. Reserve the
+        // last row's full radius so the calendar cannot paint past the panel.
+        let calendar_height = calendar_days_top + 5.0 * calendar_day_step + calendar_day_radius;
+        Self {
+            padding,
+            header_height,
+            clear_width: metrics.control_height * 2.0 + metrics.bar_font,
+            clear_height: metrics.control_height,
+            cards_top,
+            card_step,
+            card_height,
+            calendar_height,
+            calendar_weekday_top,
+            calendar_days_top,
+            calendar_day_step,
+            calendar_day_radius,
+        }
+    }
+
+    /// Returns `(x, y, width, height)` for the scrollable cards region.
+    pub fn cards_viewport(self, width: f32, height: f32) -> (f32, f32, f32, f32) {
+        let calendar_top = (height - self.calendar_height).max(self.cards_top);
+        let bottom = (calendar_top - 8.0).max(self.cards_top);
+        (0.0, self.cards_top, width, bottom - self.cards_top)
+    }
 }
 
 fn push_osk(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
@@ -1241,9 +1671,9 @@ fn push_banner(
     let Some(notification) = banner.notification.as_ref() else {
         return;
     };
-    let density = Density::resolve(ctx.config, ctx.touchscreen, notification.urgency < 2);
+    let density = Density::resolve_popup(ctx.config, ctx.touchscreen);
     let width = 360.0_f64.min((ctx.logical.width - 16.0).max(1.0));
-    let height = crate::ui::banner_height(notification);
+    let height = crate::ui::banner_height(notification, density);
     desired.push((
         ctx.output,
         SurfaceKind::Banner,
@@ -1262,20 +1692,50 @@ fn push_banner(
     ));
 }
 
-pub fn banner_height(notification: &crate::system::Notification) -> f64 {
-    let actions = if notification.actions.len() > 1 {
-        44.0
-    } else {
-        0.0
-    };
-    (58.0_f64
-        + if notification.body.is_empty() {
-            0.0
+/// Layout facts for a notification banner. The banner is a popup; its control
+/// row follows the density selected from the input that opened it, while the
+/// summary/body rows are fixed single-line heights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BannerMetrics {
+    pub width: f32,
+    pub summary_top: f32,
+    pub body_top: f32,
+    pub control_height: f32,
+    pub actions_height: f32,
+    pub height: f32,
+    pub close_size: f32,
+}
+
+impl BannerMetrics {
+    pub fn of(notification: &crate::system::Notification, density: Density) -> Self {
+        let metrics = UiMetrics::of(density);
+        let actions = if notification.visible_actions().next().is_some() {
+            metrics.control_height
         } else {
-            30.0
+            0.0
+        };
+        let height = (58.0
+            + if notification.body.is_empty() {
+                0.0
+            } else {
+                30.0
+            }
+            + actions)
+            .max(64.0);
+        Self {
+            width: 360.0,
+            summary_top: 16.0,
+            body_top: 40.0,
+            control_height: metrics.control_height,
+            actions_height: actions,
+            height,
+            close_size: 28.0,
         }
-        + actions)
-        .max(64.0)
+    }
+}
+
+pub fn banner_height(notification: &crate::system::Notification, density: Density) -> f64 {
+    f64::from(BannerMetrics::of(notification, density).height)
 }
 
 fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
@@ -1296,10 +1756,16 @@ fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &Ou
                 .password_ssid
                 .as_ref()
                 .is_some_and(|ssid| state.password.key == format!("network-password:{ssid}"));
-            let password = if password_active { 96.0 } else { 0.0 };
+            let password = if password_active {
+                wifi_password_height(UiMetrics::of(density)) + 8.0
+            } else {
+                0.0
+            };
             (
                 320.0,
-                48.0 + rows * 42.0 + password + UiMetrics::of(density).popup_padding as f64,
+                48.0 + rows * 42.0
+                    + f64::from(password)
+                    + UiMetrics::of(density).popup_padding as f64,
                 (ctx.logical.width - 328.0).max(0.0),
             )
         }
