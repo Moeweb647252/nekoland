@@ -302,25 +302,29 @@ impl UiRenderCache {
         if !self.pending_images.remove(&key) {
             return false;
         }
+        let incoming_base = wallpaper_base_path(&key.0);
         let stale_paths: Vec<PathBuf> = self
             .wallpaper_images
             .iter()
-            .filter(|path| *path != &key.0)
+            .filter(|path| wallpaper_base_path(path) != incoming_base)
             .cloned()
             .collect();
         self.pending_images
             .retain(|(path, _, _)| !stale_paths.contains(path));
         self.images
             .retain(|(path, _, _), _| !stale_paths.contains(path));
-        self.wallpaper_images.retain(|path| path == &key.0);
+        self.wallpaper_images
+            .retain(|path| wallpaper_base_path(path) == incoming_base);
         for path in &stale_paths {
             self.evict_luma_unless_referenced(path);
         }
         self.wallpaper_images.insert(key.0.clone());
-        self.image_luma.insert(
-            key.0.clone(),
-            top_strip_luma(&image.rgba, image.width, image.height),
-        );
+        if !is_blurred_wallpaper_path(&key.0) {
+            self.image_luma.insert(
+                key.0.clone(),
+                top_strip_luma(&image.rgba, image.width, image.height),
+            );
+        }
         self.images.insert(
             key,
             CachedImage {
@@ -581,6 +585,44 @@ mod image_cache_tests {
     }
 
     #[test]
+    fn normal_and_blurred_wallpapers_coexist_until_base_path_changes() {
+        let mut cache = UiRenderCache::default();
+        assert!(cache.request_image(Path::new("builtin:wallpaper"), 1280, 800));
+        assert!(cache.accept_wallpaper_image(image("builtin:wallpaper", 1280, 800)));
+
+        assert!(cache.request_image(Path::new("builtin:wallpaper#blur"), 1280, 800));
+        let mut blur = image("builtin:wallpaper#blur", 160, 100);
+        blur.requested = (1280, 800);
+        assert!(cache.accept_wallpaper_image(blur));
+
+        assert!(
+            cache
+                .images
+                .contains_key(&(PathBuf::from("builtin:wallpaper"), 1280, 800)),
+            "blurred wallpaper must not evict its own base wallpaper"
+        );
+        assert!(
+            cache
+                .images
+                .contains_key(&(PathBuf::from("builtin:wallpaper#blur"), 1280, 800)),
+            "blurred wallpaper must be accepted under its #blur key"
+        );
+
+        assert!(cache.request_image(Path::new("/next.png"), 1280, 800));
+        assert!(cache.accept_wallpaper_image(image("/next.png", 1280, 800)));
+        assert!(
+            !cache
+                .images
+                .contains_key(&(PathBuf::from("builtin:wallpaper"), 1280, 800))
+        );
+        assert!(
+            !cache
+                .images
+                .contains_key(&(PathBuf::from("builtin:wallpaper#blur"), 1280, 800))
+        );
+    }
+
+    #[test]
     fn default_cache_keeps_icons_under_the_configured_budget() {
         let mut cache = UiRenderCache::default();
         for index in 0..18 {
@@ -683,6 +725,17 @@ impl RedrawState {
 
 pub fn entity_from_bits(bits: u64) -> Option<Entity> {
     bevy_ecs::entity::Entity::try_from_bits(bits)
+}
+
+fn is_blurred_wallpaper_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| text.ends_with("#blur"))
+}
+
+fn wallpaper_base_path(path: &Path) -> PathBuf {
+    path.to_str()
+        .and_then(|text| text.strip_suffix("#blur"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 fn top_strip_luma(rgba: &[u8], width: u32, height: u32) -> u8 {

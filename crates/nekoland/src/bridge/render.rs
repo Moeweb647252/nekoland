@@ -98,17 +98,16 @@ fn build_frame_elements(
             visuals.scale,
             LayerGroup::Background,
         );
-        push_scene_windows(elements, state, visuals, title_bars, ui.top_bar);
+        push_scene_windows(elements, state, visuals, title_bars);
         push_snap_preview(elements, state, visuals);
-        if !ui.launchpad.is_empty() || !ui.window_list.is_empty() {
+        if !ui.window_list.is_empty() {
             elements.extend(blurred_wallpaper_element(
                 state,
                 visuals.display_size,
                 visuals.scale,
             ));
+            elements.extend(ui.window_list);
         }
-        elements.extend(ui.launchpad);
-        elements.extend(ui.window_list);
         push_layer_group(
             elements,
             state,
@@ -116,6 +115,15 @@ fn build_frame_elements(
             visuals.scale,
             LayerGroup::Top,
         );
+        elements.extend(ui.top_bar);
+        if !ui.launchpad.is_empty() {
+            elements.extend(blurred_wallpaper_element(
+                state,
+                visuals.display_size,
+                visuals.scale,
+            ));
+            elements.extend(ui.launchpad);
+        }
         elements.extend(ui.virtual_pad);
     }
     elements.extend(ui.control_center);
@@ -448,7 +456,6 @@ fn push_scene_windows(
     state: &mut Nekoland,
     visuals: &FrameVisuals,
     title_bars: Vec<TitleBarFrame>,
-    top_bar: Vec<NekoElement>,
 ) {
     let touchscreen = windows_have_touchscreen(state, visuals);
     let grips = grip_elements(
@@ -520,7 +527,6 @@ fn push_scene_windows(
         );
     }
     elements.extend(grips);
-    elements.extend(top_bar);
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -550,19 +550,17 @@ fn decode_svg_cover(data: &[u8], width: u32, height: u32) -> Option<(u32, u32, V
 }
 
 fn decode_blurred_wallpaper(path: &Path, width: u32, height: u32) -> Option<DecodedImage> {
-    let base = decode_image(path, width, height, ImageFit::Cover)?;
-    let (blur_width, blur_height) = ((width / 8).max(1), (height / 8).max(1));
-    let (small_width, small_height, small) =
-        fit_rgba(base.width, base.height, &base.rgba, blur_width, blur_height);
-    let blurred = box_blur_rgba(small_width, small_height, &small, 2);
+    let requested = (width.max(1), height.max(1));
+    let (blur_width, blur_height) = ((requested.0 / 8).max(1), (requested.1 / 8).max(1));
+    let small = decode_image(path, blur_width, blur_height, ImageFit::Cover)?;
+    let blurred = box_blur_rgba(small.width, small.height, &small.rgba, 2);
     let blurred = brighten_rgba(&blurred);
-    let (width, height, rgba) = fit_rgba(small_width, small_height, &blurred, width, height);
     Some(DecodedImage {
-        path: base.path,
-        requested: (width.max(1), height.max(1)),
-        width,
-        height,
-        rgba,
+        path: PathBuf::from(format!("{}#blur", path.display())),
+        requested,
+        width: small.width,
+        height: small.height,
+        rgba: blurred,
     })
 }
 
@@ -589,27 +587,43 @@ fn box_blur_rgba(width: u32, height: u32, rgba: &[u8], radius: u32) -> Vec<u8> {
     if width == 0 || height == 0 || radius == 0 {
         return rgba.to_vec();
     }
-    let mut out = rgba.to_vec();
     let radius = radius as i32;
-    let (width, height) = (width as i32, height as i32);
-    for y in 0..height {
-        for x in 0..width {
+    let (w, h) = (width as i32, height as i32);
+    let span = (radius * 2 + 1) as u32;
+    let mut temp = vec![0u8; rgba.len()];
+    // Horizontal 1D pass
+    for y in 0..h {
+        let row_base = (y * w) as usize;
+        for x in 0..w {
             let mut sum = [0u32; 4];
-            let mut count = 0u32;
-            for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    let sx = (x + dx).clamp(0, width - 1);
-                    let sy = (y + dy).clamp(0, height - 1);
-                    let offset = ((sy * width + sx) * 4) as usize;
-                    for channel in 0..4 {
-                        sum[channel] += rgba[offset + channel] as u32;
-                    }
-                    count += 1;
+            for dx in -radius..=radius {
+                let sx = (x + dx).clamp(0, w - 1) as usize;
+                let offset = (row_base + sx) * 4;
+                for channel in 0..4 {
+                    sum[channel] += rgba[offset + channel] as u32;
                 }
             }
-            let offset = ((y * width + x) * 4) as usize;
+            let offset = (row_base + x as usize) * 4;
             for channel in 0..4 {
-                out[offset + channel] = (sum[channel] / count) as u8;
+                temp[offset + channel] = (sum[channel] / span) as u8;
+            }
+        }
+    }
+    // Vertical 1D pass
+    let mut out = vec![0u8; rgba.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 4];
+            for dy in -radius..=radius {
+                let sy = (y + dy).clamp(0, h - 1) as usize;
+                let offset = (sy * w as usize + x as usize) * 4;
+                for channel in 0..4 {
+                    sum[channel] += temp[offset + channel] as u32;
+                }
+            }
+            let offset = ((y * w + x) * 4) as usize;
+            for channel in 0..4 {
+                out[offset + channel] = (sum[channel] / span) as u8;
             }
         }
     }
@@ -737,5 +751,15 @@ mod tests {
             None,
             "a missing CJK family must not fall back to the Latin family",
         );
+    }
+
+    #[test]
+    fn blurred_wallpaper_keeps_blur_key_and_one_eighth_resolution() {
+        let image = decode_blurred_wallpaper(Path::new("builtin:wallpaper"), 1280, 800)
+            .expect("builtin blurred wallpaper decodes");
+        assert_eq!(image.path, PathBuf::from("builtin:wallpaper#blur"));
+        assert_eq!(image.requested, (1280, 800));
+        assert_eq!((image.width, image.height), (160, 100));
+        assert_eq!(image.rgba.len(), 160 * 100 * 4);
     }
 }
