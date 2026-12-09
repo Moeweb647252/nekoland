@@ -126,6 +126,7 @@ pub fn ingest_config_messages(
     mut messages: MessageReader<SystemMsg>,
     mut config: ResMut<crate::ShellConfig>,
     mut rotation: ResMut<crate::components::Rotation>,
+    mut virtual_pad: ResMut<crate::virtual_pad::VirtualPad>,
 ) {
     for message in messages.read() {
         if let SystemMsg::ConfigReloaded(next) = message {
@@ -134,6 +135,7 @@ pub fn ingest_config_messages(
                 auto: next.rotation.applies_sensor(),
                 ..*rotation
             });
+            virtual_pad.apply_config(&next.virtual_pad);
         }
     }
 }
@@ -385,14 +387,17 @@ pub fn ingest_ui_messages(
 pub fn ingest_fcitx_messages(
     mut messages: MessageReader<SystemMsg>,
     mut osk: ResMut<crate::osk::Osk>,
+    virtual_pad: Res<crate::virtual_pad::VirtualPad>,
+    lock: Res<crate::system::SessionLock>,
 ) {
+    let suppress_osk = virtual_pad.enabled && lock.state == crate::system::LockState::Unlocked;
     for message in messages.read() {
         let SystemMsg::Fcitx(message) = message else {
             continue;
         };
         match message {
             FcitxMsg::ShowRequested => {
-                if osk.text_input_active {
+                if osk.text_input_active && !suppress_osk {
                     osk.visible = true;
                     osk.reason = Some(crate::osk::OskReason::Auto);
                 }
@@ -442,9 +447,12 @@ pub fn ingest_fcitx_messages(
 pub fn ingest_text_input_messages(
     mut messages: MessageReader<SystemMsg>,
     mut osk: ResMut<crate::osk::Osk>,
+    virtual_pad: Res<crate::virtual_pad::VirtualPad>,
+    lock: Res<crate::system::SessionLock>,
     mut fields: Query<(Entity, &mut crate::ui::UiTextField)>,
     mut draft: ResMut<crate::ui::UiPasswordDraft>,
 ) {
+    let suppress_osk = virtual_pad.enabled && lock.state == crate::system::LockState::Unlocked;
     for message in messages.read() {
         let SystemMsg::TextInput(message) = message else {
             continue;
@@ -455,14 +463,28 @@ pub fn ingest_text_input_messages(
                 physical_keyboard,
                 tablet_mode,
             } => {
+                let was_visible = osk.visible;
+                let prev_reason = osk.reason;
                 osk.focused_has_text_input = true;
                 osk.content_activated(*content, *physical_keyboard, *tablet_mode);
+                if suppress_osk && !was_visible {
+                    osk.visible = false;
+                    osk.reason = prev_reason;
+                }
             }
             TextInputMsg::Deactivated => {
                 osk.focused_has_text_input = false;
                 osk.content_deactivated();
             }
-            TextInputMsg::InternalActivated(secret) => osk.internal_activated(*secret),
+            TextInputMsg::InternalActivated(secret) => {
+                let was_visible = osk.visible;
+                let prev_reason = osk.reason;
+                osk.internal_activated(*secret);
+                if suppress_osk && !was_visible {
+                    osk.visible = false;
+                    osk.reason = prev_reason;
+                }
+            }
             TextInputMsg::InternalDeactivated => osk.internal_deactivated(),
             TextInputMsg::EditField { entity, edit } => {
                 if let Ok((_, mut field)) = fields.get_mut(*entity) {

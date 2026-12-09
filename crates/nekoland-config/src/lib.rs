@@ -22,6 +22,7 @@ pub struct Config {
     pub animation: AnimationConfig,
     pub ui: UiConfig,
     pub osk: OskConfig,
+    pub virtual_pad: VirtualPadConfig,
     pub power: PowerConfig,
     pub lock: LockConfig,
     pub rotation: RotationConfig,
@@ -40,6 +41,7 @@ impl Default for Config {
             animation: AnimationConfig::default(),
             ui: UiConfig::default(),
             osk: OskConfig::default(),
+            virtual_pad: VirtualPadConfig::default(),
             power: PowerConfig::default(),
             lock: LockConfig::default(),
             rotation: RotationConfig::default(),
@@ -371,6 +373,28 @@ pub enum OskMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct VirtualPadConfig {
+    pub enabled: bool,
+    pub pad_size: f32,
+    pub idle_alpha: f32,
+    pub active_alpha: f32,
+    pub vertical_offset: f32,
+}
+
+impl Default for VirtualPadConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pad_size: 128.0,
+            idle_alpha: 0.24,
+            active_alpha: 0.58,
+            vertical_offset: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PowerConfig {
     pub dim_after: u32,
     pub off_after: u32,
@@ -608,6 +632,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     {
         return Err(invalid("osk.height_portrait", "must be between 0 and 1"));
     }
+    validate_virtual_pad(&config.virtual_pad)?;
     if config.power.dim_after > config.power.off_after && config.power.off_after != 0 {
         return Err(invalid(
             "power.dim_after",
@@ -626,6 +651,34 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 "must be between 0.5 and 4, in 1/120 steps",
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_virtual_pad(vp: &VirtualPadConfig) -> Result<(), ConfigError> {
+    if !vp.pad_size.is_finite() || !(104.0..=152.0).contains(&vp.pad_size) {
+        return Err(invalid(
+            "virtual_pad.pad_size",
+            "must be between 104 and 152",
+        ));
+    }
+    if !vp.idle_alpha.is_finite() || !(0.0..=1.0).contains(&vp.idle_alpha) {
+        return Err(invalid("virtual_pad.idle_alpha", "must be between 0 and 1"));
+    }
+    if !vp.active_alpha.is_finite() || !(0.0..=1.0).contains(&vp.active_alpha) {
+        return Err(invalid(
+            "virtual_pad.active_alpha",
+            "must be between 0 and 1",
+        ));
+    }
+    if vp.idle_alpha > vp.active_alpha {
+        return Err(invalid(
+            "virtual_pad.idle_alpha",
+            "must not exceed virtual_pad.active_alpha",
+        ));
+    }
+    if !vp.vertical_offset.is_finite() {
+        return Err(invalid("virtual_pad.vertical_offset", "must be finite"));
     }
     Ok(())
 }
@@ -746,6 +799,32 @@ long_press_ms = 500
             parse(&text).expect_err("non-finite OSK height must fail");
             let text = format!("[osk]\nheight_portrait = {value}");
             parse(&text).expect_err("non-finite OSK height must fail");
+        }
+    }
+
+    #[test]
+    fn virtual_pad_defaults_and_validation() {
+        let vp = VirtualPadConfig::default();
+        assert!(!vp.enabled);
+        assert_eq!(vp.pad_size, 128.0);
+        assert_eq!(vp.idle_alpha, 0.24);
+        assert_eq!(vp.active_alpha, 0.58);
+        assert_eq!(vp.vertical_offset, 0.0);
+
+        let parsed = parse("[virtual_pad]\nenabled = true\npad_size = 140.0\n").unwrap();
+        assert!(parsed.virtual_pad.enabled);
+        assert_eq!(parsed.virtual_pad.pad_size, 140.0);
+        assert_eq!(parsed.virtual_pad.idle_alpha, 0.24);
+
+        for bad in [
+            "[virtual_pad]\npad_size = 96.0",
+            "[virtual_pad]\npad_size = 160.0",
+            "[virtual_pad]\nidle_alpha = -0.1",
+            "[virtual_pad]\nactive_alpha = 1.2",
+            "[virtual_pad]\nidle_alpha = 0.7\nactive_alpha = 0.5",
+            "[virtual_pad]\nvertical_offset = inf",
+        ] {
+            parse(bad).expect_err("invalid virtual_pad config must fail");
         }
     }
 }

@@ -1,14 +1,6 @@
 use super::*;
 
 pub(crate) fn pointer_motion_from_touchpad(state: &mut Nekoland, output: Entity, dx: f64, dy: f64) {
-    let Some(focus) = focus_under(
-        state,
-        output,
-        state.pointer_location.x + dx,
-        state.pointer_location.y + dy,
-    ) else {
-        return;
-    };
     let Some(pointer) = state.seat.get_pointer() else {
         return;
     };
@@ -17,67 +9,46 @@ pub(crate) fn pointer_motion_from_touchpad(state: &mut Nekoland, output: Entity,
         .world()
         .get::<OutputMode>(output)
         .map(|mode| mode.logical_size())
-        .unwrap_or_default();
-    state.pointer_location.x =
-        (state.pointer_location.x + dx).clamp(0.0, (screen.width - 1.0).max(0.0));
-    state.pointer_location.y =
-        (state.pointer_location.y + dy).clamp(0.0, (screen.height - 1.0).max(0.0));
-    let serial = Serial::from(state.next_serial);
-    state.next_serial = state.next_serial.saturating_add(1);
-    pointer.motion(
-        state,
-        Some(focus),
-        &MotionEvent {
-            location: Point::<f64, Logical>::from((
-                state.pointer_location.x,
-                state.pointer_location.y,
-            )),
-            serial,
-            time: smithay::backend::input::InputTime::from_millis(millis_u32(state.clock_now())),
-        },
-    );
-    pointer.frame(state);
-}
+        .unwrap_or_else(|| ShellSize::new(1280.0, 800.0));
+    if state.pointer_output.is_none() && state.pointer_location == ShellPoint::ZERO {
+        state.pointer_location = ShellPoint::new(screen.width * 0.5, screen.height * 0.5);
+    }
+    state.pointer_visible = true;
+    let next_x = (state.pointer_location.x + dx).clamp(0.0, (screen.width - 1.0).max(0.0));
+    let next_y = (state.pointer_location.y + dy).clamp(0.0, (screen.height - 1.0).max(0.0));
+    super::input::inject_pointer_motion(state, &pointer, output, next_x, next_y);
 
-pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity, x: f64, y: f64) {
-    state.pointer_location.x = x;
-    state.pointer_location.y = y;
-    let Some(focus) = focus_under(state, output, x, y) else {
-        return;
-    };
-    let Some(pointer) = state.seat.get_pointer() else {
-        return;
-    };
-    let time = smithay::backend::input::InputTime::from_millis(millis_u32(state.clock_now()));
-    let serial = Serial::from(state.next_serial);
-    state.next_serial = state.next_serial.saturating_add(1);
-    pointer.motion(
-        state,
-        Some(focus),
-        &MotionEvent {
-            location: Point::<f64, Logical>::from((
-                state.pointer_location.x,
-                state.pointer_location.y,
-            )),
-            serial,
-            time,
-        },
-    );
-    pointer.frame(state);
-    for state_button in [ButtonState::Pressed, ButtonState::Released] {
-        let serial = Serial::from(state.next_serial);
-        state.next_serial = state.next_serial.saturating_add(1);
-        pointer.button(
+    let focus = focus_under(state, output, next_x, next_y);
+    if focus.is_some() {
+        let time = smithay::backend::input::InputTime::from_millis(millis_u32(state.clock_now()));
+        pointer.relative_motion(
             state,
-            &ButtonEvent {
-                serial,
+            focus,
+            &smithay::input::pointer::RelativeMotionEvent {
+                delta: Point::<f64, Logical>::from((dx, dy)),
+                delta_unaccel: Point::<f64, Logical>::from((dx, dy)),
                 time,
-                button: 0x110,
-                state: state_button,
             },
         );
         pointer.frame(state);
     }
+}
+
+pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity, x: f64, y: f64) {
+    let Some(pointer) = state.seat.get_pointer() else {
+        return;
+    };
+    if !state.pointer_visible || state.pointer_output != Some(output) {
+        state.pointer_location = ShellPoint::new(x, y);
+        state.pointer_output = Some(output);
+    }
+    let _ = super::input::inject_pointer_button(
+        state,
+        &pointer,
+        output,
+        "left",
+        nekoland_ipc::ButtonAction::Tap,
+    );
 }
 
 pub(super) fn note_window_interaction(

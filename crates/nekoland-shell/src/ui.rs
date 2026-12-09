@@ -429,6 +429,7 @@ pub enum UiAction {
     ToggleMute,
     ToggleDoNotDisturb,
     CycleOsk,
+    ToggleVirtualPad,
     NetworkPage,
     BluetoothPage,
     NetworkBack,
@@ -1172,7 +1173,8 @@ impl ControlCenterMetrics {
             crate::system::QuickPage::Main => {
                 let network = padding * 2.0 + gap + row_height * 2.0;
                 let display = padding * 2.0 + metrics.bar_font + row_height;
-                padding + network + gap + display + gap + display + padding
+                let vpad = row_height + 8.0;
+                padding + network + gap + display + gap + display + gap + vpad + padding
             }
             crate::system::QuickPage::Network => {
                 let rows = network_rows.min(6) as f32;
@@ -1265,6 +1267,16 @@ impl ControlCenterMetrics {
             display.width,
             display.height,
         );
+        let virtual_pad = if touchscreen {
+            Rect::new(
+                sound.x,
+                sound.y + sound.height + self.gap as f64,
+                sound.width,
+                f64::from(self.row_height + 8.0),
+            )
+        } else {
+            Rect::new(sound.x, sound.y + sound.height + self.gap as f64, 0.0, 0.0)
+        };
         ControlCenterMainRects {
             network,
             dnd,
@@ -1272,6 +1284,7 @@ impl ControlCenterMetrics {
             osk,
             display,
             sound,
+            virtual_pad,
         }
     }
 
@@ -1334,6 +1347,7 @@ pub struct ControlCenterMainRects {
     pub osk: Rect,
     pub display: Rect,
     pub sound: Rect,
+    pub virtual_pad: Rect,
 }
 
 fn push_notification_center(

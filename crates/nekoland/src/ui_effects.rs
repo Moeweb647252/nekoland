@@ -112,6 +112,7 @@ void main() {
 
 pub struct UiEffects {
     preview: GlesPixelProgram,
+    virtual_pad: GlesPixelProgram,
     clipped_surface: Option<GlesTexProgram>,
 }
 
@@ -126,6 +127,7 @@ impl UiEffects {
                 UniformName::new("origin", UniformType::_2f),
             ],
         )?;
+        let virtual_pad = crate::virtual_pad_shader::compile_virtual_pad_shader(renderer)?;
         let clipped_surface = renderer
             .compile_custom_texture_shader(
                 CLIPPED_SURFACE_SHADER,
@@ -143,12 +145,17 @@ impl UiEffects {
             .ok();
         Ok(Self {
             preview,
+            virtual_pad,
             clipped_surface,
         })
     }
 
     pub fn preview(&self) -> &GlesPixelProgram {
         &self.preview
+    }
+
+    pub fn virtual_pad(&self) -> &GlesPixelProgram {
+        &self.virtual_pad
     }
 
     pub fn clipped_surface(&self) -> Option<&GlesTexProgram> {

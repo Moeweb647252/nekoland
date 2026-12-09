@@ -23,6 +23,7 @@ fn output_capture_needed(state: &Nekoland, output: &str) -> bool {
 }
 
 struct FrameVisuals {
+    output: Entity,
     windows: Vec<(Entity, Window, ShellRect, ShellPoint, Visual)>,
     layers: Vec<(LayerShellLayer, LayerSurface, Point<i32, Physical>)>,
     lock_surface: Option<smithay::wayland::session_lock::LockSurface>,
@@ -77,22 +78,11 @@ enum LayerGroup {
     Overlay,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_frame_elements(
     state: &mut Nekoland,
     visuals: &FrameVisuals,
     title_bars: Vec<TitleBarFrame>,
-    top_bar: Vec<NekoElement>,
-    control_center: Vec<NekoElement>,
-    notification_center: Vec<NekoElement>,
-    banner: Vec<NekoElement>,
-    power_dialog: Vec<NekoElement>,
-    launchpad: Vec<NekoElement>,
-    window_list: Vec<NekoElement>,
-    switcher: Vec<NekoElement>,
-    menu: Vec<NekoElement>,
-    osd: Vec<NekoElement>,
-    osk: Vec<NekoElement>,
+    ui: UiLayers,
     elements: &mut Vec<NekoElement>,
 ) {
     if !visuals.locked {
@@ -108,17 +98,17 @@ fn build_frame_elements(
             visuals.scale,
             LayerGroup::Background,
         );
-        push_scene_windows(elements, state, visuals, title_bars, top_bar);
+        push_scene_windows(elements, state, visuals, title_bars, ui.top_bar);
         push_snap_preview(elements, state, visuals);
-        if !launchpad.is_empty() || !window_list.is_empty() {
+        if !ui.launchpad.is_empty() || !ui.window_list.is_empty() {
             elements.extend(blurred_wallpaper_element(
                 state,
                 visuals.display_size,
                 visuals.scale,
             ));
         }
-        elements.extend(launchpad);
-        elements.extend(window_list);
+        elements.extend(ui.launchpad);
+        elements.extend(ui.window_list);
         push_layer_group(
             elements,
             state,
@@ -126,19 +116,21 @@ fn build_frame_elements(
             visuals.scale,
             LayerGroup::Top,
         );
+        elements.extend(ui.virtual_pad);
     }
-    elements.extend(control_center);
-    elements.extend(notification_center);
-    elements.extend(banner);
-    elements.extend(power_dialog);
-    elements.extend(menu);
-    elements.extend(osd);
-    elements.extend(switcher);
+    elements.extend(ui.control_center);
+    elements.extend(ui.notification_center);
+    elements.extend(ui.banner);
+    elements.extend(ui.power_dialog);
+    elements.extend(ui.menu);
+    elements.extend(ui.osd);
+    elements.extend(ui.switcher);
     if visuals.locked {
         push_lock_surface(elements, state, visuals);
     }
-    elements.extend(osk);
+    elements.extend(ui.osk);
     if !visuals.locked {
+        push_ime_popups(elements, state, visuals);
         push_layer_group(
             elements,
             state,
@@ -160,6 +152,11 @@ fn build_frame_elements(
             *elapsed,
         );
     }
+    elements.extend(cursor::cursor_elements(
+        state,
+        visuals.output,
+        visuals.scale,
+    ));
     elements.reverse();
 }
 
@@ -322,6 +319,102 @@ fn grip_elements(
         ));
     }
     elements
+}
+
+fn push_ime_popups(elements: &mut Vec<NekoElement>, state: &mut Nekoland, visuals: &FrameVisuals) {
+    state.session.ime_popups.retain(|popup| popup.alive());
+    if state.session.ime_popups.is_empty() {
+        return;
+    }
+    let scale = visuals.scale;
+    let display = visuals.display_size;
+    let popups: Vec<_> = state
+        .session
+        .ime_popups
+        .iter()
+        .filter_map(|popup| {
+            let parent = popup.get_parent()?;
+            let origin = ime_popup_parent_origin(
+                state.shell.world(),
+                &parent.surface,
+                &visuals.windows,
+                &visuals.layers,
+                scale,
+            )?;
+            Some((popup.clone(), origin))
+        })
+        .collect();
+    let renderer = state.backend.renderer();
+    for (popup, origin) in popups {
+        let cursor = popup.text_input_rectangle();
+        let popup_bbox =
+            smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
+        let popup_w = f64::from(popup_bbox.size.w.max(0));
+        let popup_h = f64::from(popup_bbox.size.h.max(0));
+        let mut px = origin.x + f64::from(cursor.loc.x);
+        let mut py = origin.y + f64::from(cursor.loc.y + cursor.size.h);
+        if popup_h > 0.0 && py + popup_h > display.height {
+            py = (origin.y + f64::from(cursor.loc.y) - popup_h).max(0.0);
+        }
+        if popup_w > 0.0 {
+            px = px.clamp(0.0, (display.width - popup_w).max(0.0));
+        }
+        if popup_h > 0.0 {
+            py = py.clamp(0.0, (display.height - popup_h).max(0.0));
+        }
+        let phys_loc = Point::<i32, Physical>::from((
+            (px * scale).round() as i32,
+            (py * scale).round() as i32,
+        ));
+        let mut rendered =
+            smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+                renderer,
+                popup.wl_surface(),
+                phys_loc,
+                Scale::from(scale),
+                1.0,
+                smithay::backend::renderer::element::Kind::Unspecified,
+            );
+        rendered.reverse();
+        elements.extend(rendered.into_iter().map(NekoElement::Surface));
+    }
+}
+
+fn ime_popup_parent_origin(
+    world: &bevy_ecs::prelude::World,
+    surface: &WlSurface,
+    windows: &[(Entity, Window, ShellRect, ShellPoint, Visual)],
+    layers: &[(LayerShellLayer, LayerSurface, Point<i32, Physical>)],
+    scale: f64,
+) -> Option<ShellPoint> {
+    let root = std::iter::successors(Some(surface.clone()), |candidate| {
+        smithay::wayland::compositor::get_parent(candidate)
+    })
+    .last()
+    .unwrap_or_else(|| surface.clone());
+    if let Some((window_entity, _, rect, offset, visual)) =
+        windows.iter().find(|(_, window, _, _, _)| {
+            window
+                .wl_surface()
+                .is_some_and(|candidate| candidate.as_ref() == &root)
+        })
+    {
+        let content_offset = window_content_offset(world, *window_entity, *rect);
+        return Some(ShellPoint::new(
+            rect.x + offset.x + visual.offset.x + content_offset.x,
+            rect.y + offset.y + visual.offset.y + content_offset.y,
+        ));
+    }
+    if let Some((_, _, phys_loc)) = layers
+        .iter()
+        .find(|(_, layer, _)| layer.wl_surface() == &root)
+    {
+        return Some(ShellPoint::new(
+            f64::from(phys_loc.x) / scale.max(0.5),
+            f64::from(phys_loc.y) / scale.max(0.5),
+        ));
+    }
+    None
 }
 
 fn push_layer_group(
@@ -906,17 +999,6 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let ui_scale = output_scale(state, entity);
     let locked = session_locked(state);
     let ui = build_ui_layers(state, entity, display_size, ui_scale, locked);
-    let top_bar = ui.top_bar;
-    let control_center = ui.control_center;
-    let notification_center = ui.notification_center;
-    let banner = ui.banner;
-    let power_dialog = ui.power_dialog;
-    let launchpad = ui.launchpad;
-    let window_list = ui.window_list;
-    let switcher = ui.switcher;
-    let osk = ui.osk;
-    let menu = ui.menu;
-    let osd = ui.osd;
     let lock_surface = state.lock.surfaces.get(&entity).cloned();
     resize_lock_buffer(state, display_size, locked, lock_surface.is_some());
     let title_bars = build_title_bars(state, entity, &windows, display_size, ui_scale);
@@ -926,6 +1008,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let start = std::time::Instant::now();
     let waiting_for_frame = output_waiting_for_frame(state, entity, &windows, locked);
     let visuals = FrameVisuals {
+        output: entity,
         windows,
         layers,
         lock_surface,
@@ -941,23 +1024,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
         .remove(&entity)
         .unwrap_or_default();
     elements.clear();
-    build_frame_elements(
-        state,
-        &visuals,
-        title_bars,
-        top_bar,
-        control_center,
-        notification_center,
-        banner,
-        power_dialog,
-        launchpad,
-        window_list,
-        switcher,
-        menu,
-        osd,
-        osk,
-        &mut elements,
-    );
+    build_frame_elements(state, &visuals, title_bars, ui, &mut elements);
     Ok(Some(PreparedFrame {
         output_name,
         capture_needed,
@@ -980,6 +1047,7 @@ struct UiLayers {
     window_list: Vec<NekoElement>,
     switcher: Vec<NekoElement>,
     osk: Vec<NekoElement>,
+    virtual_pad: Vec<NekoElement>,
     menu: Vec<NekoElement>,
     osd: Vec<NekoElement>,
 }
@@ -1021,6 +1089,9 @@ fn build_ui_layers(
     let osk = build_osk(state, entity, display_size, ui_scale, locked)
         .map(|frame| frame.elements)
         .unwrap_or_default();
+    let virtual_pad = build_virtual_pad(state, entity, display_size, ui_scale, locked)
+        .map(|frame| frame.elements)
+        .unwrap_or_default();
     let active_menu = state
         .shell
         .world()
@@ -1043,6 +1114,7 @@ fn build_ui_layers(
         window_list,
         switcher,
         osk,
+        virtual_pad,
         menu,
         osd,
     }

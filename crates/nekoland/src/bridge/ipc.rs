@@ -197,6 +197,7 @@ impl Nekoland {
                 Err(error) => nekoland_ipc::Response::err(id, error),
             },
             Command::Osk(command) => self.handle_osk_command(id, command),
+            Command::VirtualPad(command) => self.handle_virtual_pad_command(id, command),
             Command::ReloadConfig => match self.reload_config() {
                 Ok(()) => nekoland_ipc::Response::empty(id),
                 Err(error) => nekoland_ipc::Response::err(id, error),
@@ -274,6 +275,48 @@ impl Nekoland {
             }
         }
         nekoland_ipc::Response::empty(id)
+    }
+
+    fn handle_virtual_pad_command(
+        &mut self,
+        id: u64,
+        command: nekoland_ipc::VirtualPadCommand,
+    ) -> nekoland_ipc::Response {
+        let current = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::virtual_pad::VirtualPad>()
+            .is_some_and(|pad| pad.enabled);
+        let next = match command {
+            nekoland_ipc::VirtualPadCommand::Show => {
+                self.shell
+                    .send(nekoland_shell::policy::VirtualPadCmd::Enable);
+                true
+            }
+            nekoland_ipc::VirtualPadCommand::Hide => {
+                self.shell
+                    .send(nekoland_shell::policy::VirtualPadCmd::Disable);
+                false
+            }
+            nekoland_ipc::VirtualPadCommand::Toggle => {
+                self.shell
+                    .send(nekoland_shell::policy::VirtualPadCmd::Toggle);
+                !current
+            }
+            nekoland_ipc::VirtualPadCommand::Status => current,
+        };
+        let atlas_gen = self
+            .outputs
+            .first()
+            .and_then(|(entity, _)| self.ui.virtual_pad(*entity))
+            .map_or(0, |cache| cache.atlas_gen);
+        nekoland_ipc::Response::ok(
+            id,
+            serde_json::json!({
+                "enabled": next,
+                "atlas_gen": atlas_gen,
+            }),
+        )
     }
 
     fn outputs_info(&mut self) -> Vec<OutputInfo> {
@@ -791,6 +834,23 @@ impl Nekoland {
             serde_json::json!({
                 "icon_bytes": self.ui.cache.icon_bytes(),
                 "current_iteration": self.debug.stats.loop_iterations,
+            }),
+        );
+        let virtual_pad_enabled = self
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::virtual_pad::VirtualPad>()
+            .is_some_and(|pad| pad.enabled);
+        let virtual_pad_atlas_gen = self
+            .outputs
+            .first()
+            .and_then(|(entity, _)| self.ui.virtual_pad(*entity))
+            .map_or(0, |cache| cache.atlas_gen);
+        object.insert(
+            "virtual_pad".to_owned(),
+            serde_json::json!({
+                "enabled": virtual_pad_enabled,
+                "atlas_gen": virtual_pad_atlas_gen,
             }),
         );
     }

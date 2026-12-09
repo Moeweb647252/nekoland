@@ -20,6 +20,7 @@ mod power_dialog;
 mod switcher;
 mod theme;
 mod title_bar;
+mod virtual_pad;
 mod wifi_password;
 mod window_list;
 
@@ -41,6 +42,9 @@ pub use theme::{
     theme_visuals,
 };
 pub use title_bar::{TitleBarView, paint_title_bar};
+pub use virtual_pad::{
+    ATLAS_COLS, ATLAS_ROWS, VirtualPadAtlasSpec, atlas_cell_src_rect, paint_virtual_pad_atlas,
+};
 pub use wifi_password::{paint_wifi_password, paint_wifi_password_in};
 pub use window_list::{WindowListEntry, WindowListView, paint_window_list};
 

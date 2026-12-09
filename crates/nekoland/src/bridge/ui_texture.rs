@@ -47,6 +47,31 @@ pub(crate) fn ui_surface_element(
     )
 }
 
+/// Composite a physical sub-rectangle (in top-down coordinates) of a shared
+/// offscreen texture atlas into an output-logical destination rectangle.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ui_texture_subrect_element(
+    id: Id,
+    context_id: ContextId<GlesTexture>,
+    texture: GlesTexture,
+    src_top_down: nekoland_shell::geometry::Rect,
+    dest: nekoland_shell::geometry::Rect,
+    output_scale: f64,
+    alpha: f32,
+    transform: Transform,
+) -> UiTextureElement {
+    composited_subrect(
+        id,
+        context_id,
+        texture,
+        src_top_down,
+        dest,
+        output_scale,
+        alpha,
+        transform,
+    )
+}
+
 /// The unwrapped inner element for callers that apply their own outer scaling
 /// or relocation (window title bars).
 pub(crate) fn ui_texture_inner(
@@ -114,6 +139,58 @@ fn composited_texture<T: Texture>(
     RescaleRenderElement::from_element(inner, location, scale)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn composited_subrect<T: Texture>(
+    id: Id,
+    context_id: ContextId<T>,
+    texture: T,
+    src_top_down: nekoland_shell::geometry::Rect,
+    dest: nekoland_shell::geometry::Rect,
+    output_scale: f64,
+    alpha: f32,
+    transform: Transform,
+) -> RescaleRenderElement<TextureRenderElement<T>> {
+    let atlas_height = f64::from(texture.size().h.max(1));
+    let src_w = src_top_down.width.round().max(1.0) as i32;
+    let src_h = src_top_down.height.round().max(1.0) as i32;
+    let inner_size = Size::<i32, Logical>::from((src_w, src_h));
+    // `TextureRenderElement::src()` transforms `src` inside `inner_size`
+    // rather than `texture.size()`. For `Transform::Flipped180` it computes
+    // `buf_y = inner_size.h - src.loc.y - src.size.h = -src.loc.y`, whereas
+    // the GL FBO stores top-down `y` at `atlas_height - y - h`.
+    let src_y = match transform {
+        Transform::Flipped180 => -(atlas_height - src_top_down.y - src_top_down.height),
+        _ => src_top_down.y,
+    };
+    let src = smithay::utils::Rectangle::<f64, Logical>::new(
+        Point::from((src_top_down.x, src_y)),
+        Size::from((f64::from(src_w), f64::from(src_h))),
+    );
+    let x = (dest.x * output_scale).round();
+    let y = (dest.y * output_scale).round();
+    let location = Point::<i32, Physical>::from((x as i32, y as i32));
+    let width = (dest.width * output_scale).round().max(1.0);
+    let height = (dest.height * output_scale).round().max(1.0);
+    let inner = TextureRenderElement::from_static_texture(
+        id,
+        context_id,
+        Point::<f64, Physical>::from((x, y)),
+        texture,
+        1,
+        transform,
+        Some(alpha),
+        Some(src),
+        Some(inner_size),
+        None,
+        Kind::Unspecified,
+    );
+    let scale = Scale::<f64>::from((
+        width / f64::from(src_w) / output_scale,
+        height / f64::from(src_h) / output_scale,
+    ));
+    RescaleRenderElement::from_element(inner, location, scale)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,7 +221,7 @@ mod tests {
 
     #[test]
     fn physical_texture_composites_to_the_full_destination_rectangle() {
-        for output_scale in [1.0, 1.5, 2.0] {
+        for output_scale in [1.0_f64, 1.5, 2.0] {
             let dest = nekoland_shell::geometry::Rect::new(
                 0.0,
                 0.0,
@@ -209,5 +286,60 @@ mod tests {
             ),
             "the old scale=1/logical-size call is the bug, not TextureRenderElement itself",
         );
+    }
+
+    #[test]
+    fn subrect_crop_flips_rows_accurately_inside_atlas_at_fractional_scales() {
+        for output_scale in [1.0_f64, 1.5, 2.0] {
+            let cell_px = (128.0 * output_scale).ceil() as u32;
+            let atlas_w = cell_px * 4;
+            let atlas_h = cell_px * 5;
+            for row in 0..5u32 {
+                for col in 0..4u32 {
+                    let src_top_down = nekoland_shell::geometry::Rect::new(
+                        f64::from(col * cell_px),
+                        f64::from(row * cell_px),
+                        f64::from(cell_px),
+                        f64::from(cell_px),
+                    );
+                    let dest = nekoland_shell::geometry::Rect::new(12.0, 200.0, 128.0, 128.0);
+                    let element = composited_subrect(
+                        Id::new(),
+                        ContextId::<FakeTexture>::new(),
+                        FakeTexture {
+                            width: atlas_w,
+                            height: atlas_h,
+                        },
+                        src_top_down,
+                        dest,
+                        output_scale,
+                        1.0,
+                        Transform::Flipped180,
+                    );
+                    let expected_buf_y = f64::from(atlas_h - (row + 1) * cell_px);
+                    assert_eq!(
+                        element.src(),
+                        Rectangle::new(
+                            Point::<f64, smithay::utils::Buffer>::from((
+                                f64::from(col * cell_px),
+                                expected_buf_y
+                            )),
+                            Size::<f64, smithay::utils::Buffer>::from((
+                                f64::from(cell_px),
+                                f64::from(cell_px)
+                            )),
+                        )
+                    );
+                    let geo = element.geometry(Scale::from(output_scale));
+                    assert_eq!(
+                        geo.size,
+                        Size::<i32, Physical>::from((
+                            (128.0 * output_scale).round() as i32,
+                            (128.0 * output_scale).round() as i32
+                        ))
+                    );
+                }
+            }
+        }
     }
 }

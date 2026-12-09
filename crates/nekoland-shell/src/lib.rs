@@ -23,6 +23,7 @@ pub mod switcher;
 pub mod system;
 pub mod time;
 pub mod ui;
+pub mod virtual_pad;
 pub(crate) mod window_tree;
 
 pub use bevy_app;
@@ -126,6 +127,7 @@ fn initialize_resources(app: &mut App) {
         .init_resource::<ui::TopBarMenu>()
         .init_resource::<ui::UiPasswordDraft>()
         .init_resource::<osk::Osk>()
+        .init_resource::<virtual_pad::VirtualPad>()
         .init_resource::<time::FrameClock>();
 }
 
@@ -148,6 +150,7 @@ fn add_messages(app: &mut App) {
         .add_message::<policy::StageCmd>()
         .add_message::<policy::SystemCmd>()
         .add_message::<policy::OskCmd>()
+        .add_message::<policy::VirtualPadCmd>()
         .add_message::<policy::InputCmd>()
         .add_message::<policy::LayoutCmd>();
 }
@@ -203,6 +206,12 @@ fn add_ingest_systems(app: &mut App) {
 }
 
 fn add_update_systems(app: &mut App) {
+    add_core_update_systems(app);
+    add_input_update_systems(app);
+    add_system_update_systems(app);
+}
+
+fn add_core_update_systems(app: &mut App) {
     app.add_systems(
         bevy_app::Update,
         (
@@ -228,17 +237,23 @@ fn add_update_systems(app: &mut App) {
                 animation::advance_visual_animations,
                 policy::begin_foreground_animations,
                 policy::drive_ui_motion,
+                policy::tick_virtual_pad,
             )
                 .chain()
                 .in_set(PolicySet::Animate),
         ),
-    )
-    .add_systems(
+    );
+}
+
+fn add_input_update_systems(app: &mut App) {
+    app.add_systems(
         bevy_app::Update,
         (
             policy::handle_key_actions,
             policy::handle_key_presses,
             policy::translate_ui_actions,
+            policy::apply_virtual_pad_commands,
+            policy::suppress_auto_osk_while_virtual_pad_enabled,
         )
             .chain()
             .in_set(PolicySet::Input),
@@ -246,6 +261,7 @@ fn add_update_systems(app: &mut App) {
     .add_systems(
         bevy_app::Update,
         (
+            policy::process_virtual_pad_touches,
             (policy::begin_osk_touches, policy::update_osk_touches).chain(),
             policy::end_thumbnail_gestures,
             (
@@ -273,8 +289,11 @@ fn add_update_systems(app: &mut App) {
         )
             .chain()
             .in_set(PolicySet::Input),
-    )
-    .add_systems(
+    );
+}
+
+fn add_system_update_systems(app: &mut App) {
+    app.add_systems(
         bevy_app::Update,
         (
             osk::apply_shell_config_system,

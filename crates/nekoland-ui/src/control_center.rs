@@ -32,6 +32,7 @@ pub struct ControlCenterState {
     pub rotation_locked: bool,
     pub touchscreen: bool,
     pub osk_mode: OskMode,
+    pub virtual_pad_enabled: bool,
     pub password_ssid: Option<String>,
     pub password: String,
     pub focus: usize,
@@ -48,6 +49,7 @@ impl Hash for ControlCenterState {
         self.rotation_locked.hash(state);
         self.touchscreen.hash(state);
         self.osk_mode.hash(state);
+        self.virtual_pad_enabled.hash(state);
         self.password_ssid.hash(state);
         self.password.hash(state);
         self.focus.hash(state);
@@ -216,6 +218,7 @@ impl FocusTarget {
             UiAction::ToggleDoNotDisturb => "do-not-disturb",
             UiAction::ToggleRotationLock => "rotation",
             UiAction::CycleOsk => "osk",
+            UiAction::ToggleVirtualPad => "virtual-pad",
             UiAction::ToggleMute => "mute",
             UiAction::NetworkBack => "back",
             UiAction::ConnectNetwork(_) => "network",
@@ -248,6 +251,7 @@ fn paint_main(
     let osk = rect(rects.osk);
     let display = rect(rects.display);
     let sound = rect(rects.sound);
+    let virtual_pad = rect(rects.virtual_pad);
 
     module(ui, network, theme);
     module(ui, dnd, theme);
@@ -256,6 +260,7 @@ fn paint_main(
     }
     if state.touchscreen {
         module(ui, osk, theme);
+        module(ui, virtual_pad, theme);
     }
     module(ui, display, theme);
     module(ui, sound, theme);
@@ -507,6 +512,32 @@ fn paint_main(
         icons,
         |value| UiAction::SetVolume((value * 100.0).round() as u8),
     );
+    if state.touchscreen {
+        let label = if state.virtual_pad_enabled {
+            "虚拟键鼠 已开启"
+        } else {
+            "虚拟键鼠"
+        };
+        toggle_tile(
+            ui,
+            virtual_pad,
+            label,
+            state.virtual_pad_enabled,
+            true,
+            UiAction::ToggleVirtualPad,
+            "keyboard",
+            metrics,
+            theme,
+            widgets,
+            clicked,
+            icons,
+        );
+        focus_targets.push(FocusTarget {
+            rect: virtual_pad,
+            radius: 12,
+            action: UiAction::ToggleVirtualPad,
+        });
+    }
     focus_targets
 }
 
@@ -1138,6 +1169,7 @@ mod tests {
             rotation_locked: false,
             touchscreen: true,
             osk_mode: OskMode::Auto,
+            virtual_pad_enabled: false,
             password_ssid: None,
             password: String::new(),
             focus: 0,
@@ -1426,13 +1458,13 @@ mod tests {
             key_actions(&view, &[key(Key::ArrowRight)]),
             vec![UiAction::ControlCenterFocus(1)]
         );
-        // Wi-Fi, Bluetooth, DND, rotation, OSK, mute
+        // Wi-Fi, Bluetooth, DND, rotation, OSK, mute, virtual_pad
         view.focus = 2;
         assert_eq!(
             key_actions(&view, &[key(Key::Space)]),
             vec![UiAction::ToggleDoNotDisturb]
         );
-        view.focus = 5;
+        view.focus = 6;
         assert_eq!(
             key_actions(&view, &[key(Key::ArrowRight)]),
             vec![UiAction::ControlCenterFocus(0)]

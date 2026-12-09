@@ -123,7 +123,7 @@ pub fn record_touch_contacts(
     osk: Res<crate::osk::Osk>,
 ) {
     for touch in touches.read() {
-        if osk.touch_active(touch.slot.0) {
+        if touch.owner == crate::TouchOwner::VirtualPad || osk.touch_active(touch.slot.0) {
             continue;
         }
         let Ok(mut gesture) = gestures.get_mut(touch.output) else {
@@ -230,7 +230,10 @@ fn begin_touch(
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
 ) {
-    if touch.phase != TouchPhase::Down || osk.touch_active(touch.slot.0) {
+    if touch.phase != TouchPhase::Down
+        || touch.owner == crate::TouchOwner::VirtualPad
+        || osk.touch_active(touch.slot.0)
+    {
         return;
     }
     let Ok(mut output_gesture) = gestures.get_mut(touch.output) else {
@@ -1013,7 +1016,9 @@ fn end_touch(
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
 ) {
-    if !matches!(touch.phase, TouchPhase::Up | TouchPhase::Cancel) || osk.touch_active(touch.slot.0)
+    if !matches!(touch.phase, TouchPhase::Up | TouchPhase::Cancel)
+        || touch.owner == crate::TouchOwner::VirtualPad
+        || osk.touch_active(touch.slot.0)
     {
         return;
     }
@@ -1666,9 +1671,11 @@ pub fn update_banner_hover(
 pub fn ingest_pointer_position(
     mut positions: MessageReader<super::PointerAt>,
     mut gestures: ResMut<PointerGestures>,
+    mut redraw: ResMut<crate::ops::RedrawRequest>,
 ) {
     if let Some(position) = positions.read().last() {
         gestures.pointer = Some((position.output, position.pos));
+        redraw.queue(position.output);
     }
 }
 

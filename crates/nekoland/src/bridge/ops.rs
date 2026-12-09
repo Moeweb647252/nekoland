@@ -157,6 +157,9 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                     }
                 }
             },
+            nekoland_shell::ops::Op::VirtualPad(output, event) => {
+                crate::bridge::inject_virtual_pad_event(state, output, event);
+            }
             nekoland_shell::ops::Op::SetPower(next) => {
                 crate::power::set_state(state, next);
             }

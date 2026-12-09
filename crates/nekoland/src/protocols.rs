@@ -919,7 +919,12 @@ impl InputMethodHandler for Nekoland {
         &self,
         parent: &WlSurface,
     ) -> smithay::utils::Rectangle<i32, smithay::utils::Logical> {
-        let Some(entity) = crate::runtime::surface_entity(parent) else {
+        let root = std::iter::successors(Some(parent.clone()), |candidate| {
+            smithay::wayland::compositor::get_parent(candidate)
+        })
+        .last()
+        .unwrap_or_else(|| parent.clone());
+        let Some(entity) = crate::runtime::surface_entity(&root) else {
             return Default::default();
         };
         self.shell

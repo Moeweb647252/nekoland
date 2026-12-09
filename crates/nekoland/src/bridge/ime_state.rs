@@ -4,5 +4,5 @@
 pub struct ImeRuntime {
     pub fcitx_online: bool,
     pub fcitx_service_owned: bool,
-    pub fcitx_osk_mode_requested: bool,
+    pub fcitx_osk_mode_requested: Option<bool>,
 }

@@ -56,6 +56,13 @@ height_portrait = 0.30
 resize_apps = false
 long_press_ms = 350
 
+[virtual_pad]
+enabled = false
+pad_size = 128.0
+idle_alpha = 0.24
+active_alpha = 0.58
+vertical_offset = 0.0
+
 [power]
 dim_after = 0
 off_after = 0

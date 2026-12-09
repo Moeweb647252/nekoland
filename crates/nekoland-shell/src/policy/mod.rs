@@ -12,6 +12,7 @@ mod stage;
 mod system;
 mod top_edge;
 mod ui_input;
+mod virtual_pad;
 
 pub use active_output::*;
 pub use decorations::*;
@@ -25,6 +26,7 @@ pub use stage::*;
 pub use system::*;
 pub use top_edge::*;
 pub use ui_input::*;
+pub use virtual_pad::*;
 
 use std::time::Duration;
 

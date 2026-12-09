@@ -589,7 +589,9 @@ pub(crate) fn inject_pointer_motion(
                 nekoland_shell::policy::OwnedPointer::Move { output, pos: point },
             );
         }
-        nekoland_shell::TouchOwner::Dismiss(_) | nekoland_shell::TouchOwner::TakeOver => {}
+        nekoland_shell::TouchOwner::Dismiss(_)
+        | nekoland_shell::TouchOwner::TakeOver
+        | nekoland_shell::TouchOwner::VirtualPad => {}
     }
 }
 
@@ -704,7 +706,7 @@ pub(crate) fn inject_pointer_button(
                 });
             }
         }
-        nekoland_shell::TouchOwner::TakeOver => {}
+        nekoland_shell::TouchOwner::TakeOver | nekoland_shell::TouchOwner::VirtualPad => {}
     }
     if matches!(action, nekoland_ipc::ButtonAction::Tap) || !pressed {
         state.pointer_owner_down = None;
@@ -853,7 +855,9 @@ pub(crate) fn inject_pointer_axis(
             );
             return;
         }
-        nekoland_shell::TouchOwner::Dismiss(_) | nekoland_shell::TouchOwner::TakeOver => return,
+        nekoland_shell::TouchOwner::Dismiss(_)
+        | nekoland_shell::TouchOwner::TakeOver
+        | nekoland_shell::TouchOwner::VirtualPad => return,
         nekoland_shell::TouchOwner::Client | nekoland_shell::TouchOwner::LockSurface => {}
     }
     state

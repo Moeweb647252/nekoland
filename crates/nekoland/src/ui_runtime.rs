@@ -148,8 +148,10 @@ pub struct UiRuntime {
     pub fonts_loaded: bool,
     pub modal_dim_buffer: SolidColorBuffer,
     pub lock_buffer: SolidColorBuffer,
+    pub cursor_texture: Option<crate::bridge::cursor::CursorTextureCache>,
     app_names: HashMap<String, String>,
     outputs: HashMap<Entity, OutputUi>,
+    virtual_pads: HashMap<Entity, crate::virtual_pad_shader::VirtualPadOutputRenderState>,
     surfaces: HashMap<Entity, SurfaceRuntime>,
     ui_touches: HashMap<Entity, HashMap<TouchSlot, UiTouch>>,
     surface_by_kind: HashMap<(Entity, SurfaceKind), Entity>,
@@ -166,8 +168,10 @@ impl Default for UiRuntime {
             fonts_loaded: false,
             modal_dim_buffer: SolidColorBuffer::new((1, 1), Color32F::new(0.0, 0.0, 0.0, 0.4)),
             lock_buffer: SolidColorBuffer::new((1, 1), Color32F::new(0.0, 0.0, 0.0, 1.0)),
+            cursor_texture: None,
             app_names: HashMap::new(),
             outputs: HashMap::new(),
+            virtual_pads: HashMap::new(),
             surfaces: HashMap::new(),
             ui_touches: HashMap::new(),
             surface_by_kind: HashMap::new(),
@@ -307,6 +311,39 @@ impl UiRuntime {
 
     pub fn output_ui_mut(&mut self, output: Entity) -> Option<&mut OutputUi> {
         self.outputs.get_mut(&output)
+    }
+
+    pub fn insert_output_ui(&mut self, output: Entity, ui: OutputUi) {
+        self.outputs.insert(output, ui);
+    }
+
+    pub fn virtual_pad(
+        &self,
+        output: Entity,
+    ) -> Option<&crate::virtual_pad_shader::VirtualPadOutputRenderState> {
+        self.virtual_pads.get(&output)
+    }
+
+    pub fn virtual_pad_mut(
+        &mut self,
+        output: Entity,
+    ) -> &mut crate::virtual_pad_shader::VirtualPadOutputRenderState {
+        self.virtual_pads.entry(output).or_default()
+    }
+
+    pub fn take_virtual_pad(
+        &mut self,
+        output: Entity,
+    ) -> Option<crate::virtual_pad_shader::VirtualPadOutputRenderState> {
+        self.virtual_pads.remove(&output)
+    }
+
+    pub fn put_virtual_pad(
+        &mut self,
+        output: Entity,
+        state: crate::virtual_pad_shader::VirtualPadOutputRenderState,
+    ) {
+        self.virtual_pads.insert(output, state);
     }
 
     /// Paints one surface's primitives into its texture using the Painter that
@@ -570,6 +607,7 @@ impl UiRuntime {
 
     pub fn remove_output(&mut self, output: Entity) {
         self.outputs.remove(&output);
+        self.virtual_pads.remove(&output);
         let surfaces: Vec<Entity> = self
             .surfaces
             .values()

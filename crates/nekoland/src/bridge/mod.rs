@@ -61,6 +61,7 @@ use crate::state::Nekoland;
 mod app;
 mod banner;
 mod control_center;
+pub(crate) mod cursor;
 mod dbus_bridge;
 mod debug_runtime;
 mod frame;
@@ -98,6 +99,7 @@ mod ui_actions;
 mod ui_input;
 mod ui_surface;
 mod ui_texture;
+mod virtual_pad;
 mod window;
 mod window_list;
 
@@ -156,6 +158,8 @@ pub(crate) use transaction_state::{PendingRotation, RotationSnapshot, Transactio
 pub(crate) use ui_actions::process_pending_ui_actions;
 pub(crate) use ui_input::{key_event_to, text_event_to, touch_long_press};
 use ui_texture::UiTextureElement;
+use virtual_pad::build_virtual_pad;
+pub(crate) use virtual_pad::inject_event as inject_virtual_pad_event;
 pub(crate) use window::{
     close_window, finish_pending_rotation, focus_window, move_window, request_rotation,
     rotate_output, set_fullscreen, set_output_power, update_foreign_toplevel,

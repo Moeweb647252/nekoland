@@ -96,7 +96,9 @@ impl SeatHandler for Nekoland {
         let _ = changed;
     }
 
-    fn cursor_image(&mut self, _seat: &smithay::input::Seat<Self>, _image: CursorImageStatus) {}
+    fn cursor_image(&mut self, _seat: &smithay::input::Seat<Self>, image: CursorImageStatus) {
+        self.cursor_image = image;
+    }
 }
 
 impl OutputHandler for Nekoland {}

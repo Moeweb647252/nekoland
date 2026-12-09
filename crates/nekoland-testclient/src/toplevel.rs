@@ -4,8 +4,8 @@ use anyhow::Context;
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_display, wl_keyboard, wl_registry, wl_seat,
-        wl_shm, wl_shm_pool, wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_display, wl_keyboard, wl_pointer, wl_registry,
+        wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
     },
 };
 use wayland_protocols::wp::tablet::zv2::client::{
@@ -51,6 +51,7 @@ pub struct ToplevelConfig {
     pub animated: bool,
     pub report: Option<std::path::PathBuf>,
     pub touch_report: Option<std::path::PathBuf>,
+    pub pointer_report: Option<std::path::PathBuf>,
     pub ignore_configure: bool,
     pub fixed_size: bool,
     pub min_size: Option<(i32, i32)>,
@@ -93,6 +94,7 @@ impl Default for ToplevelConfig {
             animated: false,
             report: None,
             touch_report: None,
+            pointer_report: None,
             ignore_configure: false,
             fixed_size: false,
             min_size: None,
@@ -198,6 +200,7 @@ struct State {
     xdg_surface: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
     seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
     touch: Option<wl_touch::WlTouch>,
     last_touch_serial: Option<u32>,
     set_maximized_sent: bool,
@@ -207,6 +210,7 @@ struct State {
     protocol_error: Option<String>,
     report: Option<std::path::PathBuf>,
     touch_report: Option<std::path::PathBuf>,
+    pointer_report: Option<std::path::PathBuf>,
     frame_report: Option<FrameReport>,
     dialog_surface: Option<wl_surface::WlSurface>,
     dialog_xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
@@ -260,6 +264,7 @@ impl ToplevelClient {
             xdg_surface: None,
             seat: None,
             keyboard: None,
+            pointer: None,
             touch: None,
             last_touch_serial: None,
             set_maximized_sent: false,
@@ -278,6 +283,7 @@ impl ToplevelClient {
             protocol_error: None,
             report: config.report.clone(),
             touch_report: config.touch_report.clone(),
+            pointer_report: config.pointer_report.clone(),
             dialog_surface: None,
             dialog_xdg: None,
             dialog_buffer: None,
@@ -941,6 +947,14 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(capabilities),
         } = event
+            && capabilities.contains(wl_seat::Capability::Pointer)
+            && state.pointer.is_none()
+        {
+            state.pointer = Some(seat.get_pointer(qh, ()));
+        }
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
             && capabilities.contains(wl_seat::Capability::Touch)
             && state.touch.is_none()
         {
@@ -1128,6 +1142,64 @@ impl Dispatch<wl_display::WlDisplay, ()> for State {
         if let wl_display::Event::Error { message, .. } = event {
             state.protocol_error = Some(message);
         }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _pointer: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(path) = &state.pointer_report else {
+            return;
+        };
+        let line = match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            } => format!("enter {surface_x:.2} {surface_y:.2}"),
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => format!("motion {surface_x:.2} {surface_y:.2}"),
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(btn_state),
+                ..
+            } => {
+                let kind = match btn_state {
+                    wl_pointer::ButtonState::Pressed => "pressed",
+                    wl_pointer::ButtonState::Released => "released",
+                    _ => "unknown",
+                };
+                format!("button {button} {kind}")
+            }
+            wl_pointer::Event::Axis {
+                axis: WEnum::Value(axis),
+                value,
+                ..
+            } => {
+                let axis = match axis {
+                    wl_pointer::Axis::VerticalScroll => "v",
+                    wl_pointer::Axis::HorizontalScroll => "h",
+                    _ => "?",
+                };
+                format!("axis {axis} {value:.2}")
+            }
+            _ => return,
+        };
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{line}"));
     }
 }
 
@@ -1347,6 +1419,9 @@ pub fn main() -> anyhow::Result<()> {
             }
             "--touch-report" => {
                 config.touch_report = Some(args.next().context("--touch-report")?.into());
+            }
+            "--pointer-report" => {
+                config.pointer_report = Some(args.next().context("--pointer-report")?.into());
             }
             "--ignore-configure" => config.ignore_configure = true,
             "--min-size" => {

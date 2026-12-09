@@ -90,6 +90,12 @@ impl Shell {
             osk.apply_config(&config);
             osk.apply_state(saved);
         }
+        {
+            let mut pad = app
+                .world_mut()
+                .resource_mut::<crate::virtual_pad::VirtualPad>();
+            pad.apply_config(&config.virtual_pad);
+        }
         app.finish();
         app.cleanup();
         Self {
@@ -613,7 +619,11 @@ impl Shell {
                     .count()
             })
             .unwrap_or(0);
-        let pressed = pressed.saturating_sub(osk_pressed);
+        let pad_pressed = world
+            .get_resource::<crate::virtual_pad::VirtualPad>()
+            .map(|pad| pad.active_touch_count(output))
+            .unwrap_or(0);
+        let pressed = pressed.saturating_sub(osk_pressed + pad_pressed);
         let display = mode.logical_size();
         if point.x < 0.0 || point.y < 0.0 || point.x >= display.width || point.y >= display.height {
             return TouchOwner::Client;
@@ -629,6 +639,9 @@ impl Shell {
         }
         if let Some(entity) = touch_on_power_dialog(world, output, point, true) {
             return entity;
+        }
+        if touch_on_virtual_pad(world, output, display, point) {
+            return TouchOwner::VirtualPad;
         }
         if touch_is_shell_busy(world, output) {
             return TouchOwner::Gesture;
@@ -908,6 +921,46 @@ fn touch_on_osk(world: &World, display: Size, point: Point) -> bool {
             let screen = Rect::new(0.0, 0.0, display.width, display.height);
             crate::osk::keyboard_rect(screen, osk).contains(point)
         })
+}
+
+fn touch_on_virtual_pad(world: &World, output: Entity, display: Size, point: Point) -> bool {
+    let Some(pad) = world.get_resource::<crate::virtual_pad::VirtualPad>() else {
+        return false;
+    };
+    let locked = touch_is_locked(world);
+    let power_off = world
+        .get_resource::<crate::system::Power>()
+        .is_some_and(|power| {
+            matches!(
+                power.state,
+                crate::system::PowerState::Off | crate::system::PowerState::Suspending
+            )
+        });
+    let osk_visible = world
+        .get_resource::<crate::osk::Osk>()
+        .is_some_and(|osk| osk.visible);
+    if !pad.is_active(locked, power_off, osk_visible) {
+        return false;
+    }
+    if matches!(
+        touch_on_popup(world, output, point),
+        Some(TouchOwner::Ui(_))
+    ) {
+        return false;
+    }
+    let touchscreen = world.get_resource::<InputDevices>().is_some_and(|devices| {
+        devices
+            .touchscreens
+            .values()
+            .any(|mapped| *mapped == output)
+    });
+    let bar_h = world
+        .get_resource::<crate::ShellConfig>()
+        .map(|config| {
+            f64::from(crate::ui::Density::resolve(&config.0, touchscreen, false).bar_height())
+        })
+        .unwrap_or(36.0);
+    pad.hit(display, bar_h, point).is_some()
 }
 
 fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<Entity> {
@@ -1278,6 +1331,7 @@ pub enum TouchOwner {
     Ui(Entity),
     Dismiss(Entity),
     Osk,
+    VirtualPad,
     Gesture,
     Stage,
     TakeOver,

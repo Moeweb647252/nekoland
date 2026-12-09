@@ -29,6 +29,7 @@ pub mod ui_effects;
 mod ui_output;
 pub mod ui_renderer;
 pub mod ui_runtime;
+pub mod virtual_pad_shader;
 pub mod xwayland;
 
 pub use state::Nekoland;

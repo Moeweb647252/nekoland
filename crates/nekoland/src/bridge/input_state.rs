@@ -12,6 +12,9 @@ pub struct InputState {
     pub touch_gestures: TouchGestures,
     pub pointer_location: ShellPoint,
     pub pointer_output: Option<bevy_ecs::prelude::Entity>,
+    pub pointer_visible: bool,
+    pub was_virtual_pad_active: bool,
+    pub cursor_image: smithay::input::pointer::CursorImageStatus,
     pub touch_positions: HashMap<u32, ShellPoint>,
     /// Output each active contact slot was pressed on. Used to count the
     /// already-pressed contacts on one output for multi-touch takeover.
@@ -46,6 +49,9 @@ impl Default for InputState {
             touch_gestures: TouchGestures::default(),
             pointer_location: ShellPoint::ZERO,
             pointer_output: None,
+            pointer_visible: false,
+            was_virtual_pad_active: false,
+            cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
             touch_positions: HashMap::new(),
             touch_outputs: HashMap::new(),
             touch_owners: HashMap::new(),

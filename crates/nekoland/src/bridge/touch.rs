@@ -259,6 +259,12 @@ fn touch_down(
     state.touch_outputs.insert(slot.0, output);
     let owner = state.shell.touch_owner(output, point, pressed);
     state.touch_owners.insert(slot.0, owner);
+    if !matches!(
+        owner,
+        nekoland_shell::TouchOwner::VirtualPad | nekoland_shell::TouchOwner::Stage
+    ) {
+        state.pointer_visible = false;
+    }
     match owner {
         nekoland_shell::TouchOwner::Client => touch_down_forward(
             state,
@@ -294,6 +300,7 @@ fn touch_down(
         }
         nekoland_shell::TouchOwner::TakeOver => take_over(state, output, slot, point, now),
         nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::VirtualPad
         | nekoland_shell::TouchOwner::Gesture
         | nekoland_shell::TouchOwner::Stage => {
             send_owned_touch(state, slot, TouchPhase::Down, point, output, now, owner)
@@ -346,10 +353,12 @@ fn take_over(
             **candidate_output == output && **candidate != slot.0
         })
         .filter(|(candidate, _)| {
-            state
-                .touch_owners
-                .get(candidate)
-                .is_none_or(|owner| *owner != nekoland_shell::TouchOwner::Osk)
+            state.touch_owners.get(candidate).is_none_or(|owner| {
+                !matches!(
+                    owner,
+                    nekoland_shell::TouchOwner::Osk | nekoland_shell::TouchOwner::VirtualPad
+                )
+            })
         })
         .filter_map(|(candidate, _)| {
             state
@@ -471,6 +480,7 @@ fn touch_motion(
             );
         }
         nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::VirtualPad
         | nekoland_shell::TouchOwner::Gesture
         | nekoland_shell::TouchOwner::Stage
         | nekoland_shell::TouchOwner::TakeOver => {
@@ -530,6 +540,7 @@ fn touch_up(
             }
         }
         nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::VirtualPad
         | nekoland_shell::TouchOwner::Gesture
         | nekoland_shell::TouchOwner::Stage
         | nekoland_shell::TouchOwner::TakeOver => {
@@ -718,6 +729,7 @@ fn cancel_touch_slot(
             }
         }
         nekoland_shell::TouchOwner::Osk
+        | nekoland_shell::TouchOwner::VirtualPad
         | nekoland_shell::TouchOwner::Gesture
         | nekoland_shell::TouchOwner::Stage
         | nekoland_shell::TouchOwner::TakeOver => {

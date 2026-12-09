@@ -250,6 +250,7 @@ impl Nekoland {
                     return;
                 };
                 self.pointer_output = Some(output);
+                self.pointer_visible = true;
                 if let Some(pointer) = self.seat.get_pointer() {
                     crate::bridge::inject_pointer_motion(
                         self, &pointer, output, location.x, location.y,
@@ -261,6 +262,7 @@ impl Nekoland {
                     return;
                 };
                 self.pointer_output = Some(output);
+                self.pointer_visible = true;
                 let target = transform.invert().transform_size(logical_size_i32(size));
                 let position = event.position_transformed(target);
                 let position = transform.transform_point_in(position, &target.to_f64());

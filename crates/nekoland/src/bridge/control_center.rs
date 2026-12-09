@@ -153,6 +153,11 @@ fn control_center_input(
         .get_resource::<nekoland_shell::osk::Osk>()
         .cloned()
         .unwrap_or_default();
+    let virtual_pad_enabled = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::virtual_pad::VirtualPad>()
+        .is_some_and(|pad| pad.enabled);
     let (password_ssid, password) = network_password_field(state.shell.world());
     let draft = state
         .shell
@@ -174,6 +179,7 @@ fn control_center_input(
         rotation_locked: rotation.locked,
         touchscreen,
         osk_mode: osk.mode,
+        virtual_pad_enabled,
         password_ssid,
         password: draft.unwrap_or(password),
         focus: panel_state.focus,

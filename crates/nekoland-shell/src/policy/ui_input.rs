@@ -65,6 +65,7 @@ pub struct UiActionParams<'w, 's> {
     stage: MessageWriter<'w, StageCmd>,
     system: MessageWriter<'w, SystemCmd>,
     osk_cmd: MessageWriter<'w, OskCmd>,
+    virtual_pad_cmd: MessageWriter<'w, super::VirtualPadCmd>,
     input: MessageWriter<'w, InputCmd>,
     control: ResMut<'w, ControlCenter>,
     notification_panel: ResMut<'w, NotificationPanel>,
@@ -190,6 +191,7 @@ impl UiActionParams<'_, '_> {
             &mut self.osk,
             &mut self.ops,
             &mut self.system,
+            &mut self.virtual_pad_cmd,
         ) {
             return true;
         }
@@ -865,6 +867,7 @@ fn handle_system_actions(
     osk: &mut ResMut<crate::osk::Osk>,
     ops: &mut ResMut<PendingOps>,
     system: &mut MessageWriter<SystemCmd>,
+    virtual_pad_cmd: &mut MessageWriter<super::VirtualPadCmd>,
 ) -> bool {
     match message.action.clone() {
         UiAction::ToggleWifi => {
@@ -915,6 +918,10 @@ fn handle_system_actions(
                 TimerKey::OsdHide,
                 std::time::Duration::from_millis(1500),
             ));
+            true
+        }
+        UiAction::ToggleVirtualPad => {
+            virtual_pad_cmd.write(super::VirtualPadCmd::Toggle);
             true
         }
         UiAction::SliderBrightness | UiAction::SliderVolume => true,

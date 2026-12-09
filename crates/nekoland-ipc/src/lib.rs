@@ -50,6 +50,7 @@ pub enum Command {
         on: bool,
     },
     Osk(OskCommand),
+    VirtualPad(VirtualPadCommand),
     Screenshot(ScreenshotCommand),
     Stats,
     ReloadConfig,
@@ -115,6 +116,15 @@ pub enum OskCommand {
     Show,
     Hide,
     Toggle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VirtualPadCommand {
+    Show,
+    Hide,
+    Toggle,
+    Status,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

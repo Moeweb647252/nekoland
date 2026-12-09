@@ -617,6 +617,13 @@ pub fn parse_msg_args(args: &[String]) -> anyhow::Result<(nekoland_ipc::Command,
             "toggle" => OskCommand::Toggle,
             other => anyhow::bail!("unknown OSK action {other}"),
         }),
+        "virtual-pad" => Command::VirtualPad(match arg(1)? {
+            "show" | "on" | "enable" => nekoland_ipc::VirtualPadCommand::Show,
+            "hide" | "off" | "disable" => nekoland_ipc::VirtualPadCommand::Hide,
+            "toggle" => nekoland_ipc::VirtualPadCommand::Toggle,
+            "status" => nekoland_ipc::VirtualPadCommand::Status,
+            other => anyhow::bail!("unknown virtual-pad action {other}"),
+        }),
         "rotate" => {
             let transform = match arg(2)? {
                 "normal" => nekoland_ipc::TransformArg::Normal,

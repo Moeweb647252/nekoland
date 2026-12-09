@@ -20,6 +20,7 @@ pub enum TimerKey {
     TopEdgeDwell,
     SwitcherShow,
     UiRepaint(Entity),
+    VirtualPadTick,
     Debounce(Debounce),
     EstimatedVBlank(u64),
     HeadlessVBlank(u64),
@@ -42,6 +43,7 @@ impl TimerKey {
             Self::TopEdgeDwell => "TopEdgeDwell".to_owned(),
             Self::SwitcherShow => "SwitcherShow".to_owned(),
             Self::UiRepaint(entity) => format!("UiRepaint({entity})"),
+            Self::VirtualPadTick => "VirtualPadTick".to_owned(),
             Self::Debounce(kind) => format!("Debounce({})", kind.name()),
             Self::EstimatedVBlank(id) => format!("EstimatedVBlank({id})"),
             Self::HeadlessVBlank(id) => format!("HeadlessVBlank({id})"),
@@ -137,6 +139,7 @@ pub enum Op {
     SetVolume(f64),
     Dbus(DbusRequest),
     Osk(Entity, OskOp),
+    VirtualPad(Entity, crate::virtual_pad::VirtualPadEvent),
     SetPower(PowerState),
     StartLocker,
     RotateOutput {

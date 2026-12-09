@@ -49,11 +49,13 @@ fn handle_fcitx_event(state: &mut Nekoland, event: crate::dbus::FcitxEvent) {
             }
         }
         crate::dbus::FcitxEvent::ShowRequested => {
+            state.ime.fcitx_osk_mode_requested = Some(true);
             state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
                 nekoland_shell::policy::FcitxMsg::ShowRequested,
             ));
         }
         crate::dbus::FcitxEvent::HideRequested => {
+            state.ime.fcitx_osk_mode_requested = Some(false);
             state.shell.send(nekoland_shell::policy::SystemMsg::Fcitx(
                 nekoland_shell::policy::FcitxMsg::HideRequested,
             ));
@@ -219,13 +221,13 @@ pub(crate) fn sync_fcitx_osk_mode(state: &mut Nekoland) {
         .map(|osk| (osk.fcitx_available, osk.visible && osk.fcitx_available))
         .unwrap_or((false, false));
     if !available {
-        state.ime.fcitx_osk_mode_requested = false;
+        state.ime.fcitx_osk_mode_requested = None;
         return;
     }
-    if state.ime.fcitx_osk_mode_requested == visible {
+    if state.ime.fcitx_osk_mode_requested == Some(visible) {
         return;
     }
-    state.ime.fcitx_osk_mode_requested = visible;
+    state.ime.fcitx_osk_mode_requested = Some(visible);
     crate::dbus::send(
         state,
         crate::dbus::DbusRequest::Fcitx(crate::dbus::FcitxRequest::SetVirtualKeyboardVisible(
