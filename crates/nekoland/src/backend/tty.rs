@@ -7,7 +7,7 @@ use std::{
 use smithay::{
     backend::{
         allocator::{
-            Fourcc,
+            Format, Fourcc,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
@@ -59,6 +59,9 @@ pub struct TtyOutput {
     pub scale: f64,
     pub transform: Transform,
     pub refresh_mhz: u32,
+    /// Primary-plane format/modifier pairs reported by KMS, limited to formats
+    /// the renderer can also import for the compositing fallback.
+    pub scanout_formats: Vec<Format>,
     pub compositor: TtyCompositor,
     pub capture: Option<GlesTexture>,
     pub capture_damage: OutputDamageTracker,
@@ -595,12 +598,23 @@ fn create_output(
         planes,
         allocator,
         exporter,
-        [Fourcc::Argb8888, Fourcc::Xrgb8888],
+        [Fourcc::Xrgb8888, Fourcc::Argb8888],
         render_formats,
         drm.cursor_size(),
         Some(gbm.clone()),
     )
     .map_err(|error| anyhow::anyhow!("failed to create DRM compositor for {name}: {error}"))?;
+    let scanout_formats = compositor
+        .surface()
+        .plane_info()
+        .formats
+        .iter()
+        .copied()
+        .filter(|format| {
+            !config.debug.linear_buffers
+                || format.modifier == smithay::backend::allocator::Modifier::Linear
+        })
+        .collect::<Vec<_>>();
     let size = Size::<i32, smithay::utils::Physical>::from((wl_mode.size.w, wl_mode.size.h));
     let capture_size = Transform::Normal.transform_size(size);
     Ok(Some(TtyOutput {
@@ -614,6 +628,7 @@ fn create_output(
         scale: 1.0,
         transform: Transform::Normal,
         refresh_mhz: wl_mode.refresh as u32,
+        scanout_formats,
         compositor,
         capture: None,
         capture_damage: OutputDamageTracker::new(capture_size, 1.0, Transform::Normal),

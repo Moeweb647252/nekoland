@@ -190,7 +190,7 @@ fn configure_graphics_protocols(
         use smithay::{
             backend::renderer::{ImportDma, ImportMemWl},
             wayland::{
-                dmabuf::{DmabufFeedbackBuilder, DmabufState},
+                dmabuf::DmabufState,
                 drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
             },
         };
@@ -198,12 +198,21 @@ fn configure_graphics_protocols(
             .render_node
             .or_else(|| smithay::backend::drm::DrmNode::from_path(&tty.node_path).ok())
             .ok_or_else(|| anyhow::anyhow!("DRM device has no usable node"))?;
-        let feedback = DmabufFeedbackBuilder::new(node.dev_id(), tty.renderer.dmabuf_formats())
-            .build()
-            .map_err(|error| anyhow::anyhow!("failed to build dmabuf feedback: {error}"))?;
+        let feedback = crate::protocols::DmabufFeedbackPair::build(
+            node.dev_id(),
+            tty.renderer.dmabuf_formats(),
+            tty.dev_id,
+            tty.outputs
+                .iter()
+                .flat_map(|output| output.scanout_formats.iter().copied())
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|error| anyhow::anyhow!("failed to build dmabuf feedback: {error}"))?;
         let mut dmabuf_state = DmabufState::new();
-        let global = dmabuf_state.create_global_with_default_feedback::<Nekoland>(dh, &feedback);
+        let global =
+            dmabuf_state.create_global_with_default_feedback::<Nekoland>(dh, &feedback.render);
         protocols.dmabuf = Some((dmabuf_state, global));
+        protocols.dmabuf_feedback = Some(feedback);
         if supports_syncobj_eventfd(tty.drm.device_fd()) {
             protocols.drm_syncobj = Some(DrmSyncobjState::new::<Nekoland>(
                 dh,

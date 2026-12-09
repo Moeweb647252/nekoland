@@ -2175,3 +2175,27 @@ accept/read/flush 轮次不算空闲唤醒。
   `6d60268de91e1dc58266e6ee80eab438f47ceb2e40f35186773a5bb8ee086d81`；
   `/usr/bin/nekoland-session` sha256
   `cc3c1f62a3d49b9d67fff74af31c6b58e5b5e9f4e832a1846f966edec18de2ec`。
+
+## 性能 P-05 — 2026-12-10
+
+- KMS 主平面格式候选改为 `[Xrgb8888, Argb8888]`，全屏 `Xrgb8888`
+  客户端不再因为格式顺序被主平面拒绝。
+- `TtyOutput` 保存 primary plane 的 `scanout_formats`（按
+  `debug.linear_buffers` 过滤）；`DmabufFeedbackPair` 同时构建 render
+  feedback 和带 `TrancheFlags::Scanout` 的 scanout feedback，窗口首次
+  请求 feedback 时全屏 surface 拿到 scanout tranche，普通窗口拿到默认
+  render tranche。
+- 每帧 `deliver_frame` 用 `RenderElementStates` 对新 surface 调用
+  `send_dmabuf_feedback`；全屏窗口按 `select_dmabuf_feedback` 在 scanout
+  成功时保持 scanout feedback，失败时回退 render feedback。
+- R-RENDER-3：全屏、无动画（`scale == 1`、`alpha == 1`、无 offset）、
+  无合成器标题栏的窗口直接输出原始 `WaylandSurfaceRenderElement`，不包
+  缩放、位移、裁剪或圆角；其他窗口保持原路径。单测
+  `direct_scanout_requires_fullscreen_without_animation_or_server_frame`
+  覆盖这些条件。
+- 验证：`cargo fmt --check`、`cargo clippy -p nekoland --all-targets
+  -- -D warnings` 通过；`cargo test -p nekoland --test m3` 33 项通过。
+- 真机 KMS 直出/overlay 命中需要在 aarch64 平板上复测。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

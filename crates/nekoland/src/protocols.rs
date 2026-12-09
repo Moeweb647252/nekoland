@@ -19,7 +19,10 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
-        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        dmabuf::{
+            DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState,
+            ImportNotifier,
+        },
         drm_syncobj::{DrmSyncobjHandler, DrmSyncobjState},
         fifo::FifoManagerState,
         foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState},
@@ -387,10 +390,42 @@ pub struct Protocols {
     pub image_copy_capture: ImageCopyCaptureState,
     pub tablet_manager: TabletManagerState,
     pub dmabuf: Option<(DmabufState, DmabufGlobal)>,
+    pub dmabuf_feedback: Option<DmabufFeedbackPair>,
     pub drm_syncobj: Option<DrmSyncobjState>,
 }
 
+#[derive(Debug, Clone)]
+pub struct DmabufFeedbackPair {
+    pub render: DmabufFeedback,
+    pub scanout: DmabufFeedback,
+}
+
+impl DmabufFeedbackPair {
+    pub fn build(
+        main_device: libc::dev_t,
+        render_formats: impl IntoIterator<Item = smithay::backend::allocator::Format>,
+        scanout_device: libc::dev_t,
+        scanout_formats: impl IntoIterator<Item = smithay::backend::allocator::Format>,
+    ) -> Result<Self, std::io::Error> {
+        use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
+
+        let render_formats = render_formats.into_iter().collect::<Vec<_>>();
+        let builder = DmabufFeedbackBuilder::new(main_device, render_formats.iter().copied());
+        let render = builder.clone().build()?;
+        let scanout = builder
+            .add_preference_tranche(
+                scanout_device,
+                TrancheFlags::Scanout,
+                scanout_formats,
+                4u32..=6,
+            )
+            .build()?;
+        Ok(Self { render, scanout })
+    }
+}
+
 impl Protocols {
+    #[allow(clippy::too_many_lines)]
     pub fn new(dh: &DisplayHandle) -> Self {
         let primary_selection = PrimarySelectionState::new::<Nekoland>(dh);
         let data_control =
@@ -490,6 +525,7 @@ impl Protocols {
             ),
             tablet_manager: TabletManagerState::new::<Nekoland>(dh),
             dmabuf: None,
+            dmabuf_feedback: None,
             drm_syncobj: None,
         }
     }
@@ -516,6 +552,22 @@ impl DmabufHandler for Nekoland {
         } else {
             notifier.failed();
         }
+    }
+
+    fn new_surface_feedback(
+        &mut self,
+        surface: &WlSurface,
+        _global: &DmabufGlobal,
+    ) -> Option<DmabufFeedback> {
+        let feedback = self.proto.dmabuf_feedback.as_ref()?;
+        let entity = crate::runtime::surface_entity(surface)?;
+        self.shell
+            .world()
+            .get::<nekoland_shell::components::TargetStates>(entity)
+            .map(|states| states.fullscreen)
+            .is_some_and(|fullscreen| fullscreen)
+            .then(|| feedback.scanout.clone())
+            .or_else(|| Some(feedback.render.clone()))
     }
 }
 

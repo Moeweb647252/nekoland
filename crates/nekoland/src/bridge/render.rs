@@ -628,13 +628,16 @@ fn push_scene_window(
         ((outer_y + content_offset.y) * scale).round() as i32,
     ));
     let content_geometry = window_content_geometry(window, *rect, content_offset, outer_x, outer_y);
+    let fullscreen = direct_scanout_window(world, *window_entity, *visual);
     let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
         renderer,
         content_location,
         scale.into(),
         visual.alpha.clamp(0.0, 1.0) as f32,
     );
-    rendered.reverse();
+    if !fullscreen {
+        rendered.reverse();
+    }
     let origin = Point::<i32, Physical>::from((
         ((outer_x + rect.width * 0.5) * scale).round() as i32,
         ((outer_y + rect.height * 0.5) * scale).round() as i32,
@@ -642,18 +645,22 @@ fn push_scene_window(
     let corner_radius = clipped_surface.map_or([0.0; 4], |_| {
         window_corner_radius(world, *window_entity, content_geometry)
     });
-    push_window_content(
-        elements,
-        rendered,
-        *visual,
-        scale,
-        origin,
-        WindowContent {
-            geometry: content_geometry,
-            radius: corner_radius,
-            program: clipped_surface,
-        },
-    );
+    if fullscreen {
+        elements.extend(rendered.into_iter().map(NekoElement::from));
+    } else {
+        push_window_content(
+            elements,
+            rendered,
+            *visual,
+            scale,
+            origin,
+            WindowContent {
+                geometry: content_geometry,
+                radius: corner_radius,
+                program: clipped_surface,
+            },
+        );
+    }
     push_title_bar_overlay(
         elements,
         title_bars,
@@ -833,6 +840,18 @@ fn push_window_content(
     } else {
         elements.extend(rendered.into_iter().map(NekoElement::from));
     }
+}
+
+fn direct_scanout_window(world: &bevy_ecs::prelude::World, entity: Entity, visual: Visual) -> bool {
+    world
+        .get::<TargetStates>(entity)
+        .is_some_and(|states| states.fullscreen)
+        && (visual.scale - 1.0).abs() <= f64::EPSILON
+        && (visual.alpha - 1.0).abs() <= f64::EPSILON
+        && visual.offset == ShellPoint::ZERO
+        && world.get::<Decoration>(entity).is_none_or(|decoration| {
+            *decoration != Decoration::Server || world.get::<ParentWindow>(entity).is_some()
+        })
 }
 
 fn window_corner_radius(
@@ -1607,7 +1626,7 @@ fn deliver_frame(state: &mut Nekoland, delivery: FrameDelivery) -> anyhow::Resul
         .find(|(id, _)| *id == entity)
         .map(|(_, output)| output.clone())
         .ok_or_else(|| anyhow::anyhow!("missing output {output_name}"))?;
-    for (_, window, _, _, _) in windows {
+    for window in windows.iter().map(|(_, window, _, _, _)| window) {
         window.with_surfaces(|surface, surface_data| {
             smithay::desktop::utils::update_surface_primary_scanout_output(
                 surface,
@@ -1618,6 +1637,34 @@ fn deliver_frame(state: &mut Nekoland, delivery: FrameDelivery) -> anyhow::Resul
                 smithay::backend::renderer::element::default_primary_scanout_output_compare,
             );
         });
+    }
+    if let Some(feedback) = state.proto.dmabuf_feedback.as_ref() {
+        for (window_entity, window, _, _, _) in windows {
+            let is_fullscreen = |entity: Entity| {
+                state
+                    .shell
+                    .world()
+                    .get::<nekoland_shell::components::TargetStates>(entity)
+                    .is_some_and(|states| states.fullscreen)
+            };
+            let scanout_window = is_fullscreen(*window_entity);
+            window.send_dmabuf_feedback(
+                &smithay_output,
+                smithay::desktop::utils::surface_primary_scanout_output,
+                |surface, _| {
+                    if scanout_window {
+                        smithay::backend::renderer::element::utils::select_dmabuf_feedback(
+                            surface,
+                            states,
+                            &feedback.render,
+                            &feedback.scanout,
+                        )
+                    } else {
+                        &feedback.render
+                    }
+                },
+            );
+        }
     }
     let mut feedback = smithay::desktop::utils::OutputPresentationFeedback::new(&smithay_output);
     for (_, window, _, _, _) in windows {
@@ -2048,5 +2095,33 @@ mod tests {
             crate::cli::ClockKind::Manual,
             false
         ));
+    }
+
+    #[test]
+    fn direct_scanout_requires_fullscreen_without_animation_or_server_frame() {
+        use bevy_ecs::prelude::World;
+        use nekoland_shell::components::{Decoration, ParentWindow, TargetStates, Visual};
+
+        let mut world = World::new();
+        let window = world.spawn(TargetStates::default()).id();
+        assert!(!direct_scanout_window(&world, window, Visual::default()));
+
+        world.entity_mut(window).insert(TargetStates {
+            fullscreen: true,
+            ..TargetStates::default()
+        });
+        assert!(direct_scanout_window(&world, window, Visual::default()));
+
+        let animated = Visual {
+            scale: 0.9,
+            ..Visual::default()
+        };
+        assert!(!direct_scanout_window(&world, window, animated));
+
+        world.entity_mut(window).insert(Decoration::Server);
+        assert!(!direct_scanout_window(&world, window, Visual::default()));
+
+        world.entity_mut(window).insert(ParentWindow(window));
+        assert!(direct_scanout_window(&world, window, Visual::default()));
     }
 }
