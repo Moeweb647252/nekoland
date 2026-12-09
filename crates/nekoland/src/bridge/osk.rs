@@ -307,7 +307,7 @@ fn refresh_osk(state: &mut Nekoland, output: Entity, entity: Entity, input: &Osk
         }
     };
     if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.record_paint(paint_us, iteration);
+        surface.record_paint_result(paint_us, iteration);
         surface.rendered.dirty = false;
         surface.rendered.view_hash = Some(input.hash);
         surface.rendered.widgets = layout.widgets;
@@ -317,7 +317,7 @@ fn refresh_osk(state: &mut Nekoland, output: Entity, entity: Entity, input: &Osk
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
-        state.ui.request_redraw(entity);
+        state.ui.request_animation_redraw(entity);
     } else if repaint_delay != std::time::Duration::MAX {
         state.arm_timer_after(key, repaint_delay);
     } else {

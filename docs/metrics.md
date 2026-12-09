@@ -2111,10 +2111,19 @@ accept/read/flush 轮次不算空闲唤醒。
   WindowList 之外的 OSK 等）在无按键/触点按下时收到纯 `PointerMoved`
   直接丢弃，不标 `dirty`、不排队重画。按表面记录 `tracks_hover`
   （TopBar、TitleBar、Menu、WindowList 为真）和 `pointer_pressed`。
-- 验证：新增 `control_center_ignores_pointer_motion_without_press`，
-  打开控制中心后连续 20 次指针移动，`egui_paints` 中 ControlCenter
-  的重画数保持不变；`cargo clippy --workspace --all-targets
-  -- -D warnings` 通过。
+- 即使为了处理事件跑了 egui（例如悬停动画或菜单行输入），只要
+  tessellate 后的顶点/索引/纹理与上次完全一致，`paint_surface` 就跳过
+  FBO 绘制并保留旧 `ElementId`。指纹按 mesh 顶点、索引、clip_rect 和
+  texture id 计算；含 paint callback 的帧一律视为不同。
+- 顺带修了两处空闲重画：零延迟 egui 重画请求现在会置 `dirty`，悬停
+  动画不会停在首帧；egui 光标闪烁关闭，Launchpad 打开后自动聚焦搜索
+  框不会再每 0.5 秒唤醒一次。
+- 验证：`control_center_ignores_pointer_motion_without_press`（20 次
+  指针移动，ControlCenter 重画数不变）和
+  `identical_top_bar_hover_frame_skips_the_fbo_paint`（悬停动画稳定后
+  1 px 移动，TopBar 重画数不变）通过；`closing_menu_stays_rendered_during_its_fade`
+  与 `top_bar_pointer_keyboard_and_outside_click_follow_menu_rules` 通过；
+  `cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

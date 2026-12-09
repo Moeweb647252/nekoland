@@ -338,7 +338,7 @@ fn refresh_control_center_texture(
         let Some(panel) = runtime.ui.surface_mut(entity) else {
             return;
         };
-        panel.record_paint(paint_us, iteration);
+        panel.record_paint_result(paint_us, iteration);
         panel.rendered.dirty = false;
         panel.rendered.view_hash = Some(input.view_hash);
         panel.rendered.widgets = layout.widgets;
@@ -348,7 +348,7 @@ fn refresh_control_center_texture(
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
-        state.ui.request_redraw(entity);
+        state.ui.request_animation_redraw(entity);
     } else if repaint_delay != std::time::Duration::MAX {
         state.arm_timer_after(key, repaint_delay);
     } else {

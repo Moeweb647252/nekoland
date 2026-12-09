@@ -45,6 +45,10 @@ pub struct UiTouch {
 pub struct RenderedSurface {
     pub dirty: bool,
     pub view_hash: Option<u64>,
+    /// Fingerprint of the recently painted tessellated output. When the
+    /// next frame's primitives and texture deltas are identical, the GPU
+    /// paint and the `ElementId` change are skipped (13 R-PERF-4).
+    pub paint_hash: Option<u64>,
     pub widgets: Vec<nekoland_ui::Widget>,
     pub repaints: u64,
     pub paint_us_total: u64,
@@ -77,6 +81,7 @@ impl Default for RenderedSurface {
         Self {
             dirty: true,
             view_hash: None,
+            paint_hash: None,
             widgets: Vec::new(),
             repaints: 0,
             paint_us_total: 0,
@@ -164,6 +169,70 @@ impl SurfaceRuntime {
         self.rendered.paint_us_max = self.rendered.paint_us_max.max(elapsed_us);
         self.rendered.last_repaint_iteration = iteration;
     }
+
+    /// Record a `paint_surface` result: `Some(us)` means the FBO was painted,
+    /// `None` means the exact same primitives were already there.
+    pub fn record_paint_result(&mut self, elapsed_us: Option<u64>, iteration: u64) {
+        if let Some(elapsed_us) = elapsed_us {
+            self.record_paint(elapsed_us, iteration);
+        }
+    }
+}
+
+/// Exact fingerprint of a tessellated egui frame. It hashes the generated
+/// vertex/index data and texture bindings rather than higher-level `Shape`
+/// values, so a hit proves the raster result is byte-identical (13 R-PERF-4).
+fn paint_fingerprint(
+    primitives: &[egui::ClippedPrimitive],
+    _textures: &egui::TexturesDelta,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    primitives.len().hash(&mut hasher);
+    for primitive in primitives {
+        let (min_x, min_y, max_x, max_y) = (
+            primitive.clip_rect.min.x,
+            primitive.clip_rect.min.y,
+            primitive.clip_rect.max.x,
+            primitive.clip_rect.max.y,
+        );
+        min_x.to_bits().hash(&mut hasher);
+        min_y.to_bits().hash(&mut hasher);
+        max_x.to_bits().hash(&mut hasher);
+        max_y.to_bits().hash(&mut hasher);
+        match &primitive.primitive {
+            egui::epaint::Primitive::Mesh(mesh) => {
+                mesh.indices.hash(&mut hasher);
+                for vertex in &mesh.vertices {
+                    vertex.pos.x.to_bits().hash(&mut hasher);
+                    vertex.pos.y.to_bits().hash(&mut hasher);
+                    vertex.uv.x.to_bits().hash(&mut hasher);
+                    vertex.uv.y.to_bits().hash(&mut hasher);
+                    (
+                        vertex.color.r(),
+                        vertex.color.g(),
+                        vertex.color.b(),
+                        vertex.color.a(),
+                    )
+                        .hash(&mut hasher);
+                }
+                match mesh.texture_id {
+                    egui::TextureId::Managed(id) => {
+                        0u8.hash(&mut hasher);
+                        id.hash(&mut hasher);
+                    }
+                    egui::TextureId::User(id) => {
+                        1u8.hash(&mut hasher);
+                        id.hash(&mut hasher);
+                    }
+                }
+            }
+            // Raw callbacks do their own drawing; a std hasher cannot
+            // introspect them, so always treat a callback frame as unique.
+            egui::epaint::Primitive::Callback(_) => return u64::MAX,
+        }
+    }
+    hasher.finish()
 }
 
 pub struct UiRuntime {
@@ -414,12 +483,22 @@ impl UiRuntime {
         pixels_per_point: f32,
         primitives: &[egui::ClippedPrimitive],
         textures: &mut egui::TexturesDelta,
-    ) -> anyhow::Result<u64> {
+    ) -> anyhow::Result<Option<u64>> {
         let output = self
             .surfaces
             .get(&entity)
             .map(|surface| surface.output)
             .ok_or_else(|| anyhow::anyhow!("unknown UI surface"))?;
+        let paint_hash = paint_fingerprint(primitives, textures);
+        if textures.is_empty()
+            && self.surfaces.get(&entity).is_some_and(|surface| {
+                surface.texture.texture().is_some()
+                    && surface.rendered.physical_size == size
+                    && surface.rendered.paint_hash == Some(paint_hash)
+            })
+        {
+            return Ok(None);
+        }
         let start = std::time::Instant::now();
         let (surface, ui) = self
             .surfaces
@@ -436,7 +515,10 @@ impl UiRuntime {
             textures,
         )?;
         surface.rendered.texture_size = surface.texture.size();
-        Ok(start.elapsed().as_micros().min(u64::MAX as u128) as u64)
+        surface.rendered.paint_hash = Some(paint_hash);
+        Ok(Some(
+            start.elapsed().as_micros().min(u64::MAX as u128) as u64
+        ))
     }
 
     pub fn queue_events(
@@ -486,6 +568,15 @@ impl UiRuntime {
 
     pub fn request_redraw(&mut self, entity: Entity) {
         if let Some(surface) = self.surfaces.get_mut(&entity) {
+            surface.pending_redraw = true;
+        }
+    }
+
+    /// Zero-delay egui repaints are animation frames: rerun egui next round.
+    /// Finite delays already re-enter through the `UiRepaint` timer.
+    pub fn request_animation_redraw(&mut self, entity: Entity) {
+        if let Some(surface) = self.surfaces.get_mut(&entity) {
+            surface.rendered.dirty = true;
             surface.pending_redraw = true;
         }
     }

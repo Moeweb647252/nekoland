@@ -118,9 +118,7 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
     let now = state.clock_now();
     let iteration = state.debug.stats.loop_iterations;
     let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
+        surface.rendered.dirty || surface.rendered.view_hash != Some(input.hash)
     });
     if !dirty {
         return;
@@ -181,7 +179,7 @@ fn refresh_launchpad(state: &mut Nekoland, output: Entity, entity: Entity, input
         }
     };
     if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.record_paint(paint_us, iteration);
+        surface.record_paint_result(paint_us, iteration);
         surface.rendered.dirty = false;
         surface.rendered.view_hash = Some(input.hash);
         surface.rendered.widgets = layout.widgets;

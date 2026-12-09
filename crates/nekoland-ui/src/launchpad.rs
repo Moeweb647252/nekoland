@@ -119,7 +119,10 @@ pub fn paint_launchpad(
             .background_color(Color32::TRANSPARENT)
             .font(FontId::proportional(metrics.bar_font + 1.0)),
     );
-    if state.focus_search {
+    // Focus the search box once so typing works right after opening. The theme
+    // disables the caret blink (13 R-PERF-4), so an idle focused box schedules
+    // no repaint; avoid re-requesting focus once it is held.
+    if state.focus_search && !edit.has_focus() && state.query.is_empty() {
         edit.request_focus();
     }
     widgets.push(Widget {

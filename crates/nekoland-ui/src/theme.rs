@@ -254,6 +254,9 @@ pub(crate) fn visuals(theme: Theme, density: Density) -> egui::Visuals {
     v.widgets.active.fg_stroke = Stroke::new(1.0, theme.text);
     v.selection.bg_fill = theme.accent;
     v.selection.stroke = Stroke::new(1.0, theme.contrast_text());
+    // An idle focused text field must not schedule repaints just to blink the
+    // caret: a compositor UI has no animation budget while nothing changes.
+    v.text_cursor.blink = false;
     let _ = density;
     v
 }

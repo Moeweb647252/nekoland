@@ -333,6 +333,46 @@ fn control_center_ignores_pointer_motion_without_press() {
 }
 
 #[test]
+fn identical_top_bar_hover_frame_skips_the_fbo_paint() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["action"].as_str() == Some("system"))
+        })
+    });
+    let system = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["action"].as_str() == Some("system"))
+        .unwrap();
+    let rect = &system["rect"];
+    let x = rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() / 2.0;
+    let y = rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() / 2.0;
+    pointer(&compositor, nekoland_ipc::PointerCommand::Motion { x, y });
+    // Let the hover animation settle so the next frame has the same shapes.
+    for _ in 0..20 {
+        compositor.clock_advance(16).unwrap();
+    }
+    let settled = compositor.dump().unwrap();
+    let before = egui_paint_count(&settled, "TopBar").expect("top bar paint count");
+    pointer(
+        &compositor,
+        nekoland_ipc::PointerCommand::Motion { x: x + 1.0, y },
+    );
+    compositor.clock_advance(16).unwrap();
+    let after = compositor.dump().unwrap();
+    assert_eq!(
+        egui_paint_count(&after, "TopBar"),
+        Some(before),
+        "an identical top bar frame repainted the FBO: {after:#?}"
+    );
+}
+
+#[test]
 fn clock_opens_notification_center_and_touch_reaches_its_controls() {
     let compositor = common::Compositor::start(&[]).unwrap();
     let dump = wait_for_json(&compositor, |dump| {

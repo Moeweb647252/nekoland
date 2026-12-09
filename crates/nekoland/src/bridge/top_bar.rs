@@ -408,7 +408,9 @@ fn refresh_top_bar_texture(
         let Some(bar) = runtime.ui.surface_mut(entity) else {
             return;
         };
-        bar.record_paint(paint_us, iteration);
+        if let Some(paint_us) = paint_us {
+            bar.record_paint(paint_us, iteration);
+        }
         bar.rendered.dirty = false;
         bar.rendered.view_hash = Some(input.view_hash);
         bar.rendered.widgets = layout.widgets;
@@ -421,7 +423,7 @@ fn refresh_top_bar_texture(
     }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
     if repaint_delay.is_zero() {
-        state.ui.request_redraw(entity);
+        state.ui.request_animation_redraw(entity);
     } else if repaint_delay != std::time::Duration::MAX {
         state.arm_timer_after(key, repaint_delay);
     } else {
