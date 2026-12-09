@@ -150,6 +150,7 @@ pub struct UiRuntime {
     pub lock_buffer: SolidColorBuffer,
     pub cursor_texture: Option<crate::bridge::cursor::CursorTextureCache>,
     app_names: HashMap<String, String>,
+    text_cache_limit_mb: u32,
     outputs: HashMap<Entity, OutputUi>,
     virtual_pads: HashMap<Entity, crate::virtual_pad_shader::VirtualPadOutputRenderState>,
     surfaces: HashMap<Entity, SurfaceRuntime>,
@@ -170,6 +171,7 @@ impl Default for UiRuntime {
             lock_buffer: SolidColorBuffer::new((1, 1), Color32F::new(0.0, 0.0, 0.0, 1.0)),
             cursor_texture: None,
             app_names: HashMap::new(),
+            text_cache_limit_mb: nekoland_config::DebugConfig::default().text_cache_mb,
             outputs: HashMap::new(),
             virtual_pads: HashMap::new(),
             surfaces: HashMap::new(),
@@ -186,6 +188,17 @@ impl UiRuntime {
         self.cache.set_limit_mb(icon_limit_mb);
     }
 
+    pub fn set_text_cache_limit_mb(&mut self, text_limit_mb: u32) {
+        self.text_cache_limit_mb = text_limit_mb;
+        for output in self.outputs.values_mut() {
+            output.set_text_cache_limit_mb(text_limit_mb);
+        }
+    }
+
+    pub fn text_cache_limit_mb(&self) -> u32 {
+        self.text_cache_limit_mb
+    }
+
     pub fn ensure_surface(
         &mut self,
         world: &bevy_ecs::prelude::World,
@@ -195,7 +208,7 @@ impl UiRuntime {
     ) -> anyhow::Result<Option<Entity>> {
         if let std::collections::hash_map::Entry::Vacant(entry) = self.outputs.entry(output) {
             let painter = UiPainter::new(renderer)?;
-            let mut ui = OutputUi::new(painter);
+            let mut ui = OutputUi::new(painter, self.text_cache_limit_mb);
             ui.set_fonts(self.fonts.clone());
             entry.insert(ui);
         }

@@ -17,6 +17,24 @@ pub struct PaintResult {
     pub widgets: Vec<nekoland_ui::Widget>,
 }
 
+pub const MAX_UI_ATLAS_SIDE: usize = 2048;
+
+/// Clamp `egui`'s `max_texture_side` to avoid 16K-wide RGBA font atlases on
+/// UMA GPUs (spec 13 R-PERF-6), honoring `debug.text_cache_mb`.
+pub(crate) fn clamp_ui_atlas_side(gl_max: usize, text_cache_mb: u32) -> usize {
+    let gl_capped = gl_max.clamp(512, MAX_UI_ATLAS_SIDE);
+    if text_cache_mb == 0 {
+        return gl_capped;
+    }
+    // Budget for CPU + GPU UMA copies at up to 512 px height (4 B/px * 2 copies):
+    // side * 512 * 4 * 2 = side * 4096 bytes => side <= text_cache_mb * 256.
+    let budget_side = (usize::try_from(text_cache_mb).unwrap_or(usize::MAX))
+        .saturating_mul(256)
+        .clamp(512, MAX_UI_ATLAS_SIDE);
+    let pow2 = 1usize << (usize::BITS - 1 - budget_side.leading_zeros());
+    gl_capped.min(pow2.max(512))
+}
+
 pub struct OutputUi {
     ctx: egui::Context,
     painter: Option<UiPainter>,
@@ -27,12 +45,14 @@ pub struct OutputUi {
     density: Density,
     theme: nekoland_ui::Theme,
     time: f64,
+    gl_max_texture_side: usize,
     max_texture_side: usize,
 }
 
 impl OutputUi {
-    pub fn new(painter: UiPainter) -> Self {
-        let max_texture_side = painter.max_texture_side().max(512);
+    pub fn new(painter: UiPainter, text_cache_mb: u32) -> Self {
+        let gl_max_texture_side = painter.max_texture_side().max(512);
+        let max_texture_side = clamp_ui_atlas_side(gl_max_texture_side, text_cache_mb);
         Self {
             ctx: egui::Context::default(),
             painter: Some(painter),
@@ -43,8 +63,17 @@ impl OutputUi {
             density: Density::Compact,
             theme: nekoland_ui::Theme::resolve(&Default::default(), true),
             time: 0.0,
+            gl_max_texture_side,
             max_texture_side,
         }
+    }
+
+    pub fn set_text_cache_limit_mb(&mut self, text_cache_mb: u32) {
+        self.max_texture_side = clamp_ui_atlas_side(self.gl_max_texture_side, text_cache_mb);
+    }
+
+    pub fn max_texture_side(&self) -> usize {
+        self.max_texture_side
     }
 
     pub fn context(&self) -> &egui::Context {
@@ -67,7 +96,8 @@ impl OutputUi {
             density: Density::Compact,
             theme: nekoland_ui::Theme::resolve(&Default::default(), true),
             time: 0.0,
-            max_texture_side: 2048,
+            gl_max_texture_side: MAX_UI_ATLAS_SIDE,
+            max_texture_side: MAX_UI_ATLAS_SIDE,
         }
     }
 
@@ -673,5 +703,15 @@ mod tests {
         paint.textures_delta.clear();
         assert_eq!(output.ctx.theme(), egui::Theme::Light);
         assert!(!output.ctx.style_of(egui::Theme::Light).visuals.dark_mode);
+    }
+
+    #[test]
+    fn ui_atlas_side_is_clamped_for_large_gpu_limits_and_text_cache_budget() {
+        assert_eq!(clamp_ui_atlas_side(16_384, 8), 2048);
+        assert_eq!(clamp_ui_atlas_side(16_384, 32), 2048);
+        assert_eq!(clamp_ui_atlas_side(16_384, 4), 1024);
+        assert_eq!(clamp_ui_atlas_side(16_384, 2), 512);
+        assert_eq!(clamp_ui_atlas_side(1024, 8), 1024);
+        assert_eq!(clamp_ui_atlas_side(256, 8), 512);
     }
 }

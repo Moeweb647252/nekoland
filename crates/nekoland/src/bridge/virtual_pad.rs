@@ -188,7 +188,7 @@ fn ensure_atlas_baked(
     let renderer = backend.renderer();
     if runtime.ui.output_ui(output).is_none() {
         let painter = UiPainter::new(renderer).ok()?;
-        let mut ui = OutputUi::new(painter);
+        let mut ui = OutputUi::new(painter, runtime.ui.text_cache_limit_mb());
         ui.set_fonts(runtime.ui.fonts.clone());
         runtime.ui.insert_output_ui(output, ui);
     }
