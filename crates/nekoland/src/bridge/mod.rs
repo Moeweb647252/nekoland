@@ -238,6 +238,7 @@ struct CachedImage {
     rgba: Option<Vec<u8>>,
     last_used: u64,
     element_id: ElementId,
+    opaque: bool,
 }
 
 impl UiRenderCache {
@@ -282,6 +283,7 @@ impl UiRenderCache {
                 rgba: Some(image.rgba),
                 last_used: 0,
                 element_id: ElementId::new(),
+                opaque: false,
             },
         );
         self.evict_luma_unless_referenced(&key_for_luma);
@@ -334,6 +336,7 @@ impl UiRenderCache {
                 rgba: Some(image.rgba),
                 last_used: 0,
                 element_id: ElementId::new(),
+                opaque: true,
             },
         );
         true

@@ -2076,3 +2076,31 @@ accept/read/flush 轮次不算空闲唤醒。
   会复用同一 fd 并重新拉起 satellite，`running` 回到 true。
 - 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets
   -- -D warnings` 通过；M6 三个 Xwayland 测试通过。
+
+## 性能 P-03 — 2026-12-09
+
+- P-03 紧凑离屏纹理：OSK 的 `SurfaceKind::Osk` 纹理改按可见内容包围盒
+  分配（键盘、`form_options`、alternate 候选条并集，四边各留 2 px）。
+  headless 640×480 浮动形态实测 `pixels = 512×224`，占屏幕面积 37%，
+  低于 spec 13 R-PERF-3 的 50% 上限；停靠/分离形态同样只覆盖键盘区域。
+  电源对话框纹理等于 `power_dialog_panel` 尺寸，全屏压暗由 1×1
+  `SolidColorBuffer` 承担。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets
+  -- -D warnings`、`cargo test --workspace -- --test-threads=1` 全绿；
+  查看 `osk-docked.png`、`osk-split.png`，字形、间距和按键命中正常。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-04 — 2026-12-09
+
+- 不透明声明：普通壁纸与满不透明度模糊壁纸以 `Xbgr8888` 导入，或显式
+  声明全尺寸 `opaque_regions`；Launchpad 完全不透明覆盖时跳过底层壁纸、
+  Background layer、窗口与 snap preview 的构建。窗口列表仍保留缩略图
+  构建（overview 需要）。
+- 验证：`cargo test -p nekoland --lib bridge::ui_texture`、M3 overview
+  截图与 M5 Launchpad 测试全绿；查看 `overview-round.png`，壁纸、缩略图
+  圆角与窗口列表渲染正常。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

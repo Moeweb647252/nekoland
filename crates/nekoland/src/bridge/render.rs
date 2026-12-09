@@ -32,6 +32,16 @@ struct FrameVisuals {
     locked: bool,
     has_modal: bool,
     snapshot: Option<(GlesTexture, ElementId, Duration)>,
+    /// Which full-screen overlay owns the blur layer, if any. The blur
+    /// wallpaper is opaque only while that overlay fully covers the output
+    /// (13 R-PERF-3).
+    overlay: Option<Overlay>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Overlay {
+    Launchpad,
+    WindowList,
 }
 
 struct PreparedFrame {
@@ -85,26 +95,35 @@ fn build_frame_elements(
     ui: UiLayers,
     elements: &mut Vec<NekoElement>,
 ) {
+    let launchpad_opaque = visuals
+        .overlay
+        .is_some_and(|overlay| overlay == Overlay::Launchpad)
+        && visuals
+            .overlay
+            .and_then(|overlay| overlay_opacity(state, visuals.output, overlay))
+            .is_some_and(|opacity| opacity >= 1.0);
     if !visuals.locked {
         elements.extend(wallpaper_elements(
             state,
             visuals.display_size,
             visuals.scale,
         ));
-        push_layer_group(
-            elements,
-            state,
-            &visuals.layers,
-            visuals.scale,
-            LayerGroup::Background,
-        );
-        push_scene_windows(elements, state, visuals, title_bars);
-        push_snap_preview(elements, state, visuals);
+        if !launchpad_opaque {
+            push_layer_group(
+                elements,
+                state,
+                &visuals.layers,
+                visuals.scale,
+                LayerGroup::Background,
+            );
+            push_scene_windows(elements, state, visuals, title_bars);
+            push_snap_preview(elements, state, visuals);
+        }
         if !ui.window_list.is_empty() {
             elements.extend(blurred_wallpaper_element(
                 state,
-                visuals.display_size,
-                visuals.scale,
+                visuals,
+                Overlay::WindowList,
             ));
             elements.extend(ui.window_list);
         }
@@ -119,8 +138,8 @@ fn build_frame_elements(
         if !ui.launchpad.is_empty() {
             elements.extend(blurred_wallpaper_element(
                 state,
-                visuals.display_size,
-                visuals.scale,
+                visuals,
+                Overlay::Launchpad,
             ));
             elements.extend(ui.launchpad);
         }
@@ -190,13 +209,12 @@ fn wallpaper_elements(
         return Vec::new();
     };
     vec![NekoElement::UiTexture(
-        super::ui_texture::ui_surface_element(
+        super::ui_texture::ui_opaque_surface_element(
             element_id,
             state.backend.renderer_ref().context_id(),
             texture,
             ShellRect::new(0.0, 0.0, display_size.width, display_size.height),
             scale,
-            1.0,
             Transform::Normal,
         ),
     )]
@@ -204,9 +222,11 @@ fn wallpaper_elements(
 
 fn blurred_wallpaper_element(
     state: &mut Nekoland,
-    display_size: ShellSize,
-    scale: f64,
+    visuals: &FrameVisuals,
+    overlay: Overlay,
 ) -> Vec<NekoElement> {
+    let display_size = visuals.display_size;
+    let scale = visuals.scale;
     let base = state
         .shell
         .world()
@@ -224,17 +244,64 @@ fn blurred_wallpaper_element(
     let Some((texture, element_id)) = cached_image_texture(state, &path, width, height) else {
         return Vec::new();
     };
-    vec![NekoElement::UiTexture(
+    let dest = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
+    let context_id = state.backend.renderer_ref().context_id();
+    let opacity = overlay_opacity(state, visuals.output, overlay).unwrap_or(0.0);
+    let element = if opacity >= 1.0 {
+        super::ui_texture::ui_opaque_surface_element(
+            element_id,
+            context_id,
+            texture,
+            dest,
+            scale,
+            Transform::Normal,
+        )
+    } else {
         super::ui_texture::ui_surface_element(
             element_id,
-            state.backend.renderer_ref().context_id(),
+            context_id,
             texture,
-            ShellRect::new(0.0, 0.0, display_size.width, display_size.height),
+            dest,
             scale,
-            1.0,
+            opacity,
             Transform::Normal,
-        ),
-    )]
+        )
+    };
+    vec![NekoElement::UiTexture(element)]
+}
+
+fn overlay_opacity(state: &Nekoland, output: Entity, overlay: Overlay) -> Option<f32> {
+    use nekoland_shell::ui::{SurfaceKind, UiComposite};
+    let world = state.shell.world();
+    let entity = world
+        .try_query::<(Entity, &nekoland_shell::ui::UiSurface)>()
+        .and_then(|mut query| {
+            query
+                .iter(world)
+                .find(|(_, surface)| {
+                    surface.output == output
+                        && match overlay {
+                            Overlay::Launchpad => surface.kind == SurfaceKind::Launchpad,
+                            Overlay::WindowList => surface.kind == SurfaceKind::WindowList,
+                        }
+                })
+                .map(|(entity, _)| entity)
+        })?;
+    Some(UiComposite::of(world, entity).opacity.0.clamp(0.0, 1.0))
+}
+
+fn overlay_owner(state: &Nekoland) -> Option<Overlay> {
+    let world = state.shell.world();
+    let launchpad = world
+        .get_resource::<nekoland_shell::apps::Launchpad>()
+        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0);
+    if launchpad {
+        return Some(Overlay::Launchpad);
+    }
+    let window_list = world
+        .get_resource::<nekoland_shell::components::WindowListState>()
+        .is_some_and(|list| list.open || list.motion.position() > 0.0);
+    window_list.then_some(Overlay::WindowList)
 }
 
 fn cached_image_texture(
@@ -250,13 +317,18 @@ fn cached_image_texture(
     if image.texture.is_none()
         && let Some(rgba) = image.rgba.as_deref()
     {
+        let format = if image.opaque {
+            Fourcc::Xbgr8888
+        } else {
+            Fourcc::Abgr8888
+        };
         let (image_width, image_height) = (image.width, image.height);
         image.texture = state
             .backend
             .renderer()
             .import_memory(
                 rgba,
-                Fourcc::Abgr8888,
+                format,
                 Size::<i32, smithay::utils::Buffer>::from((
                     image_width as i32,
                     image_height as i32,
@@ -1016,6 +1088,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let time = frame_clock_now(state, entity);
     let start = std::time::Instant::now();
     let waiting_for_frame = output_waiting_for_frame(state, entity, &windows, locked);
+    let overlay = overlay_owner(state);
     let visuals = FrameVisuals {
         output: entity,
         windows,
@@ -1026,6 +1099,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
         locked,
         has_modal,
         snapshot,
+        overlay,
     };
     let mut elements = state
         .outputs

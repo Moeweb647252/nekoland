@@ -20,7 +20,7 @@ use smithay::{
         element::{Id, Kind, texture::TextureRenderElement, utils::RescaleRenderElement},
         gles::GlesTexture,
     },
-    utils::{Logical, Physical, Point, Scale, Size, Transform},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
 pub(crate) type UiTextureElement = RescaleRenderElement<TextureRenderElement<GlesTexture>>;
@@ -44,6 +44,35 @@ pub(crate) fn ui_surface_element(
         output_scale,
         alpha,
         transform,
+        None,
+        Kind::Unspecified,
+    )
+}
+
+/// Composite an opaque compositor texture (wallpaper or fully opaque panel)
+/// and declare its whole surface as opaque so damage tracking can skip
+/// blending and occluded content (13 R-PERF-3).
+pub(crate) fn ui_opaque_surface_element(
+    id: Id,
+    context_id: ContextId<GlesTexture>,
+    texture: GlesTexture,
+    dest: nekoland_shell::geometry::Rect,
+    output_scale: f64,
+    transform: Transform,
+) -> UiTextureElement {
+    let opaque = Rectangle::from_size(Size::<i32, Buffer>::from((
+        texture.size().w.max(1),
+        texture.size().h.max(1),
+    )));
+    composited_texture(
+        id,
+        context_id,
+        texture,
+        dest,
+        output_scale,
+        1.0,
+        transform,
+        Some(vec![opaque]),
         Kind::Unspecified,
     )
 }
@@ -65,6 +94,7 @@ pub(crate) fn ui_cursor_element(
         output_scale,
         1.0,
         Transform::Normal,
+        None,
         Kind::Cursor,
     )
 }
@@ -132,6 +162,7 @@ fn composited_texture<T: Texture>(
     output_scale: f64,
     alpha: f32,
     transform: Transform,
+    opaque_regions: Option<Vec<Rectangle<i32, Buffer>>>,
     kind: Kind,
 ) -> RescaleRenderElement<TextureRenderElement<T>> {
     let texture_size = texture.size();
@@ -153,7 +184,7 @@ fn composited_texture<T: Texture>(
         Some(alpha),
         None,
         Some(inner_size),
-        None,
+        opaque_regions,
         kind,
     );
     let scale = Scale::<f64>::from((
@@ -263,6 +294,7 @@ mod tests {
                 output_scale,
                 1.0,
                 Transform::Flipped180,
+                None,
                 Kind::Unspecified,
             );
             let geometry = element.geometry(Scale::from(output_scale));
@@ -381,8 +413,47 @@ mod tests {
             1.5,
             1.0,
             Transform::Normal,
+            None,
             Kind::Cursor,
         );
         assert_eq!(element.kind(), Kind::Cursor);
+    }
+
+    #[test]
+    fn opaque_wallpaper_covers_the_whole_output_physical_rect() {
+        let texture = FakeTexture {
+            width: 1920,
+            height: 1080,
+        };
+        let opaque = Rectangle::from_size(Size::<i32, Buffer>::from((
+            texture.width as i32,
+            texture.height as i32,
+        )));
+        let element = composited_texture(
+            Id::new(),
+            ContextId::<FakeTexture>::new(),
+            texture.clone(),
+            nekoland_shell::geometry::Rect::new(0.0, 0.0, 1280.0, 720.0),
+            1.5,
+            1.0,
+            Transform::Normal,
+            Some(vec![opaque]),
+            Kind::Unspecified,
+        );
+        let opaque = element.opaque_regions(Scale::from(1.5));
+        assert_eq!(
+            opaque.into_iter().collect::<Vec<_>>(),
+            vec![Rectangle::new(
+                Point::<i32, Physical>::from((0, 0)),
+                Size::<i32, Physical>::from((1920, 1080)),
+            )],
+        );
+        assert_eq!(
+            element.geometry(Scale::from(1.5)),
+            Rectangle::new(
+                Point::<i32, Physical>::from((0, 0)),
+                Size::<i32, Physical>::from((1920, 1080)),
+            )
+        );
     }
 }
