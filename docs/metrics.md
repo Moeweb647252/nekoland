@@ -1119,6 +1119,33 @@ accept/read/flush 轮次不算空闲唤醒。
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
+## 性能 P-21 — 2026-12-10
+
+- `.desktop` 扫描移入 `loader` 线程：启动时紧随字体加载发出一次
+  `ScanApps`，inotify 防抖与配置重载也只发请求；主线程收到的
+  `LoaderEvent::Apps` 直接投递 `AppListMsg`。启动路径不再同步调用
+  `apps::scan_prepared`。
+- 图标查找改为 `IconIndex`：每个主题/尺寸/分类目录各 `read_dir` 一次，
+  `/usr/share/pixmaps` 单独扫描；主题优先、尺寸优先、
+  `svg > png > xpm` 的优先级由插入顺序保持。`TryExec` 的 `PATH`
+  目录在整次扫描中只解析一次。
+- 顶栏应用名优先查 `AppList` 内存索引；未命中回退到 `app_id`，渲染线程
+  不再 `read_to_string` 读 `.desktop`。
+- `AppEntry` 扫描时生成小写 `search_haystack`；Launchpad 每帧只归一化
+  一次查询串，逐应用/逐关键词不再分配小写 `String`。
+- 内置 SVG 只保留 `nekoland-ui::icons` 一份；`IconCache` 将尺寸量化到
+  4 px 档位，并在字体加载后预热常用顶栏/控制中心/OSK 图标。
+- 启动环境发布在 `Type=notify` 下并发启动 `systemctl --user
+  import-environment` 与 `dbus-update-activation-environment`，统一等待
+  两者后才发 `READY=1`；`systemctl unset-environment DISPLAY` 不参与
+  READY 门槛，保持异步派发。
+- 验证：`cargo fmt --check`、`cargo clippy -p nekoland -p nekoland-shell
+  -p nekoland-ui --all-targets -- -D warnings` 通过；`nekoland-shell`
+  270 项、`nekoland` lib 76 项、`m4` 9 项、`m5` 32 项、`m6` 14 项全绿。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
 ### 真机部署 — 2026-12-09 窗口列表 / Launchpad
 
 - 部署方式：沿用 spec 09 §9 的 `greetd` → `/usr/bin/nekoland-session` →
