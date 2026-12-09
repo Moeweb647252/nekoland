@@ -2354,3 +2354,33 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 性能 P-12 — 2026-12-10
+
+- 系统总线信号改为 5 条精确 match rule：UPower
+  `path=/org/freedesktop/UPower/devices/DisplayDevice` + `arg0` 接口、
+  NetworkManager `sender`/`arg0namespace`、BlueZ Properties、BlueZ
+  `ObjectManager`、SensorProxy `path` + `arg0`；不再订阅全系统
+  `org.freedesktop.DBus.Properties`。
+- `dbus` 线程仍是单线程、单 zbus runtime，但 `DbusRequest` 路由到
+  `run_session` 与 `run_system` 两个并发 async task；Fcitx5/通知与
+  NM/BlueZ/传感器/`wpctl` 不再共享串行队列。`SetStatusSubscriptions(false)`
+  丢弃系统信号流，唤醒时重建并刷新状态。
+- 网络刷新拆为摘要（`WirelessEnabled` + active AP）与
+  `GetAllAccessPoints` 枚举；启动/唤醒保留全量，NM `PropertiesChanged`
+  只刷摘要，`ScanWifi` 和打开 Wi-Fi 菜单才枚举 AP。状态事件经
+  `StatusCache` 去重后才送入 calloop，避免相同状态重复唤醒主循环。
+- `/sys/class/backlight` 设备路径与 `max_brightness` 用 `OnceLock`
+  缓存，仅亮度值实时读取；`backlight_device_in` 新增 firmware >
+  platform > raw 排序单测。`wpctl` 去掉 10 ms `try_wait` 轮询，
+  改为等待线程 + 超时 kill。
+- 锁屏回归：熄屏提前返回仍会调用 `confirm_lock_after_render`，保留
+  “等首帧确认后才 `locked`”语义；`m5` 锁屏测试通过。
+- 验证：`cargo fmt --check`、`cargo clippy -p nekoland -p nekoland-shell
+  --all-targets -- -D warnings` 通过；`cargo test -p nekoland-shell
+  --lib` 269 项、`cargo test -p nekoland --lib -- --test-threads=1`
+  75 项、`cargo test -p nekoland --test m4 -- --test-threads=1` 9 项、
+  `m5` 32 项、`m6` 14 项全绿。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

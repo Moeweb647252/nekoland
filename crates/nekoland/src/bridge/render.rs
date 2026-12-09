@@ -1715,6 +1715,7 @@ pub(crate) fn render_output_inner(
         .is_none_or(|power| power.0 != PowerLevel::Off);
     if !power_on {
         reset_redraw(state, entity);
+        confirm_lock_after_render(state, entity, state.lock.pending.is_some());
         return Ok(false);
     }
     let Some(frame) = prepare_frame(state, entity)? else {

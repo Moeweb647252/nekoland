@@ -99,6 +99,7 @@ pub enum DbusRequest {
     SetBluetooth(bool),
     ToggleMute,
     ScanWifi,
+    SetWifiListVisible(bool),
     ConnectWifi {
         ssid: String,
         password: Option<String>,

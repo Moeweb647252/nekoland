@@ -387,6 +387,7 @@ fn handle_panel_actions(
         );
         if kind == TopBarMenuKind::Wifi {
             ops.push(Op::Dbus(DbusRequest::ScanWifi));
+            ops.push(Op::Dbus(DbusRequest::SetWifiListVisible(true)));
         }
         return true;
     }
@@ -410,6 +411,7 @@ fn handle_panel_actions(
         menu,
         osk,
         status,
+        ops,
         stages,
         window_states,
         windows,
@@ -566,12 +568,16 @@ fn handle_menu_switch_actions(
     menu: &mut ResMut<TopBarMenu>,
     osk: &ResMut<crate::osk::Osk>,
     status: &ResMut<SystemStatus>,
+    ops: &mut ResMut<PendingOps>,
     stages: &Query<'_, '_, &'static OutputStage>,
     window_states: &Query<'_, '_, &'static TargetStates>,
     windows: &RootWindowQuery<'_, '_>,
 ) -> bool {
     match message.action {
         UiAction::CloseTopBarMenu => {
+            if menu.open == Some(TopBarMenuKind::Wifi) {
+                ops.push(Op::Dbus(DbusRequest::SetWifiListVisible(false)));
+            }
             menu.close();
             true
         }

@@ -6,10 +6,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{OnceLock, mpsc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream::BoxStream};
 use nekoland_shell::system::{
     BacklightInfo, BatteryInfo, BatteryState, BluetoothInfo, NetworkInfo, VolumeInfo, WifiNetwork,
 };
@@ -61,36 +61,114 @@ struct WpctlReply {
 }
 
 static WPCTL_QUEUE: OnceLock<mpsc::Sender<WpctlJob>> = OnceLock::new();
+static BACKLIGHT: OnceLock<Option<(PathBuf, u64)>> = OnceLock::new();
+
+#[derive(Default)]
+pub struct StatusCache {
+    battery: Option<BatteryInfo>,
+    network: Option<NetworkInfo>,
+    bluetooth: Option<BluetoothInfo>,
+    volume: Option<VolumeInfo>,
+    backlight: Option<BacklightInfo>,
+}
+
+fn send_status(
+    cache: &mut StatusCache,
+    event: SystemEvent,
+    events: &calloop::channel::Sender<DbusEvent>,
+) {
+    let changed = match &event {
+        SystemEvent::Battery(info) => cache.battery.as_ref() != Some(info),
+        SystemEvent::Network(info) => cache.network.as_ref() != Some(info),
+        SystemEvent::Bluetooth(info) => cache.bluetooth.as_ref() != Some(info),
+        SystemEvent::Volume(info) => cache.volume.as_ref() != Some(info),
+        SystemEvent::Backlight(info) => cache.backlight.as_ref() != Some(info),
+        _ => true,
+    };
+    if !changed {
+        return;
+    }
+    match &event {
+        SystemEvent::Battery(info) => cache.battery = Some(info.clone()),
+        SystemEvent::Network(info) => cache.network = Some(info.clone()),
+        SystemEvent::Bluetooth(info) => cache.bluetooth = Some(info.clone()),
+        SystemEvent::Volume(info) => cache.volume = Some(info.clone()),
+        SystemEvent::Backlight(info) => cache.backlight = Some(info.clone()),
+        _ => {}
+    }
+    let _ = events.send(DbusEvent::System(event));
+}
 
 pub async fn start(connection: zbus::Connection, events: calloop::channel::Sender<DbusEvent>) {
-    refresh_battery(&connection, &events).await;
-    refresh_network(&connection, &events).await;
-    refresh_bluetooth(&connection, &events).await;
-    refresh_volume(&events).await;
-    refresh_backlight(&connection, &events).await;
-    refresh_sensor(&connection, &events).await;
     watch_logind_signals(connection, events);
 }
 
 pub async fn refresh_status_services(
     connection: &zbus::Connection,
     events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
 ) {
-    refresh_battery(connection, events).await;
-    refresh_network(connection, events).await;
-    refresh_bluetooth(connection, events).await;
+    refresh_battery(connection, events, cache).await;
+    send_status(
+        cache,
+        SystemEvent::Network(full_network_info(connection).await),
+        events,
+    );
+    refresh_bluetooth(connection, events, cache).await;
     refresh_sensor(connection, events).await;
+    refresh_volume(events, cache).await;
+    refresh_backlight(connection, events, cache).await;
 }
 
-pub async fn status_signal_stream(connection: &zbus::Connection) -> Option<MessageStream> {
-    let rule = MatchRule::builder()
+pub async fn status_signal_stream(
+    connection: &zbus::Connection,
+) -> Option<BoxStream<'static, zbus::Message>> {
+    let mut streams = Vec::new();
+    for rule in status_match_rules() {
+        let Ok(rule) = rule else {
+            continue;
+        };
+        if let Ok(stream) = MessageStream::for_match_rule(rule, connection, None).await {
+            streams.push(
+                stream
+                    .filter_map(|message| async move { message.ok() })
+                    .boxed(),
+            );
+        }
+    }
+    (!streams.is_empty()).then_some(futures_util::stream::select_all(streams).boxed())
+}
+
+fn status_match_rules() -> Vec<zbus::Result<MatchRule<'static>>> {
+    let upower = MatchRule::builder()
         .msg_type(Type::Signal)
         .interface("org.freedesktop.DBus.Properties")
-        .build()
-        .ok()?;
-    MessageStream::for_match_rule(rule, connection, None)
-        .await
-        .ok()
+        .path(UPOWER_PATH)
+        .arg(0, UPOWER_IFACE)
+        .build();
+    let network = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface("org.freedesktop.DBus.Properties")
+        .sender(NM)
+        .arg0ns("org.freedesktop.NetworkManager")
+        .build();
+    let bluez = zbus::MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(BLUEZ)
+        .interface("org.freedesktop.DBus.Properties")
+        .build();
+    let bluez_objects = zbus::MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(BLUEZ)
+        .interface(BLUEZ_OM_IFACE)
+        .build();
+    let sensor = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface("org.freedesktop.DBus.Properties")
+        .path(SENSOR_PATH)
+        .arg(0, SENSOR_IFACE)
+        .build();
+    vec![upower, network, bluez, bluez_objects, sensor]
 }
 
 fn watch_logind_signals(connection: zbus::Connection, events: calloop::channel::Sender<DbusEvent>) {
@@ -129,6 +207,7 @@ pub async fn handle_status_signal(
     connection: &zbus::Connection,
     message: zbus::Message,
     events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
 ) {
     let header = message.header();
     let member = header.member().map(|member| member.as_str().to_owned());
@@ -145,17 +224,17 @@ pub async fn handle_status_signal(
                 return;
             };
             if iface == UPOWER_IFACE {
-                refresh_battery(connection, events).await;
+                refresh_battery(connection, events, cache).await;
             } else if iface.starts_with("org.freedesktop.NetworkManager") {
-                refresh_network(connection, events).await;
+                refresh_network(connection, events, cache).await;
             } else if iface.starts_with("org.bluez") {
-                refresh_bluetooth(connection, events).await;
+                refresh_bluetooth(connection, events, cache).await;
             } else if iface == SENSOR_IFACE {
                 refresh_sensor(connection, events).await;
             }
         }
         (Some("InterfacesAdded" | "InterfacesRemoved"), Some(BLUEZ_OM_IFACE)) => {
-            refresh_bluetooth(connection, events).await;
+            refresh_bluetooth(connection, events, cache).await;
         }
         _ => {}
     }
@@ -165,6 +244,7 @@ pub async fn handle_system_request(
     connection: &zbus::Connection,
     request: SystemRequest,
     events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
 ) -> zbus::Result<()> {
     match request {
         SystemRequest::SetWifi(enabled) => {
@@ -177,7 +257,7 @@ pub async fn handle_system_request(
                 enabled,
             )
             .await?;
-            refresh_network(connection, events).await;
+            refresh_network(connection, events, cache).await;
         }
         SystemRequest::SetBluetooth(enabled) => {
             if let Some(adapter) = find_adapter(connection).await {
@@ -194,19 +274,30 @@ pub async fn handle_system_request(
         }
         SystemRequest::ToggleMute => {
             run_wpctl(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]).await;
-            refresh_volume(events).await;
+            refresh_volume(events, cache).await;
         }
         SystemRequest::SetVolume(value) => {
             let percent = format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0);
             let _ = run_wpctl(&["set-volume", "@DEFAULT_AUDIO_SINK@", &percent]).await;
-            refresh_volume(events).await;
+            refresh_volume(events, cache).await;
         }
         SystemRequest::ScanWifi => {
             if let Some(device) = find_wireless_device(connection).await {
                 let proxy = Proxy::new(connection, NM, device.as_str(), NM_WIRELESS).await?;
                 let options: HashMap<String, OwnedVariant> = HashMap::new();
                 let _: () = proxy.call("RequestScan", &(options,)).await?;
-                refresh_network(connection, events).await;
+                let networks = network_access_points(connection).await;
+                let mut info = network_summary(connection).await;
+                info.networks = networks;
+                send_status(cache, SystemEvent::Network(info), events);
+            }
+        }
+        SystemRequest::SetWifiListVisible(visible) => {
+            if visible {
+                let networks = network_access_points(connection).await;
+                let mut info = network_summary(connection).await;
+                info.networks = networks;
+                send_status(cache, SystemEvent::Network(info), events);
             }
         }
         SystemRequest::ConnectWifi { ssid, password } => {
@@ -228,8 +319,8 @@ pub async fn handle_system_request(
         SystemRequest::Reboot => {
             call_logind(connection, "Reboot", &(false,)).await?;
         }
-        SystemRequest::RefreshVolume => refresh_volume(events).await,
-        SystemRequest::RefreshNetwork => refresh_network(connection, events).await,
+        SystemRequest::RefreshVolume => refresh_volume(events, cache).await,
+        SystemRequest::RefreshNetwork => refresh_network(connection, events, cache).await,
         SystemRequest::ClaimAccelerometer(claim) => {
             let proxy = Proxy::new(connection, SENSOR, SENSOR_PATH, SENSOR_IFACE).await?;
             let method = if claim {
@@ -250,6 +341,7 @@ pub async fn handle_system_request(
 async fn refresh_battery(
     connection: &zbus::Connection,
     events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
 ) {
     let Ok(values) = get_all(connection, UPOWER, UPOWER_PATH, UPOWER_IFACE).await else {
         return;
@@ -283,92 +375,108 @@ async fn refresh_battery(
         time_to_empty: time("TimeToEmpty"),
         time_to_full: time("TimeToFull"),
     };
-    let _ = events.send(DbusEvent::System(SystemEvent::Battery(battery)));
+    send_status(cache, SystemEvent::Battery(battery), events);
 }
 
 async fn refresh_network(
     connection: &zbus::Connection,
     events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
 ) {
+    let mut info = network_summary(connection).await;
+    if let Some(previous) = &cache.network {
+        info.networks = previous.networks.clone();
+    }
+    send_status(cache, SystemEvent::Network(info), events);
+}
+
+async fn full_network_info(connection: &zbus::Connection) -> NetworkInfo {
+    let mut info = network_summary(connection).await;
+    info.networks = network_access_points(connection).await;
+    info
+}
+
+async fn network_summary(connection: &zbus::Connection) -> NetworkInfo {
     let Ok(manager) = get_all(connection, NM, NM_PATH, NM_IFACE).await else {
-        return;
+        return NetworkInfo::default();
     };
     let enabled = manager
         .get("WirelessEnabled")
         .and_then(owned::<bool>)
         .unwrap_or(false);
-    let primary = manager
-        .get("PrimaryConnection")
-        .and_then(owned::<OwnedObjectPath>);
     let mut info = NetworkInfo {
         available: true,
         enabled,
         ..NetworkInfo::default()
     };
-    let mut wifi_device_path = None;
-    if let Some(device) = find_wireless_device(connection).await {
-        wifi_device_path = Some(device.clone());
-        if let Ok(values) = get_all(connection, NM, device.as_str(), NM_DEVICE).await
-            && let Some(active) = values
-                .get("ActiveAccessPoint")
-                .and_then(owned::<OwnedObjectPath>)
-            && active.as_str() != "/"
-            && let Ok(ap) = get_all(connection, NM, active.as_str(), NM_AP).await
-        {
-            info.connected = ap
-                .get("Ssid")
-                .and_then(owned::<Vec<u8>>)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .filter(|ssid| !ssid.is_empty());
-            info.strength = ap.get("Strength").and_then(owned::<u8>).unwrap_or(0);
-        }
-        let _ = primary;
-        if let Ok(aps) = call::<Vec<OwnedObjectPath>>(
-            connection,
-            NM,
-            device.as_str(),
-            NM_WIRELESS,
-            "GetAllAccessPoints",
-            &(),
-        )
-        .await
-        {
-            for ap_path in aps {
-                if let Ok(ap) = get_all(connection, NM, ap_path.as_str(), NM_AP).await {
-                    let Some(ssid) = ap
-                        .get("Ssid")
-                        .and_then(owned::<Vec<u8>>)
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                        .filter(|ssid| !ssid.is_empty())
-                    else {
-                        continue;
-                    };
-                    if info.networks.iter().any(|network| network.ssid == ssid) {
-                        continue;
-                    }
-                    let flags = ap.get("Flags").and_then(owned::<u32>).unwrap_or(0);
-                    info.networks.push(WifiNetwork {
-                        ssid,
-                        strength: ap.get("Strength").and_then(owned::<u8>).unwrap_or(0),
-                        secured: flags & 0x1 != 0,
-                        saved: false,
-                    });
-                }
-            }
-            info.networks.sort_by(|a, b| {
-                b.strength
-                    .cmp(&a.strength)
-                    .then_with(|| a.ssid.cmp(&b.ssid))
-            });
-        }
+    if let Some(device) = find_wireless_device(connection).await
+        && let Ok(values) = get_all(connection, NM, device.as_str(), NM_DEVICE).await
+        && let Some(active) = values
+            .get("ActiveAccessPoint")
+            .and_then(owned::<OwnedObjectPath>)
+        && active.as_str() != "/"
+        && let Ok(ap) = get_all(connection, NM, active.as_str(), NM_AP).await
+    {
+        info.connected = ap
+            .get("Ssid")
+            .and_then(owned::<Vec<u8>>)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .filter(|ssid| !ssid.is_empty());
+        info.strength = ap.get("Strength").and_then(owned::<u8>).unwrap_or(0);
     }
-    let _ = wifi_device_path;
-    let _ = events.send(DbusEvent::System(SystemEvent::Network(info)));
+    info
+}
+
+async fn network_access_points(connection: &zbus::Connection) -> Vec<WifiNetwork> {
+    let Some(device) = find_wireless_device(connection).await else {
+        return Vec::new();
+    };
+    let mut networks: Vec<WifiNetwork> = Vec::new();
+    if let Ok(aps) = call::<Vec<OwnedObjectPath>>(
+        connection,
+        NM,
+        device.as_str(),
+        NM_WIRELESS,
+        "GetAllAccessPoints",
+        &(),
+    )
+    .await
+    {
+        for ap_path in aps {
+            if let Ok(ap) = get_all(connection, NM, ap_path.as_str(), NM_AP).await {
+                let Some(ssid) = ap
+                    .get("Ssid")
+                    .and_then(owned::<Vec<u8>>)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .filter(|ssid| !ssid.is_empty())
+                else {
+                    continue;
+                };
+                if networks.iter().any(|network| network.ssid == ssid) {
+                    continue;
+                }
+                let flags = ap.get("Flags").and_then(owned::<u32>).unwrap_or(0);
+                networks.push(WifiNetwork {
+                    ssid,
+                    strength: ap.get("Strength").and_then(owned::<u8>).unwrap_or(0),
+                    secured: flags & 0x1 != 0,
+                    saved: false,
+                });
+            }
+        }
+        networks.sort_by(|a, b| {
+            b.strength
+                .cmp(&a.strength)
+                .then_with(|| a.ssid.cmp(&b.ssid))
+        });
+    }
+    networks
 }
 
 async fn refresh_bluetooth(
     connection: &zbus::Connection,
     events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
 ) {
     let Ok(objects) =
         call::<HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>>>(
@@ -394,20 +502,16 @@ async fn refresh_bluetooth(
             break;
         }
     }
-    let _ = events.send(DbusEvent::System(SystemEvent::Bluetooth(info)));
+    send_status(cache, SystemEvent::Bluetooth(info), events);
 }
 
-async fn refresh_volume(events: &calloop::channel::Sender<DbusEvent>) {
+async fn refresh_volume(events: &calloop::channel::Sender<DbusEvent>, cache: &mut StatusCache) {
     let Some(reply) = wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"], true).await else {
-        let _ = events.send(DbusEvent::System(
-            SystemEvent::Volume(VolumeInfo::default()),
-        ));
+        send_status(cache, SystemEvent::Volume(VolumeInfo::default()), events);
         return;
     };
     if !reply.success {
-        let _ = events.send(DbusEvent::System(
-            SystemEvent::Volume(VolumeInfo::default()),
-        ));
+        send_status(cache, SystemEvent::Volume(VolumeInfo::default()), events);
         return;
     }
     let text = String::from_utf8_lossy(&reply.stdout);
@@ -420,29 +524,33 @@ async fn refresh_volume(events: &calloop::channel::Sender<DbusEvent>) {
         percent,
         muted: text.contains("[MUTED]"),
     };
-    let _ = events.send(DbusEvent::System(SystemEvent::Volume(info)));
+    send_status(cache, SystemEvent::Volume(info), events);
 }
 
 async fn refresh_backlight(
     connection: &zbus::Connection,
     events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
 ) {
-    let Some(device) = backlight_device() else {
-        let _ = events.send(DbusEvent::System(SystemEvent::Backlight(
-            BacklightInfo::default(),
-        )));
+    let Some((device, max)) = backlight() else {
+        send_status(
+            cache,
+            SystemEvent::Backlight(BacklightInfo::default()),
+            events,
+        );
         return;
     };
-    let max = read_number(&device.join("max_brightness"))
-        .unwrap_or(1)
-        .max(1);
     let raw = read_number(&device.join("brightness")).unwrap_or(0);
-    let percent = (raw as f64 / max as f64).powf(1.0 / 2.2);
+    let percent = (raw as f64 / *max as f64).powf(1.0 / 2.2);
     let _ = connection;
-    let _ = events.send(DbusEvent::System(SystemEvent::Backlight(BacklightInfo {
-        available: true,
-        percent,
-    })));
+    send_status(
+        cache,
+        SystemEvent::Backlight(BacklightInfo {
+            available: true,
+            percent,
+        }),
+        events,
+    );
 }
 
 async fn refresh_sensor(
@@ -592,20 +700,17 @@ async fn find_adapter(connection: &zbus::Connection) -> Option<String> {
 }
 
 async fn set_brightness(connection: &zbus::Connection, value: f32) -> zbus::Result<()> {
-    let Some(device) = backlight_device() else {
+    let Some((device, max)) = backlight() else {
         return Ok(());
     };
     let name = device
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("backlight");
-    let max = read_number(&device.join("max_brightness"))
-        .unwrap_or(1)
-        .max(1);
     let raw = if value <= 0.0 {
         0
     } else {
-        ((max as f64 * (value.clamp(0.0, 1.0) as f64).powf(2.2)).round() as u64)
+        ((*max as f64 * (value.clamp(0.0, 1.0) as f64).powf(2.2)).round() as u64)
             .max((max / 100).max(1))
     };
     let path = login_session_path(connection).await;
@@ -883,47 +988,70 @@ fn command_with_timeout(
             stdout: Vec::new(),
         };
     };
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut stdout = Vec::new();
-                if let Some(mut pipe) = child.stdout.take() {
-                    let _ = pipe.read_to_end(&mut stdout);
-                }
-                return WpctlReply {
-                    success: status.success(),
-                    stdout,
-                };
+    let pid = rustix::process::Pid::from_raw(child.id() as i32);
+    let stdout = child.stdout.take();
+    let (stdout_tx, stdout_rx) = mpsc::channel();
+    let stdout_reader = std::thread::Builder::new()
+        .name("wpctl-stdout".to_owned())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stdout) = stdout {
+                let _ = stdout.read_to_end(&mut bytes);
             }
-            Ok(None) => {}
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return WpctlReply {
-                    success: false,
-                    stdout: Vec::new(),
-                };
+            let _ = stdout_tx.send(bytes);
+        });
+    let (done_tx, done_rx) = mpsc::channel();
+    let waiter = std::thread::Builder::new()
+        .name("wpctl-wait".to_owned())
+        .spawn(move || {
+            let status = child.wait();
+            let _ = done_tx.send(status);
+        });
+    let success = match done_rx.recv_timeout(timeout) {
+        Ok(status) => status.is_ok_and(|status| status.success()),
+        Err(_) => {
+            if let Some(pid) = pid {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
             }
+            false
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return WpctlReply {
-                success: false,
-                stdout: Vec::new(),
-            };
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    };
+    if let Ok(waiter) = waiter {
+        let _ = waiter.join();
     }
+    if let Ok(reader) = stdout_reader {
+        let _ = reader.join();
+    }
+    let stdout = stdout_rx.recv().unwrap_or_default();
+    WpctlReply { success, stdout }
+}
+
+fn backlight() -> Option<&'static (PathBuf, u64)> {
+    BACKLIGHT
+        .get_or_init(|| {
+            backlight_device().map(|device| {
+                let max = read_number(&device.join("max_brightness"))
+                    .unwrap_or(1)
+                    .max(1);
+                (device, max)
+            })
+        })
+        .as_ref()
 }
 
 fn backlight_device() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("NEKOLAND_TEST_BACKLIGHT") {
-        let path = PathBuf::from(path);
-        return path.is_dir().then_some(path);
+        return backlight_path(Path::new(&path));
     }
-    let entries = std::fs::read_dir("/sys/class/backlight").ok()?;
+    backlight_device_in(Path::new("/sys/class/backlight"))
+}
+
+fn backlight_path(path: &Path) -> Option<PathBuf> {
+    path.is_dir().then(|| path.to_owned())
+}
+
+fn backlight_device_in(root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
     let mut best: Option<(u8, PathBuf)> = None;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -962,6 +1090,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use std::{io::BufRead, io::BufReader, process::Command, process::Stdio};
 
     struct MockBus {
@@ -1038,6 +1167,24 @@ mod tests {
         );
         assert!(!reply.success);
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn backlight_device_prefers_firmware_over_platform_and_raw() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, kind) in [
+            ("raw", "raw"),
+            ("platform", "platform"),
+            ("firmware", "firmware"),
+        ] {
+            let device = root.path().join(name);
+            std::fs::create_dir_all(&device).unwrap();
+            std::fs::write(device.join("type"), kind).unwrap();
+        }
+        assert_eq!(
+            backlight_device_in(root.path()).unwrap(),
+            root.path().join("firmware")
+        );
     }
 
     #[test]
