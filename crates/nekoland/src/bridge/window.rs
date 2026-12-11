@@ -133,24 +133,32 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
         .world()
         .get::<OutputInfo>(entity)
         .map(|info| info.name.clone());
-    if let Some(texture) = output_name
+    let old = state
+        .shell
+        .world()
+        .get::<OutputMode>(entity)
+        .map_or(Transform::Normal, |mode| {
+            super::input_device::transform_from_config(mode.transform)
+        });
+    let new = super::input_device::transform_from_config(transform);
+    if state.backend.tty().is_some() {
+        if state
+            .runtime
+            .rotation_animation
+            .request_capture(entity, old, new)
+            && let Err(error) = super::capture_rotation_frame(state, entity)
+        {
+            tracing::warn!(%error, "failed to capture rotation snapshot");
+            state.runtime.rotation_animation.cancel_capture(entity);
+        }
+    } else if let Some(texture) = output_name
         .as_deref()
         .and_then(|name| state.backend.output_texture(name))
     {
-        let old = state
-            .shell
-            .world()
-            .get::<OutputMode>(entity)
-            .map_or(Transform::Normal, |mode| {
-                super::input_device::transform_from_config(mode.transform)
-            });
-        state.runtime.rotation_animation.capture(
-            entity,
-            texture,
-            old,
-            super::input_device::transform_from_config(transform),
-            state.clock_now(),
-        );
+        state
+            .runtime
+            .rotation_animation
+            .capture(entity, texture, old, new, state.clock_now());
     }
     crate::transaction::finish(state, "superseded by rotation");
     crate::transaction::begin(state, entity, "rotation", Some(transform));

@@ -15,9 +15,85 @@ use super::transaction_state::RotationSnapshot;
 pub(crate) struct RotationAnimation {
     pub snapshots: Vec<RotationSnapshot>,
     pub program: Option<GlesTexProgram>,
+    pub pending_captures: Vec<PendingCapture>,
+    pub capturing: Vec<Entity>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PendingCapture {
+    pub output: Entity,
+    pub old: Transform,
+    pub new: Transform,
 }
 
 impl RotationAnimation {
+    pub(crate) fn request_capture(
+        &mut self,
+        output: Entity,
+        old: Transform,
+        new: Transform,
+    ) -> bool {
+        if self.capture_pending(output) || self.is_capturing(output) {
+            return false;
+        }
+        self.pending_captures
+            .push(PendingCapture { output, old, new });
+        true
+    }
+
+    pub(crate) fn capture_pending(&self, output: Entity) -> bool {
+        self.pending_captures
+            .iter()
+            .any(|pending| pending.output == output)
+    }
+
+    pub(crate) fn has_snapshot(&self, output: Entity) -> bool {
+        self.snapshots
+            .iter()
+            .any(|snapshot| snapshot.output == output)
+    }
+
+    pub(crate) fn take_pending_capture(&mut self, output: Entity) -> Option<PendingCapture> {
+        let position = self
+            .pending_captures
+            .iter()
+            .position(|pending| pending.output == output)?;
+        Some(self.pending_captures.remove(position))
+    }
+
+    pub(crate) fn complete_capture(
+        &mut self,
+        output: Entity,
+        texture: smithay::backend::renderer::gles::GlesTexture,
+        now: Duration,
+    ) -> bool {
+        let Some(pending) = self.take_pending_capture(output) else {
+            return false;
+        };
+        self.capture(output, texture, pending.old, pending.new, now);
+        true
+    }
+
+    pub(crate) fn cancel_capture(&mut self, output: Entity) {
+        self.pending_captures
+            .retain(|pending| pending.output != output);
+        self.capturing.retain(|capturing| *capturing != output);
+    }
+
+    pub(crate) fn mark_capturing(&mut self, output: Entity) {
+        if !self.is_capturing(output) {
+            self.capturing.push(output);
+        }
+    }
+
+    pub(crate) fn unmark_capturing(&mut self, output: Entity) {
+        self.capturing.retain(|capturing| *capturing != output);
+    }
+
+    pub(crate) fn is_capturing(&self, output: Entity) -> bool {
+        self.capturing.contains(&output)
+    }
+
     pub(crate) fn set_config(&mut self, config: SpringConfig) {
         for snapshot in &mut self.snapshots {
             if let Some(driver) = snapshot.driver.as_mut() {
@@ -62,6 +138,8 @@ impl RotationAnimation {
         new: Transform,
         now: Duration,
     ) {
+        self.pending_captures
+            .retain(|pending| pending.output != output);
         if let Some(previous) = self
             .snapshots
             .iter_mut()
@@ -130,5 +208,89 @@ pub(crate) fn snapshot_angle(transform: Transform) -> f64 {
         Transform::Flipped90 => -std::f64::consts::FRAC_PI_2,
         Transform::Flipped180 => std::f64::consts::PI,
         Transform::Flipped270 => std::f64::consts::FRAC_PI_2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::prelude::World;
+
+    #[test]
+    fn a_rotation_capture_is_requested_only_once_until_it_is_taken() {
+        let mut world = World::new();
+        let output = world.spawn_empty().id();
+        let mut animation = RotationAnimation::default();
+
+        assert!(animation.request_capture(output, Transform::Normal, Transform::_90));
+        assert!(animation.capture_pending(output));
+        assert!(!animation.request_capture(output, Transform::Normal, Transform::_180));
+        assert_eq!(
+            animation
+                .take_pending_capture(output)
+                .map(|pending| pending.new),
+            Some(Transform::_90)
+        );
+        assert!(!animation.capture_pending(output));
+        assert!(!animation.has_snapshot(output));
+    }
+
+    #[test]
+    fn cancelling_a_pending_capture_does_not_capture_the_next_frame() {
+        let mut world = World::new();
+        let output = world.spawn_empty().id();
+        let mut animation = RotationAnimation::default();
+
+        assert!(animation.request_capture(output, Transform::Normal, Transform::_90));
+        animation.cancel_capture(output);
+        assert!(!animation.capture_pending(output));
+        assert!(!animation.has_snapshot(output));
+    }
+
+    #[test]
+    fn a_capture_in_flight_blocks_a_second_request() {
+        let mut world = World::new();
+        let output = world.spawn_empty().id();
+        let mut animation = RotationAnimation::default();
+
+        assert!(animation.request_capture(output, Transform::Normal, Transform::_90));
+        animation.mark_capturing(output);
+        assert!(!animation.request_capture(output, Transform::Normal, Transform::_180));
+        animation.unmark_capturing(output);
+        assert!(animation.capture_pending(output));
+        animation.take_pending_capture(output);
+        assert!(animation.request_capture(output, Transform::Normal, Transform::_270));
+    }
+
+    #[test]
+    fn completing_a_capture_consumes_the_pending_request() {
+        let mut world = World::new();
+        let output = world.spawn_empty().id();
+        let mut animation = RotationAnimation::default();
+        assert!(animation.request_capture(output, Transform::Normal, Transform::_90));
+        assert!(animation.capture_pending(output));
+
+        let texture = {
+            use smithay::backend::renderer::{Offscreen, gles::GlesRenderer};
+            let context = unsafe {
+                smithay::backend::egl::EGLContext::new(
+                    &smithay::backend::egl::EGLDisplay::new(
+                        smithay::backend::egl::native::EGLSurfacelessDisplay,
+                    )
+                    .expect("EGL display"),
+                )
+                .expect("EGL context")
+            };
+            let mut renderer = unsafe { GlesRenderer::new(context).expect("GLES renderer") };
+            renderer
+                .create_buffer(
+                    smithay::backend::allocator::Fourcc::Xrgb8888,
+                    smithay::utils::Size::from((2, 2)),
+                )
+                .expect("texture")
+        };
+        assert!(animation.complete_capture(output, texture, Duration::ZERO));
+        assert!(!animation.capture_pending(output));
+        assert!(animation.has_snapshot(output));
     }
 }

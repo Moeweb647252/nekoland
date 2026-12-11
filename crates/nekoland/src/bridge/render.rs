@@ -10,6 +10,34 @@ pub(crate) fn render_output(
     render_output_inner(state, entity, only_if_needed).map(|_| ())
 }
 
+pub(crate) fn capture_rotation_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<bool> {
+    if !state.runtime.rotation_animation.capture_pending(entity) {
+        return Ok(state.runtime.rotation_animation.has_snapshot(entity));
+    }
+    state.runtime.rotation_animation.mark_capturing(entity);
+    let result = render_output_inner(state, entity, Some(true));
+    state.runtime.rotation_animation.unmark_capturing(entity);
+    let Some(name) = state
+        .shell
+        .world()
+        .get::<OutputInfo>(entity)
+        .map(|info| info.name.clone())
+    else {
+        return result.map(|_| false);
+    };
+    if let Some(texture) = state.backend.output_texture(&name) {
+        state
+            .runtime
+            .rotation_animation
+            .complete_capture(entity, texture, state.clock_now());
+    }
+    if !state.runtime.rotation_animation.has_snapshot(entity) {
+        state.runtime.rotation_animation.cancel_capture(entity);
+    }
+    result?;
+    Ok(state.runtime.rotation_animation.has_snapshot(entity))
+}
+
 fn output_capture_needed(state: &Nekoland, output: &str) -> bool {
     if state
         .backend
@@ -21,6 +49,10 @@ fn output_capture_needed(state: &Nekoland, output: &str) -> bool {
     state.session.capture_sessions.iter().any(|session| {
         crate::protocols::capture_source_output_name(&session.source()).as_deref() == Some(output)
     })
+}
+
+fn rotation_capture_needed(state: &Nekoland, output: Entity) -> bool {
+    state.runtime.rotation_animation.is_capturing(output)
 }
 
 struct FrameVisuals {
@@ -1165,12 +1197,16 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     if state.backend.tty().is_some_and(|tty| tty.paused) {
         return Ok(None);
     }
-    let capture_needed = output_capture_needed(state, &output_name);
+    if rotation_capture_needed(state, entity) {
+        state.backend.reset_tty_capture_texture(&output_name);
+    }
+    let capture_needed =
+        output_capture_needed(state, &output_name) || rotation_capture_needed(state, entity);
     if !capture_needed
         && let Some(tty) = state.backend.tty_mut()
         && let Some(output) = tty.output_mut(&output_name)
     {
-        output.release_capture_texture();
+        output.reset_capture_texture();
     }
     let windows = visible_windows(state, entity);
     let layers = visible_layers(state, entity);

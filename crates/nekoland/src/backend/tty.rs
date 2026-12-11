@@ -113,8 +113,11 @@ impl TtyOutput {
         Ok((true, states))
     }
 
-    pub fn capture_texture(&self) -> Option<&GlesTexture> {
-        self.capture.as_ref()
+    /// Recreate the capture target so a snapshot never reuses pixels from an
+    /// older screenshot or image-copy request.
+    pub fn reset_capture_texture(&mut self) {
+        self.capture = None;
+        self.capture_age = 0;
     }
 
     fn ensure_capture_texture(&mut self, renderer: &mut GlesRenderer) -> anyhow::Result<()> {
@@ -130,9 +133,8 @@ impl TtyOutput {
         Ok(())
     }
 
-    pub fn release_capture_texture(&mut self) {
-        self.capture = None;
-        self.capture_age = 0;
+    pub fn capture_texture(&self) -> Option<&GlesTexture> {
+        self.capture.as_ref()
     }
 
     pub fn capture_frame(

@@ -53,6 +53,14 @@ impl Backend {
         }
     }
 
+    pub fn reset_tty_capture_texture(&mut self, name: &str) {
+        if let Self::Tty(backend) = self
+            && let Some(output) = backend.output_mut(name)
+        {
+            output.reset_capture_texture();
+        }
+    }
+
     pub fn output_size(
         &self,
         name: &str,
