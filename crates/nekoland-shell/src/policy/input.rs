@@ -86,6 +86,14 @@ pub struct TouchParams<'w, 's> {
     clock: Res<'w, crate::time::FrameClock>,
     panel: ResMut<'w, crate::ControlCenter>,
     notification_panel: ResMut<'w, crate::system::NotificationPanel>,
+    ui_transitions: Query<
+        'w,
+        's,
+        (
+            &'static crate::ui::UiSurface,
+            &'static crate::ui::UiTransition,
+        ),
+    >,
     reveal: ResMut<'w, crate::system::StatusBarReveal>,
     launchpad: ResMut<'w, crate::apps::Launchpad>,
     outputs: Query<'w, 's, Entity, With<OutputStage>>,
@@ -170,6 +178,7 @@ pub fn begin_touch_gestures(params: TouchParams) {
         clock: _,
         panel,
         notification_panel,
+        ui_transitions,
         mut reveal,
         launchpad: _,
         outputs,
@@ -186,6 +195,16 @@ pub fn begin_touch_gestures(params: TouchParams) {
     } = params;
     let fallback = outputs.iter().next();
     for touch in touches.read() {
+        let start = |kind, open| {
+            let progress = ui_transitions
+                .iter()
+                .find_map(|(surface, transition)| {
+                    (surface.output == touch.output && surface.kind == kind)
+                        .then_some(transition.driver.position())
+                })
+                .unwrap_or(if open { 1.0 } else { 0.0 });
+            (open, progress)
+        };
         begin_touch(
             touch,
             &mut gestures,
@@ -193,8 +212,8 @@ pub fn begin_touch_gestures(params: TouchParams) {
             &config,
             &devices,
             &osk,
-            &panel,
-            &notification_panel,
+            start(SurfaceKind::ControlCenter, panel.open),
+            start(SurfaceKind::NotificationCenter, notification_panel.open),
             &mut reveal,
             &modes,
             fallback,
@@ -219,8 +238,8 @@ fn begin_touch(
     config: &crate::ShellConfig,
     devices: &InputDevices,
     osk: &crate::osk::Osk,
-    panel: &crate::ControlCenter,
-    notification_panel: &crate::system::NotificationPanel,
+    panel: (bool, f64),
+    notification_panel: (bool, f64),
     reveal: &mut crate::system::StatusBarReveal,
     modes: &Query<&OutputMode>,
     fallback: Option<Entity>,
@@ -527,8 +546,8 @@ fn begin_edge(
     input: TouchSample,
     display: crate::geometry::Size,
     config: &crate::ShellConfig,
-    panel: &crate::ControlCenter,
-    notification_panel: &crate::system::NotificationPanel,
+    panel: (bool, f64),
+    notification_panel: (bool, f64),
     reveal: &mut crate::system::StatusBarReveal,
     windows: &Query<(
         Entity,
@@ -553,7 +572,7 @@ fn begin_edge(
         }
         recognizer::EdgeKind::Right => {
             let mut gesture = crate::gesture::RightEdgeGesture::new(360.0);
-            gesture.begin(input, notification_panel.open, notification_panel.progress);
+            gesture.begin(input, notification_panel.0, notification_panel.1);
             output_gesture.kind = OutputGestureKind::Edge(EdgeGesture::Right {
                 slot: touch.slot,
                 gesture,
@@ -561,7 +580,7 @@ fn begin_edge(
         }
         recognizer::EdgeKind::Top => {
             let mut gesture = crate::gesture::TopEdgeGesture::new(display.height * 0.7);
-            let start = (panel.open, panel.progress);
+            let start = panel;
             if !start.0 {
                 let fullscreen = windows.iter().any(|(window, _, on, states, _)| {
                     on.is_some_and(|on| on.0 == touch.output)
@@ -694,6 +713,7 @@ pub fn update_bottom_edge(
 pub fn update_top_edge(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
+    mut panel: ResMut<crate::ControlCenter>,
     mut input_cmds: MessageWriter<InputCmd>,
     mut motion_cmds: MessageWriter<UiMotionCmd>,
 ) {
@@ -719,6 +739,11 @@ pub fn update_top_edge(
         };
         if let Some(progress) = gesture.update(sample) {
             input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
+            panel.set_if_neq(crate::ControlCenter {
+                opened_by: InputKind::Touch,
+                focus_visible: false,
+                ..*panel
+            });
             track_ui_motion(
                 touch.output,
                 &mut output_gesture.motion,
@@ -732,6 +757,7 @@ pub fn update_top_edge(
 pub fn update_right_edge(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
+    mut panel: ResMut<crate::system::NotificationPanel>,
     mut input_cmds: MessageWriter<InputCmd>,
     mut motion_cmds: MessageWriter<UiMotionCmd>,
 ) {
@@ -758,6 +784,9 @@ pub fn update_right_edge(
         };
         if let Some(progress) = gesture.update(sample) {
             input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
+            if panel.opened_by != InputKind::Touch {
+                panel.opened_by = InputKind::Touch;
+            }
             track_ui_motion(
                 touch.output,
                 &mut output_gesture.motion,
@@ -962,6 +991,7 @@ pub fn end_touch_gestures(params: TouchParams) {
         clock,
         mut panel,
         mut notification_panel,
+        ui_transitions: _,
         reveal: _,
         mut launchpad,
         outputs: _,
@@ -2634,7 +2664,7 @@ mod tests {
             ));
         }
         app.update();
-        assert!(legacy_motion(&app, kind).is_tracking());
+        assert!(ui_motion(&app, output, kind).is_tracking());
 
         app.world_mut().write_message(touch(
             output,
@@ -2647,7 +2677,7 @@ mod tests {
             gesture_kind(&app, output),
             OutputGestureKind::MultiFinger(_)
         ));
-        assert_eq!(legacy_motion(&app, kind).position(), 0.6);
+        assert_eq!(ui_motion(&app, output, kind).position(), 0.6);
 
         app.world_mut().write_message(touch(
             output,
@@ -2660,11 +2690,17 @@ mod tests {
             gesture_kind(&app, output),
             OutputGestureKind::Idle
         ));
-        assert!(!legacy_motion(&app, kind).is_tracking());
-        assert!(legacy_motion(&app, kind).has_work());
+        assert!(!ui_motion(&app, output, kind).is_tracking());
+        assert!(ui_motion(&app, output, kind).is_animating());
         settle_ui_motion(&mut app);
-        assert_eq!(legacy_motion(&app, SurfaceKind::Launchpad).position(), 0.0);
-        assert_eq!(legacy_motion(&app, SurfaceKind::WindowList).position(), 0.0);
+        assert_eq!(
+            ui_motion(&app, output, SurfaceKind::Launchpad).position(),
+            0.0
+        );
+        assert_eq!(
+            ui_motion(&app, output, SurfaceKind::WindowList).position(),
+            0.0
+        );
         assert!(ui_motion_surface(&app, output, kind).is_none());
     }
 
@@ -2694,7 +2730,7 @@ mod tests {
                     .write_message(touch(output, 0, phase, position));
                 app.update();
             }
-            assert!(legacy_motion(&app, kind).is_tracking(), "{kind:?}");
+            assert!(ui_motion(&app, output, kind).is_tracking(), "{kind:?}");
             assert!(ui_motion_surface(&app, output, kind).is_some());
 
             app.world_mut()
@@ -2704,9 +2740,9 @@ mod tests {
                 gesture_kind(&app, output),
                 OutputGestureKind::Idle
             ));
-            assert!(!legacy_motion(&app, kind).is_tracking(), "{kind:?}");
+            assert!(!ui_motion(&app, output, kind).is_tracking(), "{kind:?}");
             settle_ui_motion(&mut app);
-            assert_eq!(legacy_motion(&app, kind).position(), 0.0);
+            assert_eq!(ui_motion(&app, output, kind).position(), 0.0);
             assert!(ui_motion_surface(&app, output, kind).is_none(), "{kind:?}");
         }
     }
@@ -2729,16 +2765,16 @@ mod tests {
                 time: Duration::from_millis(100),
             });
             app.update();
-            assert!(legacy_motion(&app, kind).is_tracking());
+            assert!(ui_motion(&app, output, kind).is_tracking());
             if let Some(end) = end {
                 app.world_mut().write_message(end);
             } else {
                 app.world_mut().entity_mut(output).despawn();
             }
             app.update();
-            assert!(!legacy_motion(&app, kind).is_tracking());
+            assert!(!ui_motion(&app, output, kind).is_tracking());
             settle_ui_motion(&mut app);
-            assert_eq!(legacy_motion(&app, kind).position(), 0.0);
+            assert_eq!(ui_motion(&app, output, kind).position(), 0.0);
             assert!(ui_motion_surface(&app, output, kind).is_none());
         }
     }
@@ -2753,21 +2789,22 @@ mod tests {
             })
     }
 
-    fn legacy_motion(app: &bevy_app::App, kind: SurfaceKind) -> crate::animation::ProgressSpring {
-        let world = app.world();
-        match kind {
-            SurfaceKind::ControlCenter => world.resource::<crate::ControlCenter>().motion,
-            SurfaceKind::NotificationCenter => {
-                world.resource::<crate::system::NotificationPanel>().motion
-            }
-            SurfaceKind::Launchpad => world.resource::<crate::apps::Launchpad>().motion,
-            SurfaceKind::WindowList => {
-                world
-                    .resource::<crate::components::WindowListState>()
-                    .motion
-            }
-            _ => unreachable!(),
-        }
+    fn ui_motion(
+        app: &bevy_app::App,
+        output: Entity,
+        kind: SurfaceKind,
+    ) -> crate::animation::MotionDriver {
+        ui_motion_surface(app, output, kind)
+            .and_then(|surface| app.world().get::<crate::ui::UiTransition>(surface))
+            .map_or_else(
+                || {
+                    crate::animation::MotionDriver::spring(
+                        0.0,
+                        crate::animation::SpringConfig::default(),
+                    )
+                },
+                |transition| transition.driver,
+            )
     }
 
     fn settle_ui_motion(app: &mut bevy_app::App) {

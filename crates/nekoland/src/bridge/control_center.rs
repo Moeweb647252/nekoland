@@ -89,27 +89,9 @@ pub(super) fn build_control_center(
         .get_resource::<nekoland_shell::ControlCenter>()
         .copied()
         .unwrap_or_default();
-    let power_off = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::Power>()
-        .is_some_and(|power| {
-            matches!(
-                power.state,
-                nekoland_shell::system::PowerState::Off
-                    | nekoland_shell::system::PowerState::Suspending
-            )
-        });
-    if !nekoland_shell::ui::control_center_visible(panel_state, locked, power_off) {
-        return None;
-    }
-    let surface_rect = control_center_surface_rect(state, output);
-    let density = surface_rect.map_or_else(
-        || control_center_fallback_density(state, panel_state),
-        |(_, density)| density,
-    );
+    let (surface_rect, density) = control_center_surface_rect(state, output)?;
     let anchor = control_center_anchor(state, output, display_size, panel_state, density);
-    let rect = surface_rect.map_or(anchor, |(rect, _)| clamp_control_center(rect, display_size));
+    let rect = clamp_control_center(surface_rect, display_size);
     let entity = {
         let Nekoland {
             shell,
@@ -153,22 +135,6 @@ pub(super) fn build_control_center(
     } else {
         control_center_elements(state, entity, rect, display_size, scale)
     }
-}
-
-fn control_center_fallback_density(
-    state: &Nekoland,
-    panel_state: nekoland_shell::ControlCenter,
-) -> nekoland_shell::ui::Density {
-    let size = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.ui.size)
-        .unwrap_or_default();
-    nekoland_shell::ui::Density::resolve_popup_size(
-        size,
-        panel_state.opened_by == nekoland_shell::ui::InputKind::Touch,
-    )
 }
 
 fn control_center_hash(

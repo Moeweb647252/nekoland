@@ -11,6 +11,16 @@ pub struct SpringConfig {
     pub slowdown: f64,
 }
 
+impl SpringConfig {
+    pub fn from_config(config: &nekoland_config::AnimationConfig) -> Self {
+        Self {
+            stiffness: config.stiffness,
+            damping_ratio: config.damping_ratio,
+            slowdown: config.slowdown,
+        }
+    }
+}
+
 impl Default for SpringConfig {
     fn default() -> Self {
         Self {

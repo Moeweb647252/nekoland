@@ -85,7 +85,6 @@ struct WorldSnapshot {
     notification_center: nekoland_shell::system::NotificationPanel,
     launchpad: nekoland_shell::apps::Launchpad,
     app_list: nekoland_shell::apps::AppList,
-    window_list: nekoland_shell::components::WindowListState,
     switcher: nekoland_shell::switcher::Switcher,
     input: serde_json::Value,
     ui_stats: serde_json::Value,
@@ -609,12 +608,6 @@ impl Nekoland {
             .get_resource::<nekoland_shell::apps::AppList>()
             .cloned()
             .unwrap_or_default();
-        let window_list = self
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::components::WindowListState>()
-            .copied()
-            .unwrap_or_default();
         let switcher = self
             .shell
             .world()
@@ -631,7 +624,6 @@ impl Nekoland {
             notification_center,
             launchpad,
             app_list,
-            window_list,
             switcher,
             input,
             ui_stats,
@@ -699,12 +691,22 @@ impl Nekoland {
         object: &mut serde_json::Map<String, serde_json::Value>,
         snapshot: &WorldSnapshot,
     ) {
+        use nekoland_shell::ui::{SurfaceKind, UiTransition, surface_on_output};
+        let world = self.shell.world();
+        let active = world
+            .resource::<nekoland_shell::components::ActiveOutput>()
+            .0;
+        let progress = |kind| {
+            active
+                .and_then(|output| surface_on_output(world, output, kind))
+                .and_then(|entity| world.get::<UiTransition>(entity))
+                .map_or(0.0, |transition| transition.driver.position())
+        };
         let WorldSnapshot {
             control_center,
             notification_center,
             launchpad,
             app_list,
-            window_list,
             switcher,
             windows,
             ..
@@ -713,14 +715,14 @@ impl Nekoland {
             "control_center".to_owned(),
             serde_json::json!({
                 "open": control_center.open,
-                "progress": control_center.progress,
+                "progress": progress(SurfaceKind::ControlCenter),
             }),
         );
         object.insert(
             "launchpad".to_owned(),
             serde_json::json!({
                 "open": launchpad.open,
-                "progress": launchpad.progress,
+                "progress": progress(SurfaceKind::Launchpad),
                 "page": launchpad.page,
                 "query": launchpad.query,
                 "context": launchpad.context_app,
@@ -736,7 +738,7 @@ impl Nekoland {
         object.insert(
             "window_list".to_owned(),
             serde_json::json!({
-                "progress": window_list.progress,
+                "progress": progress(SurfaceKind::WindowList),
                 "thumbnails": windows.iter().filter_map(|window| {
                     let id = window["id"].as_u64()?;
                     let entity = crate::bridge::entity_from_bits(id)?;
@@ -762,7 +764,7 @@ impl Nekoland {
             "notification_center".to_owned(),
             serde_json::json!({
                 "open": notification_center.open,
-                "progress": notification_center.progress,
+                "progress": progress(SurfaceKind::NotificationCenter),
             }),
         );
     }
@@ -967,6 +969,17 @@ impl Nekoland {
         let pixels: HashMap<Entity, (u32, u32)> = self.ui.top_bar_pixels().into_iter().collect();
         let texture_sizes: HashMap<Entity, (u32, u32)> =
             self.ui.top_bar_texture_sizes().into_iter().collect();
+        let world = self.shell.world();
+        let mut surfaces = self.ui.surface_stats();
+        surfaces.sort_by_key(|surface| {
+            let exiting = world
+                .get::<nekoland_shell::ui::UiSurface>(surface.entity)
+                .is_none()
+                || world
+                    .get::<nekoland_shell::ui::UiTransition>(surface.entity)
+                    .is_some_and(|motion| !motion.logical_open);
+            (exiting, surface.entity.to_bits())
+        });
         serde_json::json!({
             "fonts_loaded": self.ui.fonts_loaded,
             "top_bar_registered": self.ui.widget_count(),
@@ -983,7 +996,7 @@ impl Nekoland {
                     "texture": texture_sizes.get(&output).map(|size| [size.0, size.1]),
                 })
             }).collect::<Vec<_>>(),
-            "surfaces": self.ui.surface_stats().into_iter().map(
+            "surfaces": surfaces.into_iter().map(
                 |surface| {
                     serde_json::json!({
                         "id": surface.entity.to_bits(),

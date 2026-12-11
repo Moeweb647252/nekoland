@@ -295,18 +295,15 @@ fn overlay_opacity(state: &Nekoland, output: Entity, overlay: Overlay) -> Option
     Some(UiComposite::of(world, entity).opacity.0.clamp(0.0, 1.0))
 }
 
-fn overlay_owner(state: &Nekoland) -> Option<Overlay> {
+fn overlay_owner(state: &Nekoland, output: Entity) -> Option<Overlay> {
+    use nekoland_shell::ui::{SurfaceKind, surface_on_output};
     let world = state.shell.world();
-    let launchpad = world
-        .get_resource::<nekoland_shell::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0);
-    if launchpad {
-        return Some(Overlay::Launchpad);
-    }
-    let window_list = world
-        .get_resource::<nekoland_shell::components::WindowListState>()
-        .is_some_and(|list| list.open || list.motion.position() > 0.0);
-    window_list.then_some(Overlay::WindowList)
+    [
+        (SurfaceKind::Launchpad, Overlay::Launchpad),
+        (SurfaceKind::WindowList, Overlay::WindowList),
+    ]
+    .into_iter()
+    .find_map(|(kind, overlay)| surface_on_output(world, output, kind).map(|_| overlay))
 }
 
 fn cached_image_texture(
@@ -1239,7 +1236,7 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
     let time = frame_clock_now(state, entity);
     let start = std::time::Instant::now();
     let waiting_for_frame = output_waiting_for_frame(state, entity, &windows, locked);
-    let overlay = overlay_owner(state);
+    let overlay = overlay_owner(state, entity);
     let visuals = FrameVisuals {
         output: entity,
         windows,

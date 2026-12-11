@@ -169,20 +169,14 @@ fn configure_schedule_sets(app: &mut App) {
                 PolicySet::Stage,
                 PolicySet::Layout,
                 PolicySet::Focus,
-                PolicySet::Animate,
                 PolicySet::System,
+                PolicySet::Animate,
             )
                 .chain(),
         )
         .configure_sets(
             bevy_app::PostUpdate,
-            (
-                PolicySet::Layout,
-                ExportSet::Configure,
-                ExportSet::Output,
-                ExportSet::Damage,
-            )
-                .chain(),
+            (ExportSet::Configure, ExportSet::Output, ExportSet::Damage).chain(),
         );
 }
 
@@ -229,7 +223,6 @@ fn add_core_update_systems(app: &mut App) {
                 policy::layout_windows.run_if(policy::window_layout_changed),
                 policy::queue_layout_transactions,
                 policy::sync_layout_rects.run_if(policy::layout_rect_inputs_changed),
-                policy::layout_thumbnails.run_if(policy::thumbnail_layout_inputs_changed),
                 policy::derive_window_states.run_if(policy::window_state_inputs_changed),
                 window_tree::rebuild_visible_window_orders,
             )
@@ -238,17 +231,16 @@ fn add_core_update_systems(app: &mut App) {
             policy::apply_stage_commands
                 .run_if(on_message::<policy::StageCmd>)
                 .in_set(PolicySet::Stage),
-            policy::apply_ui_motion_cmds
-                .run_if(on_message::<policy::UiMotionCmd>)
-                .after(PolicySet::Stage)
-                .before(PolicySet::Layout),
             focus::update_focus
                 .run_if(policy::focus_inputs_changed)
                 .in_set(PolicySet::Focus),
             (
+                ui::apply_ui_motion_cmds.run_if(on_message::<policy::UiMotionCmd>),
                 policy::begin_foreground_animations,
                 animation::advance_visual_animations,
-                policy::drive_ui_motion.run_if(policy::ui_motion_needs_tick),
+                ui::advance_ui_transitions,
+                policy::layout_thumbnails.run_if(policy::thumbnail_layout_inputs_changed),
+                ui::despawn_settled_ui_surfaces,
                 policy::tick_virtual_pad.run_if(policy::virtual_pad_needs_tick),
             )
                 .chain()
@@ -336,14 +328,11 @@ fn add_system_update_systems(app: &mut App) {
 
 fn add_post_update_systems(app: &mut App) {
     app.add_systems(
-        bevy_app::PostUpdate,
-        (
-            ui::sync_ui_surfaces.run_if(ui::ui_surface_inputs_changed),
-            ui::sync_ui_presentation.run_if(ui::ui_presentation_needs_sync),
-        )
-            .chain()
-            .in_set(PolicySet::Layout)
-            .before(ExportSet::Configure),
+        bevy_app::Update,
+        ui::sync_ui_surfaces
+            .run_if(ui::ui_surface_inputs_changed)
+            .after(PolicySet::System)
+            .before(PolicySet::Animate),
     )
     .add_systems(
         bevy_app::PostUpdate,

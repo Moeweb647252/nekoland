@@ -2382,6 +2382,10 @@ mod tests {
         send(&mut shell, open);
         update(&mut shell, 482);
         assert_eq!(
+            ui_surface_on_output(shell.world(), output, kind),
+            Some(surface)
+        );
+        assert_eq!(
             shell.world().resource::<KeyboardFocus>().0,
             FocusTarget::Internal,
             "{kind:?}"
@@ -2906,11 +2910,32 @@ mod tests {
             };
             world
                 .resource_mut::<crate::components::WindowListState>()
-                .snap_progress(1.0);
+                .open = true;
         }
         let mut out = UpdateOutput::default();
+        snap_open_transition(&mut shell, output, crate::ui::SurfaceKind::WindowList);
         shell.update(&FrameInput::default(), &mut out);
         (shell, output, first, second)
+    }
+
+    fn transition_progress(shell: &Shell, output: Entity, kind: crate::ui::SurfaceKind) -> f64 {
+        ui_surface_on_output(shell.world(), output, kind)
+            .and_then(|entity| shell.world().get::<crate::ui::UiTransition>(entity))
+            .map_or(0.0, |transition| transition.driver.position())
+    }
+
+    fn snap_open_transition(shell: &mut Shell, output: Entity, kind: crate::ui::SurfaceKind) {
+        shell.send(crate::policy::UiMotionCmd::Track {
+            output,
+            kind,
+            progress: 1.0,
+        });
+        shell.send(crate::policy::UiMotionCmd::Commit {
+            output,
+            kind,
+            open: true,
+            velocity: 0.0,
+        });
     }
 
     fn owned_touch(
@@ -3006,13 +3031,7 @@ mod tests {
                 },
                 &mut out,
             );
-            if shell
-                .world()
-                .resource::<crate::components::WindowListState>()
-                .motion
-                .position()
-                <= 0.0
-            {
+            if transition_progress(&shell, output, crate::ui::SurfaceKind::WindowList) <= 0.0 {
                 break;
             }
         }
@@ -3054,7 +3073,8 @@ mod tests {
             .world()
             .resource::<crate::components::WindowListState>();
         assert!(!state.open);
-        assert!(state.motion.position() > 0.0);
+        let kind = crate::ui::SurfaceKind::WindowList;
+        assert!(transition_progress(&shell, output, kind) > 0.0);
         assert!(
             shell
                 .world()
@@ -3084,20 +3104,11 @@ mod tests {
                 },
                 &mut out,
             );
-            if shell
-                .world()
-                .resource::<crate::components::WindowListState>()
-                .motion
-                .position()
-                <= 0.0
-            {
+            if transition_progress(&shell, output, kind) <= 0.0 {
                 break;
             }
         }
-        let state = *shell
-            .world()
-            .resource::<crate::components::WindowListState>();
-        assert_eq!(state.motion.position(), 0.0);
+        assert_eq!(transition_progress(&shell, output, kind), 0.0);
         shell.update(
             &FrameInput {
                 now: Duration::from_secs(10),
@@ -4836,14 +4847,9 @@ mod tests {
             .set(Some(crate::ui::TopBarMenuKind::System), InputKind::Pointer);
         shell.update(&FrameInput::default(), &mut out);
         out.clear();
-        assert_eq!(
-            shell
-                .world()
-                .resource::<crate::ui::TopBarMenu>()
-                .fade
-                .position(),
-            1.0
-        );
+        let kind = crate::ui::SurfaceKind::Menu(crate::ui::TopBarMenuKind::System);
+        let entity = ui_surface_on_output(shell.world(), output, kind).unwrap();
+        assert_eq!(transition_progress(&shell, output, kind), 1.0);
         shell.send(crate::policy::UiActionMsg {
             output,
             surface: None,
@@ -4853,7 +4859,13 @@ mod tests {
         shell.update(&FrameInput::default(), &mut out);
         let menu = shell.world().resource::<crate::ui::TopBarMenu>();
         assert_eq!(menu.open, None);
-        assert_eq!(menu.closing, Some(crate::ui::TopBarMenuKind::System));
+        assert!(
+            !shell
+                .world()
+                .get::<crate::ui::UiTransition>(entity)
+                .unwrap()
+                .logical_open
+        );
         for index in 1..=8u64 {
             shell.update(
                 &FrameInput {
@@ -4863,11 +4875,7 @@ mod tests {
                 &mut out,
             );
             if index == 3 {
-                let opacity = shell
-                    .world()
-                    .resource::<crate::ui::TopBarMenu>()
-                    .fade
-                    .position();
+                let opacity = transition_progress(&shell, output, kind) as f32;
                 assert!(
                     (opacity - 0.52).abs() < 0.02,
                     "menu fade should be linear and half done at 48 ms, got {opacity}"
@@ -4896,9 +4904,11 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            shell.world().resource::<crate::ui::TopBarMenu>().closing,
-            None
+        assert!(
+            shell
+                .world()
+                .get::<crate::ui::UiTransition>(entity)
+                .is_none()
         );
         assert!(
             shell
@@ -5050,11 +5060,8 @@ mod tests {
             action: UiAction::ToggleControlCenter,
         });
         shell.update(&FrameInput::default(), &mut out);
-        {
-            let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
-            panel.progress = 1.0;
-            panel.motion.snap(1.0);
-        }
+        let kind = crate::ui::SurfaceKind::ControlCenter;
+        snap_open_transition(&mut shell, output, kind);
         shell.update(&FrameInput::default(), &mut out);
         shell.send(crate::policy::UiActionMsg {
             output,
@@ -5070,9 +5077,59 @@ mod tests {
                 ..FrameInput::default()
             };
             shell.update(&frame, &mut out);
-            progress = shell.world().resource::<crate::ControlCenter>().progress;
+            progress = transition_progress(&shell, output, kind);
         }
         assert!(progress < 0.01, "control center did not settle: {progress}");
+    }
+
+    #[test]
+    fn control_center_samples_its_first_presentation_and_goes_quiet_after_exit() {
+        use crate::ui::SurfaceKind::ControlCenter;
+
+        let (mut shell, output) = output_shell();
+        let mut update = UpdateOutput::default();
+        let frame = |ms| FrameInput {
+            now: Duration::from_millis(ms),
+            next_present: vec![(output, Duration::from_millis(ms + 16))],
+        };
+        let panel_action = |action| crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Pointer,
+            action,
+        };
+
+        shell.send(panel_action(UiAction::ToggleControlCenter));
+        shell.update(&frame(0), &mut update);
+        let entity = ui_surface_on_output(shell.world(), output, ControlCenter).unwrap();
+        let first = transition_progress(&shell, output, ControlCenter);
+        assert!(first > 0.0 && first < 1.0);
+        assert!(update.redraw.contains(&output));
+
+        shell.send(panel_action(UiAction::CloseControlCenter));
+        shell.update(&frame(16), &mut update);
+        assert_eq!(
+            ui_surface_on_output(shell.world(), output, ControlCenter),
+            Some(entity)
+        );
+        let exiting = transition_progress(&shell, output, ControlCenter);
+        assert!(exiting > 0.0 && exiting < first);
+
+        shell.send(panel_action(UiAction::ToggleControlCenter));
+        shell.update(&frame(32), &mut update);
+        assert_eq!(
+            ui_surface_on_output(shell.world(), output, ControlCenter),
+            Some(entity)
+        );
+        let reopening = transition_progress(&shell, output, ControlCenter);
+        assert!(reopening > exiting && reopening < 1.0);
+
+        shell.send(panel_action(UiAction::CloseControlCenter));
+        for index in 3..=60 {
+            shell.update(&frame(index * 16), &mut update);
+        }
+        assert!(ui_surface_on_output(shell.world(), output, ControlCenter).is_none());
+        assert!(update.redraw.is_empty());
     }
 
     #[test]

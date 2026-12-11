@@ -110,16 +110,6 @@ fn window_list_snapshot(
         .world()
         .get::<OutputStage>(output)
         .map(|stage| stage.0.clone())?;
-    let window_list = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::components::WindowListState>()
-        .copied()
-        .unwrap_or_default();
-    if !window_list.open && window_list.motion.position() <= 0.0 {
-        return None;
-    }
-    let ui_size = window_list_ui_size(state);
     let touchscreen = state
         .shell
         .world()
@@ -130,25 +120,9 @@ fn window_list_snapshot(
                 .values()
                 .any(|mapped| *mapped == output)
         });
-    let surface_rect = window_list_surface(state, output);
-    let density = surface_rect
-        .as_ref()
-        .map(|surface| surface.density)
-        .unwrap_or_else(|| nekoland_shell::ui::Density::resolve_size(ui_size, touchscreen));
-    let origin_y = surface_rect
-        .as_ref()
-        .map(|surface| surface.rect.y)
-        .unwrap_or(0.0);
-    Some((stage, surface_rect, density, origin_y, touchscreen))
-}
-
-fn window_list_ui_size(state: &Nekoland) -> nekoland_shell::config::UiSize {
-    state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.ui.size)
-        .unwrap_or_default()
+    let surface = window_list_surface(state, output)?;
+    let (density, origin_y) = (surface.density, surface.rect.y);
+    Some((stage, Some(surface), density, origin_y, touchscreen))
 }
 
 fn window_list_surface(state: &Nekoland, output: Entity) -> Option<nekoland_shell::ui::UiSurface> {

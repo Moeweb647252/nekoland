@@ -25,14 +25,11 @@ pub(super) fn build_notification_center(
     if locked || !state.ui.fonts_loaded {
         return None;
     }
-    let panel_visible = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::NotificationPanel>()
-        .is_some_and(|panel| panel.open || panel.progress > 0.0);
-    if !panel_visible {
-        return None;
-    }
+    nekoland_shell::ui::surface_on_output(
+        state.shell.world(),
+        output,
+        nekoland_shell::ui::SurfaceKind::NotificationCenter,
+    )?;
     let panel = state
         .shell
         .world()

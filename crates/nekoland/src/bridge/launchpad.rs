@@ -41,14 +41,16 @@ pub(super) fn build_launchpad(
     if locked || !state.ui.fonts_loaded {
         return None;
     }
-    let launchpad_visible = state
+    let surface = nekoland_shell::ui::surface_on_output(
+        state.shell.world(),
+        output,
+        nekoland_shell::ui::SurfaceKind::Launchpad,
+    )?;
+    let density = state
         .shell
         .world()
-        .get_resource::<nekoland_shell::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress() > 0.0);
-    if !launchpad_visible {
-        return None;
-    }
+        .get::<nekoland_shell::ui::UiSurface>(surface)?
+        .density;
     let width = display_size.width as f32;
     let height = display_size.height as f32;
     let (hash, density) = {
@@ -64,10 +66,6 @@ pub(super) fn build_launchpad(
             default_ui = nekoland_shell::config::UiConfig::default();
             &default_ui
         };
-        let density = nekoland_shell::ui::Density::resolve_popup_size(
-            ui.size,
-            launchpad.opened_by == nekoland_shell::ui::InputKind::Touch,
-        );
         let apps_revision = world
             .get_resource::<nekoland_shell::apps::AppList>()
             .map_or(0, |list| list.revision);

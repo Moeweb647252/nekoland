@@ -583,7 +583,7 @@ pub fn window_state_inputs_changed(
 
 pub fn layout_thumbnails(
     outputs: Query<(Entity, &OutputStage, &OutputMode)>,
-    window_list: Res<crate::components::WindowListState>,
+    transitions: Query<(&crate::ui::UiSurface, &crate::ui::UiTransition)>,
     windows: Query<
         (
             Entity,
@@ -599,18 +599,20 @@ pub fn layout_thumbnails(
     mut stats: ResMut<crate::ops::LayoutStats>,
 ) {
     count_thumbnail_layout(&mut stats);
-    let progress = window_list.motion.position().clamp(0.0, 1.0);
     for (output, stage, mode) in &outputs {
         let overview = matches!(stage.0.mode, StageMode::Overview { .. });
-        if !window_list.open && progress <= 0.0 {
+        let transition = transitions.iter().find_map(|(surface, transition)| {
+            (surface.output == output && surface.kind == crate::ui::SurfaceKind::WindowList)
+                .then_some(transition)
+        });
+        let progress = transition.map_or(0.0, |transition| transition.driver.position());
+        if !overview
+            && progress <= 0.0
+            && !transition.is_some_and(|transition| transition.logical_open)
+        {
             for (window, on) in &existing {
                 if on.0 == output {
-                    commands
-                        .entity(window)
-                        .remove::<crate::components::ThumbnailRect>();
-                    commands
-                        .entity(window)
-                        .remove::<crate::components::ThumbnailFrom>();
+                    remove_thumbnail(&mut commands, window);
                 }
             }
             continue;
@@ -689,15 +691,17 @@ pub fn layout_thumbnails(
         }
         for (window, _) in visible {
             if !assigned.contains(&window) && thumbnails.contains(window) {
-                commands
-                    .entity(window)
-                    .remove::<crate::components::ThumbnailRect>();
-                commands
-                    .entity(window)
-                    .remove::<crate::components::ThumbnailFrom>();
+                remove_thumbnail(&mut commands, window);
             }
         }
     }
+}
+
+fn remove_thumbnail(commands: &mut Commands, window: Entity) {
+    commands.entity(window).remove::<(
+        crate::components::ThumbnailRect,
+        crate::components::ThumbnailFrom,
+    )>();
 }
 
 fn count_thumbnail_layout(stats: &mut crate::ops::LayoutStats) {
@@ -730,9 +734,15 @@ pub fn thumbnail_layout_inputs_changed(
             Changed<crate::components::LayoutRect>,
         )>,
     >,
-    window_list: Res<crate::components::WindowListState>,
+    transitions: Query<&crate::ui::UiSurface, Changed<crate::ui::UiTransition>>,
+    mut removed: RemovedComponents<crate::ui::UiTransition>,
 ) -> bool {
-    window_list.is_changed() || !outputs.is_empty() || !windows.is_empty()
+    removed.read().next().is_some()
+        || !outputs.is_empty()
+        || !windows.is_empty()
+        || transitions
+            .iter()
+            .any(|surface| surface.kind == crate::ui::SurfaceKind::WindowList)
 }
 
 #[allow(dead_code)]

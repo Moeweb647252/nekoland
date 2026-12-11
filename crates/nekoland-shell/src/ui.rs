@@ -2,6 +2,7 @@
 
 mod menu;
 mod metrics;
+mod transition;
 
 pub use menu::{
     MenuAnchor, MenuContext, MenuDetail, MenuModel, MenuRow, OutputMenuRow, WifiMenuRow,
@@ -9,17 +10,24 @@ pub use menu::{
     menu_order_for_output, menu_rows, top_bar_visible,
 };
 pub use metrics::UiMetrics;
+use transition::spawn_ui_surface;
+pub use transition::{
+    TransitionKind, UiTransition, advance_ui_transitions, apply_ui_motion_cmds,
+    despawn_settled_ui_surfaces,
+};
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::system::SystemParam;
 
 use crate::{
     ControlCenter, InputDevices, ShellConfig,
+    animation::SpringConfig,
     components::{
         LayoutRect, OnOutput, OutputMode, OutputStage, ParentWindow, TargetStates, Unmapped,
     },
     geometry::{Point, Rect, Size},
     stage::{Side, StageKind},
+    time::FrameClock,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -202,6 +210,15 @@ pub struct UiSurface {
     pub rect: Rect,
     pub density: Density,
     pub opened_by: InputKind,
+}
+
+pub fn surface_on_output(world: &World, output: Entity, kind: SurfaceKind) -> Option<Entity> {
+    world
+        .try_query::<(Entity, &UiSurface)>()?
+        .iter(world)
+        .find_map(|(entity, surface)| {
+            (surface.output == output && surface.kind == kind).then_some(entity)
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -755,7 +772,20 @@ pub fn ui_surface_inputs_changed(
         || !removed_unmapped.is_empty()
 }
 
-#[allow(clippy::type_complexity)]
+type ManagedSurfaces<'world, 'state> = Query<
+    'world,
+    'state,
+    (
+        Entity,
+        &'static mut UiSurface,
+        Option<&'static crate::components::UiOffset>,
+        Option<&'static crate::components::UiOpacity>,
+        Option<&'static crate::components::UiScale>,
+        Option<&'static mut UiTransition>,
+    ),
+>;
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn sync_ui_surfaces(
     mut commands: Commands,
     state: UiSurfaceState,
@@ -774,13 +804,8 @@ pub fn sync_ui_surfaces(
         ),
         (With<crate::components::Window>, Without<Unmapped>),
     >,
-    mut surfaces: Query<(
-        Entity,
-        &mut UiSurface,
-        Option<&crate::components::UiOffset>,
-        Option<&crate::components::UiOpacity>,
-        Option<&crate::components::UiScale>,
-    )>,
+    mut surfaces: ManagedSurfaces,
+    clock: Res<FrameClock>,
 ) {
     stats.ui_surface_updates = stats.ui_surface_updates.saturating_add(1);
     let locked = state.lock.state != crate::system::LockState::Unlocked;
@@ -803,7 +828,15 @@ pub fn sync_ui_surfaces(
             &title_window_infos,
         );
     }
-    apply_surface_diff(&mut commands, &mut surfaces, &desired, &mut redraw);
+    apply_surface_diff(
+        &mut commands,
+        &mut surfaces,
+        &desired,
+        |output| !locked && !power_off && outputs.contains(output),
+        clock.now,
+        SpringConfig::from_config(&state.config.0.animation),
+        &mut redraw,
+    );
 }
 
 fn collect_output_infos(
@@ -1006,16 +1039,12 @@ fn push_output_surfaces(
         ),
     );
     push_title_bars(desired, ctx, state);
-    push_control_center(desired, ctx, state);
-    push_notification_center(desired, ctx, state);
-    push_launchpad(desired, ctx, state);
-    push_window_list(desired, ctx, state);
+    push_animated_surfaces(desired, ctx, state);
     push_switcher(desired, ctx, state);
     push_osd(desired, ctx, state);
     push_osk(desired, ctx, state);
     push_power_dialog(desired, ctx, state);
     push_banner(desired, ctx, state);
-    push_menu(desired, ctx, state);
 }
 
 fn push_top_bar(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, visible: bool) {
@@ -1077,57 +1106,121 @@ fn push_title_bars(
     }
 }
 
-fn push_control_center(
+fn push_animated_surfaces(
     desired: &mut Vec<SurfaceSpec>,
     ctx: &OutputContext<'_>,
     state: &OutputSurfaces<'_>,
 ) {
-    let panel = state.panel;
-    if !control_center_visible(*panel, ctx.locked, ctx.power_off) {
+    if ctx.locked || ctx.power_off {
         return;
     }
-    let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
-    let height = 320.0_f64.min((ctx.logical.height - ctx.bar_height - 12.0).max(1.0));
-    let rect = Rect::new(
-        (ctx.logical.width - 320.0 - 8.0).max(0.0),
-        (ctx.bar_height + 4.0).min(ctx.logical.height),
-        320.0,
-        height,
-    );
-    desired.push((
-        ctx.output,
-        SurfaceKind::ControlCenter,
-        rect,
-        density,
-        panel.opened_by,
-    ));
+    let panels = [
+        (
+            SurfaceKind::ControlCenter,
+            state.panel.open,
+            state.panel.opened_by,
+        ),
+        (
+            SurfaceKind::NotificationCenter,
+            state.notification_panel.open,
+            state.notification_panel.opened_by,
+        ),
+        (
+            SurfaceKind::Launchpad,
+            state.launchpad.open,
+            state.launchpad.opened_by,
+        ),
+        (
+            SurfaceKind::WindowList,
+            state.window_list.open || state.overview,
+            state.window_list.opened_by,
+        ),
+    ];
+    for (kind, opened_by) in panels
+        .into_iter()
+        .filter_map(|(kind, open, opened_by)| open.then_some((kind, opened_by)))
+        .chain(
+            state
+                .menu
+                .open
+                .map(|kind| (SurfaceKind::Menu(kind), state.menu.opened_by)),
+        )
+    {
+        let surface = animated_surface(
+            ctx.output,
+            ctx.logical,
+            ctx.bar_height,
+            ctx.config,
+            kind,
+            opened_by,
+        );
+        desired.push((
+            surface.output,
+            surface.kind,
+            surface.rect,
+            surface.density,
+            surface.opened_by,
+        ));
+    }
 }
 
-fn push_notification_center(
-    desired: &mut Vec<SurfaceSpec>,
-    ctx: &OutputContext<'_>,
-    state: &OutputSurfaces<'_>,
-) {
-    let panel = state.notification_panel;
-    if !panel.open && !panel.motion.is_tracking() && panel.progress <= 0.0 {
-        return;
-    }
-    let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
-    let height =
-        crate::ui::notification_center_surface_height(ctx.logical.height, ctx.bar_height, density);
-    let width = 360.0_f64.min((ctx.logical.width - 16.0).max(1.0));
-    desired.push((
-        ctx.output,
-        SurfaceKind::NotificationCenter,
-        Rect::new(
-            (ctx.logical.width - width - 8.0).max(0.0),
-            ctx.bar_height + 8.0,
-            width,
-            height,
+fn animated_surface(
+    output: Entity,
+    logical: Size,
+    bar_height: f64,
+    config: &nekoland_config::Config,
+    kind: SurfaceKind,
+    opened_by: InputKind,
+) -> UiSurface {
+    let density = Density::resolve_popup(config, opened_by == InputKind::Touch);
+    let inset_width = (logical.width - 16.0).max(1.0);
+    let popup_height = (logical.height - bar_height - 12.0).max(1.0);
+    let rect = match kind {
+        SurfaceKind::ControlCenter => Rect::new(
+            (logical.width - 328.0).max(0.0),
+            (bar_height + 4.0).min(logical.height),
+            320.0,
+            320.0_f64.min(popup_height),
         ),
+        SurfaceKind::NotificationCenter => {
+            let width = 360.0_f64.min(inset_width);
+            Rect::new(
+                (logical.width - width - 8.0).max(0.0),
+                bar_height + 8.0,
+                width,
+                notification_center_surface_height(logical.height, bar_height, density),
+            )
+        }
+        SurfaceKind::Launchpad => Rect::new(0.0, 0.0, logical.width, logical.height),
+        SurfaceKind::WindowList => Rect::new(
+            0.0,
+            bar_height.min(logical.height),
+            logical.width,
+            (logical.height - bar_height).max(1.0),
+        ),
+        SurfaceKind::Menu(menu) => {
+            let width = if menu == TopBarMenuKind::Wifi {
+                320.0_f64
+            } else {
+                240.0_f64
+            }
+            .min(inset_width);
+            Rect::new(
+                (logical.width - width - 8.0).max(0.0),
+                bar_height + 4.0,
+                width,
+                popup_height,
+            )
+        }
+        _ => unreachable!("only animated surfaces have a transition layout"),
+    };
+    UiSurface {
+        output,
+        kind,
+        rect,
         density,
-        panel.opened_by,
-    ));
+        opened_by,
+    }
 }
 
 /// Height of the notification-center surface on a given output. The top is
@@ -1138,53 +1231,6 @@ pub fn notification_center_surface_height(
     _density: Density,
 ) -> f64 {
     (logical_height - bar_height - 8.0).max(180.0)
-}
-
-fn push_launchpad(
-    desired: &mut Vec<SurfaceSpec>,
-    ctx: &OutputContext<'_>,
-    state: &OutputSurfaces<'_>,
-) {
-    let launchpad = state.launchpad;
-    if !launchpad.open && !launchpad.motion.is_tracking() && launchpad.progress <= 0.0 {
-        return;
-    }
-    desired.push((
-        ctx.output,
-        SurfaceKind::Launchpad,
-        Rect::new(0.0, 0.0, ctx.logical.width, ctx.logical.height),
-        Density::resolve_popup(ctx.config, launchpad.opened_by == InputKind::Touch),
-        launchpad.opened_by,
-    ));
-}
-
-fn push_window_list(
-    desired: &mut Vec<SurfaceSpec>,
-    ctx: &OutputContext<'_>,
-    state: &OutputSurfaces<'_>,
-) {
-    let window_list = state.window_list;
-    if ctx.locked
-        || ctx.power_off
-        || (!state.overview
-            && !window_list.open
-            && !window_list.motion.is_tracking()
-            && window_list.motion.position() <= 0.0)
-    {
-        return;
-    }
-    desired.push((
-        ctx.output,
-        SurfaceKind::WindowList,
-        Rect::new(
-            0.0,
-            ctx.bar_height.min(ctx.logical.height),
-            ctx.logical.width,
-            (ctx.logical.height - ctx.bar_height).max(1.0),
-        ),
-        Density::resolve_popup(ctx.config, window_list.opened_by == InputKind::Touch),
-        window_list.opened_by,
-    ));
 }
 
 fn push_switcher(
@@ -1308,53 +1354,29 @@ fn push_banner(
     ));
 }
 
-fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
-    let menu = state.menu;
-    if ctx.locked {
-        return;
-    }
-    let Some(kind) = menu.open.or(menu.closing) else {
-        return;
-    };
-    let density = Density::resolve_popup(ctx.config, menu.opened_by == InputKind::Touch);
-    let width = match kind {
-        TopBarMenuKind::Wifi => 320.0_f64.min((ctx.logical.width - 16.0).max(1.0)),
-        _ => 240.0_f64.min((ctx.logical.width - 16.0).max(1.0)),
-    };
-    let x = (ctx.logical.width - width - 8.0).max(0.0);
-    let height = (ctx.logical.height - ctx.bar_height - 12.0).max(1.0);
-    desired.push((
-        ctx.output,
-        SurfaceKind::Menu(kind),
-        Rect::new(x, ctx.bar_height + 4.0, width, height),
-        density,
-        menu.opened_by,
-    ));
-}
-
 fn apply_surface_diff(
     commands: &mut Commands,
-    surfaces: &mut Query<(
-        Entity,
-        &mut UiSurface,
-        Option<&crate::components::UiOffset>,
-        Option<&crate::components::UiOpacity>,
-        Option<&crate::components::UiScale>,
-    )>,
+    surfaces: &mut ManagedSurfaces,
     desired: &[SurfaceSpec],
+    can_keep: impl Fn(Entity) -> bool,
+    now: std::time::Duration,
+    spring: SpringConfig,
     redraw: &mut ResMut<crate::ops::RedrawRequest>,
 ) {
     let mut existing: std::collections::HashMap<(Entity, SurfaceKind), Entity> =
         std::collections::HashMap::with_capacity(surfaces.iter().len());
     let mut duplicates: Vec<(Entity, Entity)> = Vec::new();
-    for (entity, surface, _, _, _) in surfaces.iter() {
+    for (entity, surface, ..) in surfaces.iter() {
         if let Some(previous) = existing.insert((surface.output, surface.kind), entity) {
             duplicates.push((surface.output, previous));
         }
     }
     for (output, kind, rect, density, opened_by) in desired {
+        let transition_kind = TransitionKind::of(*kind);
         if let Some(entity) = existing.remove(&(*output, *kind)) {
-            if let Ok((_, mut surface, offset, opacity, scale)) = surfaces.get_mut(entity) {
+            if let Ok((_, mut surface, offset, opacity, scale, transition)) =
+                surfaces.get_mut(entity)
+            {
                 let next_rect = if matches!(kind, SurfaceKind::ControlCenter | SurfaceKind::Menu(_))
                 {
                     surface.rect
@@ -1368,6 +1390,17 @@ fn apply_surface_diff(
                     ..*surface
                 };
                 surface.set_if_neq(updated);
+                if let Some(mut transition) = transition {
+                    let mut next = *transition;
+                    next.sync_open(true, now, spring);
+                    if transition.set_if_neq(next) {
+                        redraw.queue(*output);
+                    }
+                } else if let Some(kind) = transition_kind {
+                    commands
+                        .entity(entity)
+                        .insert(UiTransition::new(kind, true, now, spring));
+                }
                 if offset.is_none() {
                     commands
                         .entity(entity)
@@ -1385,7 +1418,8 @@ fn apply_surface_diff(
                 }
             }
         } else {
-            commands.spawn((
+            spawn_ui_surface(
+                commands,
                 UiSurface {
                     output: *output,
                     kind: *kind,
@@ -1393,13 +1427,21 @@ fn apply_surface_diff(
                     density: *density,
                     opened_by: *opened_by,
                 },
-                crate::components::UiOffset::default(),
-                crate::components::UiOpacity::default(),
-                crate::components::UiScale::default(),
-            ));
+                transition_kind.map(|kind| UiTransition::new(kind, true, now, spring)),
+            );
         }
     }
     for ((output, _), entity) in existing {
+        if can_keep(output)
+            && let Ok((.., Some(mut transition))) = surfaces.get_mut(entity)
+        {
+            let mut next = *transition;
+            next.sync_open(false, now, spring);
+            if transition.set_if_neq(next) {
+                redraw.queue(output);
+            }
+            continue;
+        }
         redraw.queue(output);
         commands.entity(entity).despawn();
     }
