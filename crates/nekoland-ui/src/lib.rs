@@ -22,6 +22,8 @@ mod switcher;
 mod theme;
 mod title_bar;
 mod virtual_pad;
+#[allow(dead_code)]
+mod widgets;
 mod wifi_password;
 mod window_list;
 
