@@ -50,6 +50,10 @@ pub use wifi_password::{paint_wifi_password, paint_wifi_password_in};
 pub use window_list::{WindowListEntry, WindowListView, paint_window_list};
 
 #[cfg(test)]
+#[allow(dead_code)]
+mod test_util;
+
+#[cfg(test)]
 pub(crate) fn run_ui_frame(
     width: f32,
     height: f32,
@@ -103,6 +107,49 @@ pub struct Widget {
     /// It never changes real egui input.
     /// `None` means "same as `rect`".
     pub icon_rect: Option<Rect>,
+}
+
+/// Result of one egui pass. `content_rect` is the rectangle the page actually
+/// used; the runtime sizes the offscreen texture from it (spec 07 §2.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiOutput {
+    pub actions: Vec<UiAction>,
+    pub widgets: Vec<Widget>,
+    pub content_rect: Rect,
+}
+
+impl Default for UiOutput {
+    fn default() -> Self {
+        Self {
+            actions: Vec::new(),
+            widgets: Vec::new(),
+            content_rect: Rect::NOTHING,
+        }
+    }
+}
+
+impl UiOutput {
+    pub fn clear(&mut self) {
+        self.actions.clear();
+        self.widgets.clear();
+        self.content_rect = Rect::NOTHING;
+    }
+
+    pub fn push_action(&mut self, action: UiAction) {
+        self.actions.push(action);
+    }
+
+    pub fn register(&mut self, widget: Widget) {
+        self.content_rect = if self.content_rect.is_positive() {
+            self.content_rect.union(widget.rect)
+        } else {
+            widget.rect
+        };
+        if let Some(icon) = widget.icon_rect {
+            self.content_rect = self.content_rect.union(icon);
+        }
+        self.widgets.push(widget);
+    }
 }
 
 #[derive(Debug, Clone)]
