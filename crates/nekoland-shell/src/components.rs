@@ -256,6 +256,10 @@ pub struct Visual {
     pub offset: Point,
     pub scale: f64,
     pub alpha: f64,
+    /// Reserved for an animated clip radius. Rendering currently derives the
+    /// rounded rect from `Decoration` and `TargetStates` in
+    /// `bridge::render::window_corner_radius`, so nothing reads this field
+    /// yet. Keep it until the renderer consumes it (plan A-09).
     pub corner_radius: f64,
 }
 
