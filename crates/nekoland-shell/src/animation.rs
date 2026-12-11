@@ -269,6 +269,13 @@ impl MotionDriver {
         self.release_discrete(rest_target, config);
     }
 
+    pub fn set_config(&mut self, config: SpringConfig) {
+        match self {
+            Self::Spring { spring, .. } => spring.set_config(config),
+            Self::Linear(_) => {}
+        }
+    }
+
     pub fn step(&mut self, dt_seconds: f64) -> bool {
         match self {
             Self::Spring { spring, tracking } => !*tracking && spring.step(dt_seconds),

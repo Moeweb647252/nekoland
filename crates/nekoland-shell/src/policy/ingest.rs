@@ -115,6 +115,8 @@ pub fn ingest_config_messages(
     mut config: ResMut<crate::ShellConfig>,
     mut rotation: ResMut<crate::components::Rotation>,
     mut virtual_pad: ResMut<crate::virtual_pad::VirtualPad>,
+    mut transitions: Query<&mut crate::ui::UiTransition>,
+    mut visual_animations: Query<&mut crate::animation::VisualAnimation>,
 ) {
     for message in messages.read() {
         if let SystemMsg::ConfigReloaded(next) = message {
@@ -124,6 +126,13 @@ pub fn ingest_config_messages(
                 ..*rotation
             });
             virtual_pad.apply_config(&next.virtual_pad);
+            let spring = crate::animation::SpringConfig::from_config(&next.animation);
+            for mut transition in &mut transitions {
+                transition.set_config(spring);
+            }
+            for mut animation in &mut visual_animations {
+                animation.spring.set_config(spring);
+            }
         }
     }
 }

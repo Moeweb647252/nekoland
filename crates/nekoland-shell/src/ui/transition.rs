@@ -106,6 +106,10 @@ impl UiTransition {
         }
     }
 
+    pub fn set_config(&mut self, config: SpringConfig) {
+        self.driver.set_config(config);
+    }
+
     fn restart_clock(&mut self, now: Duration) {
         self.last_sample = if self.driver.is_animating() {
             now.max(self.last_sample)

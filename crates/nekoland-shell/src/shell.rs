@@ -3231,6 +3231,60 @@ mod tests {
     }
 
     #[test]
+    fn config_reload_retunes_an_in_flight_control_center_transition() {
+        use crate::policy::UiMotionCmd;
+        let (mut shell, output) = output_shell();
+        let kind = crate::ui::SurfaceKind::ControlCenter;
+        let mut update = UpdateOutput::default();
+        let frame = |ms| FrameInput {
+            now: Duration::from_millis(ms),
+            next_present: vec![(output, Duration::from_millis(ms + 16))],
+        };
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Pointer,
+            action: UiAction::ToggleControlCenter,
+        });
+        shell.update(&frame(0), &mut update);
+        shell.send(UiMotionCmd::Track {
+            output,
+            kind,
+            progress: 0.8,
+        });
+        shell.update(&frame(16), &mut update);
+        shell.send(UiMotionCmd::Commit {
+            output,
+            kind,
+            open: true,
+            velocity: 0.0,
+        });
+        shell.update(&frame(32), &mut update);
+        let fast = {
+            let mut config = nekoland_config::Config::default();
+            config.animation.slowdown = 1.0;
+            shell.send(crate::policy::SystemMsg::ConfigReloaded(config));
+            for frame_index in 0..4 {
+                shell.update(&frame(48 + frame_index * 16), &mut update);
+            }
+            transition_progress(&shell, output, kind)
+        };
+        let slow = {
+            let mut config = nekoland_config::Config::default();
+            config.animation.slowdown = 0.25;
+            shell.send(crate::policy::SystemMsg::ConfigReloaded(config));
+            for frame_index in 0..4 {
+                shell.update(&frame(112 + frame_index * 16), &mut update);
+            }
+            transition_progress(&shell, output, kind)
+        };
+        assert!(
+            slow > fast,
+            "slowdown reload did not retune the animation: {fast} vs {slow}"
+        );
+    }
+
+    #[test]
     fn opening_the_launchpad_closes_the_window_list_and_leaves_overview() {
         let (mut shell, output, _first, _second) = overview_with_two_windows();
         shell.send(crate::policy::KeyAction(

@@ -29,11 +29,7 @@ pub fn begin_foreground_animations(
             continue;
         };
         let target = crate::components::Visual::default();
-        let spring = crate::animation::SpringConfig {
-            stiffness: config.0.animation.stiffness,
-            damping_ratio: config.0.animation.damping_ratio,
-            slowdown: config.0.animation.slowdown,
-        };
+        let spring = crate::animation::SpringConfig::from_config(&config.0.animation);
         if let Ok(mut animation) = animations.get_mut(window) {
             animation.spring.retarget(target, spring);
             continue;
