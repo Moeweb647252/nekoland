@@ -1210,6 +1210,91 @@ accept/read/flush 轮次不算空闲唤醒。
   SSH 均超时，这次产物当时未部署。设备切回 Debian 后重建并部署了包含
   Launchpad 和 OSD 拉伸修复的版本，见本文「egui 重构 E-16」。
 
+## Wi-Fi / 蓝牙状态修复 — 2026-12-10
+
+- 现象：yunluo 上 Wi-Fi 详情页没有 SSID 列表，主面板显示 Wi-Fi 关闭；
+  蓝牙详情页没有设备列表。修复前 `nekoland msg dump` 为
+  `network.connected=null`、`network.networks=[]`，而 NetworkManager 的
+  `wlan0` 实际已连接 `HS_WIFI`。
+- 根因 1：`find_wireless_device` 只检查 `DeviceType==2` 并取第一个设备。
+  yunluo 的 `Devices/2` 是未管理的 `ap0`，真正使用的 `wlan0` 在
+  `Devices/5`（之后重扫变成 `Devices/6`），于是 AP 枚举和连接状态都落在
+  `ap0` 的空结果上。现在只接受 `Managed==true`，优先 `ActiveAccessPoint`
+  非 `/`、再按 `State` 选择。
+- 根因 2：摘要从 `NM_DEVICE` 读取 `ActiveAccessPoint`，但该属性在
+  `NM_WIRELESS` 接口上。改为读取 `NM_WIRELESS`；两者必须一起成功，
+  不再产生 `connected=null` 但 `strength` 有值的半截摘要。
+- 根因 3：旧实现只读取 `Adapter1.Powered` 并忽略设备对象，虽然当时没有
+  `break`，但从未收集
+  `org.bluez.Device1`。现在遍历 ObjectManager 的全部设备，读取
+  `Address`、`Alias`/`Name`、`Connected`，已连接设备排在前面，
+  `connected` 由设备数量计算。
+- UI：控制中心蓝牙详情页列出设备名与地址/“已连接”，最多 6 行；
+  空列表显示“未发现设备”，有设备时显示“已连接 N / M 台设备”。
+  蓝牙页面高度按设备行数增长，网络页补齐 header 到首行的 4 px 间距，
+  修复第 2 个网络的底部裁切。点击设备行发出 `ConnectBluetooth`，
+  经 `SystemRequest::ConnectBluetooth` 调用 BlueZ `Device1.Connect`。
+- 控制中心打开时发 `RefreshNetwork`；`refresh_network` 在 Wi‑Fi 仍开启时
+  保留已枚举的 AP 列表，缓存为空或刚重新开启时立即调用
+  `GetAllAccessPoints`；Wi‑Fi 关闭时清空 `connected`、`strength` 和
+  `networks`。控制中心 view hash 混入 `bluetooth.devices`，设备名、地址或
+  连接状态变化会触发重绘。
+- 开关不再乐观更新：`SystemCmd::SetWifi` 和 `SystemCmd::SetBluetooth`
+  只发 D-Bus 请求，界面状态等 NetworkManager / BlueZ 的属性刷新确认。
+  `set_wifi` 捕获 `WirelessEnabled` 写入失败后只记 `WARN`，再读实际状态；
+  授权被 polkit 拒绝时界面不会错误显示“已关闭”。
+- 回归测试：`dbus-mock` 现在把未管理的 `ap0` 放在 `GetDevices` 第一位、
+  已连接的 `wlan0` 放第二位，并暴露 `org.bluez.Device1`
+  `Neko Headset`。`m5::system_status_tracks_private_dbus_services`
+  断言仍选中 `wlan0`、`networks` 含 `Nekoland`、蓝牙设备列表含
+  `Neko Headset`，并在 `SetBluetoothConnected(true)` 后断言
+  `connected=1`。新增 `m5::external_wifi_toggle_refreshes_the_summary_and_network_list`
+  覆盖外部关闭 Wi-Fi 时清空 `connected/strength/networks`、重新开启时
+  重新枚举 AP 并恢复连接摘要；shell 侧打开控制中心也断言会发
+  `RefreshNetwork`；`wifi_toggle_waits_for_the_backend_confirmation` 和
+  `bluetooth_toggle_waits_for_the_backend_confirmation` 断言 D-Bus 确认前
+  界面状态不翻转。`nekoland-ui` 的页面适配测试新增网络 2 行 + 密码、
+  蓝牙 2 行的组合。新增
+  `m5::control_center_bluetooth_page_connects_a_device` 从控制中心进入
+  蓝牙详情页、点击设备行，断言 BlueZ `Device1.Connect` 后设备变为已连接；
+  `connect_bluetooth` 成功后立即刷新一次蓝牙状态（`refresh_bluetooth`），
+  不依赖信号到达。
+- 验证：`cargo fmt --check`、`cargo clippy --workspace --all-targets --
+  -D warnings`、`cargo test --workspace -- --test-threads=1` 全绿；
+  `m5` 37 项、shell 273 项通过。
+- 真机验收（PID 2227，DSI-1 1200×2000@90，transform=90）：
+  NetworkManager `WirelessEnabled=true`、`wlan0:wifi:connected:HS_WIFI`；
+  `msg dump` 为
+  `enabled=true`、`connected="HS_WIFI"`、`strength=100`、
+  `networks=["HS_WIFI"]`。蓝牙为
+  `available=true`、`enabled=true`、`connected=0`、`devices=[]`
+  （当前没有已配对设备，属正常）。截图 `/tmp/neko-final-main.png`
+  显示主面板 Wi‑Fi 行为 `HS_WIFI`，`/tmp/neko-cc-net-final.png` 显示
+  Wi‑Fi 详情页 `HS_WIFI 100 ✓`，`/tmp/neko-cc-bt-final.png` 显示蓝牙
+  详情页“未发现设备”。
+- 遗留：真机当前没有已配对/可发现蓝牙设备，设备行渲染和点击连接由
+  `m5::control_center_bluetooth_page_connects_a_device` 的私有总线 mock
+  覆盖；接入真实蓝牙设备后再做一次真机复验。
+- 会话/授权背景：上一轮 `cbabd01`（spec `eb1daba`）已修掉
+  `XDG_SESSION_ID` 失效后 logind challenge 落到 remote SSH 会话的问题，
+  `nekoland-session` 先验证会话、再导入会话变量，`Logout` 传明确 id。
+  设备恢复后 `loginctl` 显示会话 2 为 `misaka`、`seat0/tty1`、
+  `Class=user`、`Active=yes`、`Remote=no`；nekoland 进程带
+  `XDG_SESSION_ID=2`、`XDG_SEAT=seat0`，cgroup 在
+  `session.slice/nekoland.service`。因此本轮 Wi‑Fi/蓝牙操作走的是本地
+  登录会话，不再落到 remote SSH 会话。
+- 最终部署：aarch64 `dist` `14,242,208` bytes，sha256
+  `d96156873f636bd7139c955612ee263c1e7d28488e1447475fa8fd6ce2cdd2ca`；
+  `/usr/bin/nekoland` 与运行进程 `/proc/2227/exe` 一致；进程
+  `XDG_SESSION_ID=2`、`XDG_SEAT=seat0`、cgroup 在
+  `user@1000.service/session.slice/nekoland.service`，LOGIND 该会话为
+  `seat0/tty1`、`Class=user`、`Active=yes`、`Remote=no`。恢复时先用
+  `nmcli radio wifi on` 把 `WirelessEnabled` 和 `wlan0` 连接恢复到
+  `HS_WIFI`，再重启用户服务；重启后已核对进程环境与 cgroup 仍是上述
+  本地会话。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
 
 ## 性能 P-21 — 2026-12-10
 
