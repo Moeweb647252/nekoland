@@ -444,29 +444,6 @@ impl OutputUi {
         )
     }
 
-    pub fn power_dialog(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::PowerDialogView,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            view.density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_power_dialog(ui, view, theme, widgets, clicked);
-            },
-        )
-    }
-
     pub fn title_bar(
         &mut self,
         key: SurfaceKey,

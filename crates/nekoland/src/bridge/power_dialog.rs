@@ -1,6 +1,5 @@
 use super::*;
 use nekoland_ui::PowerDialogView;
-use std::hash::{Hash, Hasher};
 
 pub(super) struct PowerDialogFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -11,6 +10,7 @@ struct PowerDialogInput {
     hash: u64,
     scale: f64,
     theme: nekoland_ui::Theme,
+    display_size: ShellSize,
 }
 
 pub(super) fn build_power_dialog(
@@ -47,23 +47,18 @@ pub(super) fn build_power_dialog(
         .map(|config| config.0.ui.clone())
         .unwrap_or_default();
     let density = nekoland_shell::ui::Density::resolve_popup_size(ui.size, true);
-    let panel = nekoland_shell::ui::power_dialog_panel(display_size, menu.confirm.is_some());
     let view = PowerDialogView {
-        width: panel.width as f32,
-        height: panel.height as f32,
         density,
         confirm: menu.confirm,
         focus: menu.focus,
+        focus_visible: true,
     };
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    ui.theme.hash(&mut hasher);
-    ui.size.hash(&mut hasher);
-    ui.accent.hash(&mut hasher);
-    ui.wallpaper.hash(&mut hasher);
-    ui.wallpaper_color.hash(&mut hasher);
-    let hash = hasher.finish();
+    let hash = super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view: &view,
+        scale_bits: scale.to_bits(),
+        dark_bar: true,
+        style: super::ui_pipeline::UiStyleKey::new(&ui),
+    });
     let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
     let entity = {
         let Nekoland {
@@ -86,7 +81,6 @@ pub(super) fn build_power_dialog(
             }
         }
     };
-    crate::bridge::set_ui_rect(state, entity, panel);
     state.ui.power_dim_buffer.resize((
         display_size.width.round().max(1.0) as i32,
         display_size.height.round().max(1.0) as i32,
@@ -100,6 +94,7 @@ pub(super) fn build_power_dialog(
             hash,
             scale,
             theme,
+            display_size,
         },
     );
     power_dialog_elements(state, entity, scale)
@@ -111,77 +106,42 @@ fn refresh_power_dialog(
     entity: Entity,
     input: &PowerDialogInput,
 ) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(input.theme, input.view.density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::PowerDialog,
     };
-    let (mut layout, actions) = ui_output.power_dialog(
-        key,
-        &input.view,
-        input.theme,
-        input.scale as f32,
-        &mut events,
-    );
-    let repaint_delay = layout.repaint_delay;
-    let paint_us = {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        match runtime.ui.paint_surface(
-            backend.renderer(),
+    let Some(result) = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "power dialog render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        }
+            key,
+            constraint: nekoland_ui::power_dialog_content_size(&input.view),
+            density: input.view.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.hash,
+            label: "power dialog",
+        },
+        |ui, icons, out| {
+            nekoland_ui::paint_power_dialog(ui, &input.view, icons, input.theme, out);
+        },
+    ) else {
+        return;
     };
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
+    let content = result.content;
+    if !content.is_positive() {
+        return;
     }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
+    let width = content.width().max(1.0) as f64;
+    let height = content.height().max(1.0) as f64;
+    let actual = ShellRect::new(
+        ((input.display_size.width - width) * 0.5).max(0.0),
+        ((input.display_size.height - height) * 0.5).max(0.0),
+        width,
+        height,
+    );
+    crate::bridge::set_ui_rect(state, entity, actual);
 }
 
 fn power_dialog_elements(

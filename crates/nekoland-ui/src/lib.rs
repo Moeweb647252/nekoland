@@ -42,7 +42,7 @@ pub use notification_center::{
 };
 pub use osd::{OSD_WIDTH, OsdView, osd_content_size, paint_osd};
 pub use osk::{OskView, paint_osk};
-pub use power_dialog::{PowerDialogView, paint_power_dialog};
+pub use power_dialog::{PowerDialogView, paint_power_dialog, power_dialog_content_size};
 pub use switcher::{SwitcherCardMetrics, SwitcherEntry, SwitcherView, paint_switcher};
 pub use theme::{
     FontFace, FontSelection, FontSet, Metrics, Theme, accent, is_dark_color, parse_hex_color,

@@ -806,7 +806,7 @@ fn touching_outside_the_power_dialog_closes_it() {
             nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Release),
         ))
         .unwrap();
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["ui_stats"]["surfaces"]
             .as_array()
             .is_some_and(|surfaces| {

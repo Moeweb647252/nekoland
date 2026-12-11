@@ -12,6 +12,12 @@ pub fn svg(name: &str) -> Option<&'static str> {
         "battery_full" => include_str!("../../nekoland/assets/icons/battery_full.svg"),
         "bedtime" => include_str!("../../nekoland/assets/icons/bedtime.svg"),
         "light_mode" => include_str!("../../nekoland/assets/icons/light_mode.svg"),
+        "lock" => include_str!("../../nekoland/assets/icons/lock.svg"),
+        "restart_alt" => include_str!("../../nekoland/assets/icons/restart_alt.svg"),
+        "power_settings_new" => {
+            include_str!("../../nekoland/assets/icons/power_settings_new.svg")
+        }
+        "logout" => include_str!("../../nekoland/assets/icons/logout.svg"),
         "screen_lock_rotation" => {
             include_str!("../../nekoland/assets/icons/screen_lock_rotation.svg")
         }
