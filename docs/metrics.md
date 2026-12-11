@@ -2411,6 +2411,10 @@ accept/read/flush 轮次不算空闲唤醒。
 - 验证：`cargo test -p nekoland-shell` 263 项通过；
   `cargo clippy -p nekoland-shell --all-targets -- -D warnings` 通过；
   `cargo check --workspace --all-targets` 通过。
+- 2026-12-10 补审：`benches/update.rs` 新增
+  `shell_update_40_windows_with_user_activity_90hz`，断言每轮
+  `LayoutStats.last_updates` 与 `last_work_area_updates` 为 0；实测
+  `10.535–10.759 µs`，低于 20 µs 预算。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

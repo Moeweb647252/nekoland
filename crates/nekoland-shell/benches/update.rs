@@ -5,8 +5,9 @@ use nekoland_shell::{
     components::*,
     geometry::{Point, Scale120, Size},
     osk::OskState,
+    policy::UserActivity,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn bench_shell() -> (Shell, UpdateOutput) {
     let mut shell = Shell::new(
@@ -151,6 +152,49 @@ fn app_benchmark(criterion: &mut Criterion) {
             );
         })
     });
+
+    let (mut shell, mut out) = bench_shell();
+    let mut now = Duration::ZERO;
+    let mut best = Duration::MAX;
+    for _ in 0..10 {
+        let start = Instant::now();
+        for _ in 0..200 {
+            now += Duration::from_micros(11_111);
+            shell.send(UserActivity(now));
+            shell.update(
+                &FrameInput {
+                    now,
+                    next_present: Vec::new(),
+                },
+                &mut out,
+            );
+            let stats = *shell.world().resource::<nekoland_shell::ops::LayoutStats>();
+            assert_eq!(stats.last_updates, 0);
+            assert_eq!(stats.last_work_area_updates, 0);
+            assert!(out.configures.is_empty() && out.redraw.is_empty());
+        }
+        best = best.min(start.elapsed() / 200);
+    }
+    assert!(
+        best <= Duration::from_micros(20),
+        "90 Hz UserActivity Shell::update with 40 real windows took {best:?}, over the 20 us budget"
+    );
+    criterion.bench_function(
+        "shell_update_40_windows_with_user_activity_90hz",
+        |bencher| {
+            bencher.iter(|| {
+                now += Duration::from_micros(11_111);
+                shell.send(UserActivity(now));
+                shell.update(
+                    &FrameInput {
+                        now,
+                        next_present: Vec::new(),
+                    },
+                    &mut out,
+                );
+            })
+        },
+    );
 }
 
 criterion_group!(benches, app_benchmark);

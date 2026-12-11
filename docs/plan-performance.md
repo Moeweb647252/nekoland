@@ -310,6 +310,7 @@
 - **验证与回归测试**：
   - 新增单测（修前必败）：40 窗口稳态后发送 `UserActivity(now + 11ms)` 并跑 `Shell::update()`，断言 `LayoutStats.last_work_area_updates == 0`、`LayoutStats.last_updates == 0`，且 `derive_window_states` / `sync_ui_surfaces` 未运行。
   - 扩展 `crates/nekoland-shell/benches/update.rs`：新增 `shell_update_40_windows_with_user_activity_90hz` 基准，断言 `<= 20 µs`。
+  - 补审（2026-12-10）：基准已补齐并实测 **10.535–10.759 µs**，满足 20 µs 断言。
 
 ---
 
