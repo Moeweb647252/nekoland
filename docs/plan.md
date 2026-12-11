@@ -172,6 +172,7 @@
     `sha256 4c3c811c…dfcc5` 已构建，真机仍离线未部署。
   - 2026-12-09 性能专项规划（P 阶段）：新增 [`spec/13-performance.md`](spec/13-performance.md)（R-PERF-1 到 R-PERF-12）与 [`plan-performance.md`](plan-performance.md)（P-01 到 P-22，按 4 波落地），覆盖 DRM 硬件光标/直出、TBDR 离屏 FBO、紧凑 OSK/PowerDialog、不透明壁纸遮挡与 1/8 模糊修复、字形图集与 `TitleBar` viewport 泄漏、90Hz `LastActivity` 拆分与 `VisibleWindowOrderCache`、VirtualPad 零 `timerfd` 抖动、每帧零克隆、D-Bus 精准订阅隔离及 `.desktop` 异步索引扫描。用户已确认并同步 `LastActivity` 拆分（02 §3、09 §4）与 `TitleBar` viewport 槽位池化（07 §2.1），单独作 `spec:` 提交后开始按波次实施。
   - 2026-12-09 会话/授权链修复：真机 `XDG_SESSION_ID=2` 已是 logind 里不存在的旧会话，电源按钮的 challenge 因此来自 remote session；`nekoland-session` 改成先验证 logind 会话再导入变量，`login_session_path` 在 id 失效时按 UID 和 `seat0`/`Class=user` 找回本地会话，`Logout` 改为传明确的 session id，不再用可能误杀 SSH 的 `auto`。spec 09 §9 已同步，新增失败时回退到本地会话的集成测试和 logout 单元测试；真机仍需先建立 seat0/tty1 的本地 active 会话后复测。
+  - 2026-12-11 egui 界面层重构规划（E 阶段）：更新 [`spec/07-ui.md`](spec/07-ui.md) §2.2、§2.5、§2.9、§6（新增 **R-UI-8** 要求使用 egui 布局引擎与同源原子控件、清理 shell 侧纯视觉子模块像素表、扩展内容驱动弹出层的离屏自适应尺寸与 `set_ui_rect` 回写、顶栏锚点改按 `UiAction` 匹配、弹出层阴影暂不做、控制中心两列 1:1 且禁用滑块可见），并新增实施计划 [`plan-egui-refactor.md`](plan-egui-refactor.md)（E-01 到 E-16，按 6 个 Wave 分步落地；不硬做视觉稿细碎特判、不做弹出层阴影、不碰动画状态机与新动效）。按 AGENTS.md §1，spec 修改单独作 `spec:` 提交后再按 E-01 起实施。
 
 ## 1. 前提
 
