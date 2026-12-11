@@ -22,35 +22,50 @@ impl Default for SpringConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpringPrecision {
+    pub position_eps: f64,
+    pub velocity_eps: f64,
+}
+
+impl SpringPrecision {
+    pub const PIXELS: Self = Self {
+        position_eps: 0.5,
+        velocity_eps: 1.0,
+    };
+
+    pub const NORMALIZED: Self = Self {
+        position_eps: 0.002,
+        velocity_eps: 0.02,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spring {
     position: f64,
     velocity: f64,
     target: f64,
     config: SpringConfig,
-}
-
-impl Default for Spring {
-    fn default() -> Self {
-        Self::new(0.0, SpringConfig::default())
-    }
+    precision: SpringPrecision,
 }
 
 impl Spring {
-    pub fn new(target: f64, config: SpringConfig) -> Self {
-        Self {
-            position: 0.0,
-            velocity: 0.0,
-            target,
-            config,
-        }
+    pub fn new(target: f64, config: SpringConfig, precision: SpringPrecision) -> Self {
+        Self::from_position(0.0, 0.0, target, config, precision)
     }
 
-    pub fn from_position(position: f64, velocity: f64, target: f64, config: SpringConfig) -> Self {
+    pub fn from_position(
+        position: f64,
+        velocity: f64,
+        target: f64,
+        config: SpringConfig,
+        precision: SpringPrecision,
+    ) -> Self {
         Self {
             position,
             velocity,
             target,
             config,
+            precision,
         }
     }
 
@@ -66,8 +81,13 @@ impl Spring {
         self.target
     }
 
-    pub fn retarget(&mut self, target: f64) {
+    pub fn retarget(&mut self, target: f64, config: SpringConfig) {
         self.target = target;
+        self.set_config(config);
+    }
+
+    pub fn set_config(&mut self, config: SpringConfig) {
+        self.config = config;
     }
 
     pub fn set_velocity(&mut self, velocity: f64) {
@@ -75,15 +95,17 @@ impl Spring {
     }
 
     /// Advance by `dt_seconds`. Returns true while still animating.
-    pub fn advance(&mut self, dt_seconds: f64) -> bool {
-        if dt_seconds <= 0.0 {
-            return !self.is_at_rest();
+    pub fn step(&mut self, dt_seconds: f64) -> bool {
+        if !self.within_precision() && dt_seconds > 0.0 {
+            let dt = dt_seconds * self.config.slowdown.max(f64::EPSILON);
+            for step in spring_substeps(dt, self.config) {
+                self.integrate(step);
+            }
         }
-        let dt = dt_seconds * self.config.slowdown.max(f64::EPSILON);
-        for step in spring_substeps(dt, self.config) {
-            self.integrate(step);
+        if self.within_precision() {
+            self.snap(self.target);
         }
-        !self.is_at_rest()
+        self.has_work()
     }
 
     fn integrate(&mut self, dt: f64) {
@@ -97,11 +119,21 @@ impl Spring {
     }
 
     pub fn is_at_rest(&self) -> bool {
-        (self.position - self.target).abs() < 0.5 && self.velocity.abs() < 1.0
+        self.position == self.target && self.velocity == 0.0
     }
 
-    pub fn snap(&mut self) {
-        self.position = self.target;
+    pub fn has_work(&self) -> bool {
+        !self.is_at_rest()
+    }
+
+    fn within_precision(&self) -> bool {
+        (self.position - self.target).abs() <= self.precision.position_eps
+            && self.velocity.abs() <= self.precision.velocity_eps
+    }
+
+    pub fn snap(&mut self, value: f64) {
+        self.position = value;
+        self.target = value;
         self.velocity = 0.0;
     }
 }
@@ -131,26 +163,26 @@ pub struct PointSpring {
 impl PointSpring {
     pub fn new(target: Point, config: SpringConfig) -> Self {
         Self {
-            x: Spring::new(target.x, config),
-            y: Spring::new(target.y, config),
+            x: Spring::new(target.x, config, SpringPrecision::PIXELS),
+            y: Spring::new(target.y, config, SpringPrecision::PIXELS),
         }
     }
 
     pub fn from_position(current: Point, target: Point, config: SpringConfig) -> Self {
         Self {
-            x: Spring::from_position(current.x, 0.0, target.x, config),
-            y: Spring::from_position(current.y, 0.0, target.y, config),
+            x: Spring::from_position(current.x, 0.0, target.x, config, SpringPrecision::PIXELS),
+            y: Spring::from_position(current.y, 0.0, target.y, config, SpringPrecision::PIXELS),
         }
     }
 
-    pub fn retarget(&mut self, target: Point) {
-        self.x.retarget(target.x);
-        self.y.retarget(target.y);
+    pub fn retarget(&mut self, target: Point, config: SpringConfig) {
+        self.x.retarget(target.x, config);
+        self.y.retarget(target.y, config);
     }
 
     pub fn advance(&mut self, dt_seconds: f64) -> bool {
-        let mut running = self.x.advance(dt_seconds);
-        running |= self.y.advance(dt_seconds);
+        let mut running = self.x.step(dt_seconds);
+        running |= self.y.step(dt_seconds);
         running
     }
 
@@ -159,107 +191,135 @@ impl PointSpring {
     }
 }
 
-/// Normalized 0..1 spring used by compositor-drawn UI blocks. Unlike
-/// `Spring`, its rest thresholds are meaningful for progress values. While
-/// `tracking` is set a gesture owns the position (it is written exactly and
-/// the velocity is effectively measured from gesture samples); `release`
-/// hands it back to the spring so a discrete open/close settles smoothly.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MotionDriver {
+    Spring { spring: Spring, tracking: bool },
+    Linear(LinearFade),
+}
+
+impl MotionDriver {
+    pub fn spring(position: f64, config: SpringConfig) -> Self {
+        let position = position.clamp(0.0, 1.0);
+        Self::Spring {
+            spring: Spring::from_position(
+                position,
+                0.0,
+                position,
+                config,
+                SpringPrecision::NORMALIZED,
+            ),
+            tracking: false,
+        }
+    }
+
+    pub fn position(&self) -> f64 {
+        match self {
+            Self::Spring { spring, .. } => spring.position().clamp(0.0, 1.0),
+            Self::Linear(fade) => f64::from(fade.position()),
+        }
+    }
+
+    pub fn is_tracking(&self) -> bool {
+        matches!(self, Self::Spring { tracking: true, .. })
+    }
+
+    pub fn is_animating(&self) -> bool {
+        match self {
+            Self::Spring { spring, tracking } => !tracking && spring.has_work(),
+            Self::Linear(fade) => fade.has_work(),
+        }
+    }
+
+    pub fn track(&mut self, value: f64) {
+        if let Self::Spring { spring, tracking } = self {
+            spring.snap(value.clamp(0.0, 1.0));
+            *tracking = true;
+        }
+    }
+
+    pub fn release_discrete(&mut self, target: f64, config: SpringConfig) {
+        self.release_gesture(target, 0.0, config);
+    }
+
+    pub fn release_gesture(&mut self, target: f64, velocity: f64, config: SpringConfig) {
+        match self {
+            Self::Spring { spring, tracking } => {
+                *tracking = false;
+                spring.retarget(target.clamp(0.0, 1.0), config);
+                spring.set_velocity(velocity.clamp(-8.0, 8.0));
+            }
+            Self::Linear(fade) => fade.snap(target as f32),
+        }
+    }
+
+    pub fn cancel_gesture(&mut self, rest_target: f64, config: SpringConfig) {
+        self.release_discrete(rest_target, config);
+    }
+
+    pub fn step(&mut self, dt_seconds: f64) -> bool {
+        match self {
+            Self::Spring { spring, tracking } => !*tracking && spring.step(dt_seconds),
+            Self::Linear(fade) => fade.step(dt_seconds),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProgressSpring {
-    position: f64,
-    velocity: f64,
-    target: f64,
-    config: SpringConfig,
-    tracking: bool,
-    started: bool,
-    last: Duration,
+    driver: MotionDriver,
+    last: Option<Duration>,
+}
+
+impl Default for ProgressSpring {
+    fn default() -> Self {
+        Self {
+            driver: MotionDriver::spring(0.0, SpringConfig::default()),
+            last: None,
+        }
+    }
 }
 
 impl ProgressSpring {
     pub fn position(&self) -> f64 {
-        self.position.clamp(0.0, 1.0)
-    }
-
-    pub fn velocity(&self) -> f64 {
-        self.velocity
+        self.driver.position()
     }
 
     pub fn target(&self) -> f64 {
-        self.target.clamp(0.0, 1.0)
-    }
-
-    pub fn started_at(&self) -> Option<Duration> {
-        self.started.then_some(self.last)
-    }
-
-    pub fn is_tracking(&self) -> bool {
-        self.tracking
-    }
-
-    pub fn is_at_rest(&self) -> bool {
-        !self.tracking && (self.position - self.target).abs() < 0.002 && self.velocity.abs() < 0.02
-    }
-
-    /// Gesture path: take the exact visual progress and keep the spring out
-    /// of the way until `release`.
-    pub fn track(&mut self, value: f64) {
-        self.position = value.clamp(0.0, 1.0);
-        self.target = self.position;
-        self.velocity = 0.0;
-        self.tracking = true;
-        self.started = false;
-        self.last = Duration::ZERO;
-    }
-
-    /// Gesture path with the release velocity already in progress units per
-    /// second. `track` is used while the gesture moves; the recognizer fills
-    /// in `velocity` on the final sample before `release`.
-    pub fn track_with_velocity(&mut self, value: f64, velocity: f64) {
-        self.track(value);
-        self.velocity = velocity.clamp(-8.0, 8.0);
-    }
-
-    /// Snap without animation and leave the spring idle.
-    pub fn snap(&mut self, value: f64) {
-        self.tracking = false;
-        self.track(value);
-        self.tracking = false;
-        self.started = false;
-        self.last = Duration::ZERO;
-    }
-
-    /// Hand control back to the spring and move toward `target`.
-    pub fn release(&mut self, target: f64, config: SpringConfig) {
-        self.release_with_velocity(target, config, self.velocity);
-    }
-
-    pub fn release_with_velocity(&mut self, target: f64, config: SpringConfig, velocity: f64) {
-        self.tracking = false;
-        self.config = config;
-        self.target = target.clamp(0.0, 1.0);
-        self.velocity = velocity.clamp(-8.0, 8.0);
-        self.started = false;
-        self.last = Duration::ZERO;
-        if (self.position - self.target).abs() <= f64::EPSILON {
-            self.velocity = 0.0;
+        match self.driver {
+            MotionDriver::Spring { spring, .. } => spring.target(),
+            MotionDriver::Linear(_) => unreachable!(),
         }
     }
 
+    pub fn is_tracking(&self) -> bool {
+        self.driver.is_tracking()
+    }
+
+    pub fn track(&mut self, value: f64) {
+        self.last = None;
+        self.driver.track(value);
+    }
+
+    pub fn snap(&mut self, value: f64) {
+        self.track(value);
+        self.release(value, SpringConfig::default());
+    }
+
+    pub fn release(&mut self, target: f64, config: SpringConfig) {
+        self.release_with_velocity(target, config, 0.0);
+    }
+
+    pub fn release_with_velocity(&mut self, target: f64, config: SpringConfig, velocity: f64) {
+        self.driver.release_gesture(target, velocity, config);
+    }
+
     pub fn has_work(&self) -> bool {
-        !self.tracking && (!self.is_at_rest() || (self.position - self.target).abs() > f64::EPSILON)
+        self.driver.is_animating()
     }
 
     pub fn ensure_target(&mut self, target: f64, config: SpringConfig) -> bool {
         let target = target.clamp(0.0, 1.0);
-        if self.tracking {
-            return false;
-        }
-        if self.position == self.target && (self.position - target).abs() <= f64::EPSILON {
-            self.position = target;
-            self.velocity = 0.0;
-            return false;
-        }
-        if (self.target - target).abs() <= f64::EPSILON {
+        if self.is_tracking() || self.target() == target {
             return false;
         }
         self.release(target, config);
@@ -267,37 +327,12 @@ impl ProgressSpring {
     }
 
     /// Advance by wall time. Returns true while still moving.
-    pub fn advance(&mut self, now: Duration) -> bool {
-        if self.tracking || self.is_at_rest() {
-            return false;
-        }
-        let dt = if self.last.is_zero() {
-            0.0
-        } else {
-            now.saturating_sub(self.last).as_secs_f64().min(0.1)
-        };
-        self.started = true;
-        self.last = now;
-        if dt <= f64::EPSILON {
-            return true;
-        }
-        let dt = dt * self.config.slowdown.max(f64::EPSILON);
-        for step in spring_substeps(dt, self.config) {
-            let displacement = self.position - self.target;
-            let omega = self.config.stiffness.max(0.0).sqrt();
-            let damping = 2.0 * self.config.damping_ratio.max(0.0) * omega;
-            let acceleration = -self.config.stiffness * displacement - damping * self.velocity;
-            self.velocity += acceleration * step;
-            self.position += self.velocity * step;
-        }
-        if (self.position - self.target).abs() < 0.002 && self.velocity.abs() < 0.02 {
-            self.position = self.target;
-            self.velocity = 0.0;
-            self.started = false;
-            false
-        } else {
-            true
-        }
+    pub fn advance(&mut self, now: Duration, frame_start: Duration) -> bool {
+        let last = self.last.unwrap_or(frame_start);
+        let dt = now.saturating_sub(last).as_secs_f64().min(0.1);
+        let active = self.driver.step(dt);
+        self.last = active.then_some(now.max(last));
+        active
     }
 }
 
@@ -308,8 +343,9 @@ pub struct LinearFade {
     position: f32,
     from: f32,
     target: f32,
-    started_at: Option<Duration>,
-    duration: Duration,
+    elapsed: f64,
+    duration: f64,
+    active: bool,
 }
 
 impl Default for LinearFade {
@@ -318,8 +354,9 @@ impl Default for LinearFade {
             position: 1.0,
             from: 1.0,
             target: 1.0,
-            started_at: None,
-            duration: Duration::ZERO,
+            elapsed: 0.0,
+            duration: 0.0,
+            active: false,
         }
     }
 }
@@ -330,60 +367,50 @@ impl LinearFade {
     }
 
     pub fn has_work(&self) -> bool {
-        self.started_at.is_some()
+        self.active
     }
 
     pub fn snap(&mut self, value: f32) {
         self.position = value.clamp(0.0, 1.0);
         self.from = self.position;
         self.target = self.position;
-        self.started_at = None;
-        self.duration = Duration::ZERO;
+        self.elapsed = 0.0;
+        self.duration = 0.0;
+        self.active = false;
     }
 
-    /// Start a fade from the current position. The first `advance` call
-    /// samples the clock; subsequent calls move linearly toward `target`.
-    pub fn begin(&mut self, target: f32, duration: Duration) {
+    pub fn begin(&mut self, target: f32, duration: f64) {
         self.from = self.position();
         self.target = target.clamp(0.0, 1.0);
         self.duration = duration;
-        self.started_at = None;
-        if duration.is_zero() {
-            self.position = self.target;
+        self.elapsed = 0.0;
+        self.active = duration > 0.0 && self.from != self.target;
+        if !self.active {
+            self.snap(self.target);
         }
     }
 
-    pub fn advance(&mut self, now: Duration) -> bool {
-        if self.duration.is_zero() {
+    pub fn step(&mut self, dt_seconds: f64) -> bool {
+        if !self.active {
             return false;
         }
-        let Some(started_at) = self.started_at else {
-            self.started_at = Some(now);
-            return true;
-        };
-        let elapsed = now.saturating_sub(started_at).as_secs_f32();
-        let duration = self.duration.as_secs_f32();
-        let progress = (elapsed / duration).clamp(0.0, 1.0);
-        self.position = self.from + (self.target - self.from) * progress;
-        if progress >= 1.0 {
-            self.position = self.target;
-            self.started_at = None;
-            false
+        self.elapsed += dt_seconds.max(0.0);
+        if self.elapsed >= self.duration {
+            self.snap(self.target);
         } else {
-            true
+            let progress = (self.elapsed / self.duration) as f32;
+            self.position = self.from + (self.target - self.from) * progress;
         }
+        self.active
     }
 }
 
 impl VisualSpring {
     pub fn new(target: crate::components::Visual, config: SpringConfig) -> Self {
         Self {
-            offset: PointSpring {
-                x: Spring::new(target.offset.x, config),
-                y: Spring::new(target.offset.y, config),
-            },
-            scale: Spring::new(target.scale, config),
-            alpha: Spring::new(target.alpha, config),
+            offset: PointSpring::new(target.offset, config),
+            scale: Spring::new(target.scale, config, SpringPrecision::PIXELS),
+            alpha: Spring::new(target.alpha, config, SpringPrecision::PIXELS),
         }
     }
 
@@ -393,27 +420,34 @@ impl VisualSpring {
         config: SpringConfig,
     ) -> Self {
         Self {
-            offset: PointSpring {
-                x: Spring::from_position(current.offset.x, 0.0, target.offset.x, config),
-                y: Spring::from_position(current.offset.y, 0.0, target.offset.y, config),
-            },
-            scale: Spring::from_position(current.scale, 0.0, target.scale, config),
-            alpha: Spring::from_position(current.alpha, 0.0, target.alpha, config),
+            offset: PointSpring::from_position(current.offset, target.offset, config),
+            scale: Spring::from_position(
+                current.scale,
+                0.0,
+                target.scale,
+                config,
+                SpringPrecision::PIXELS,
+            ),
+            alpha: Spring::from_position(
+                current.alpha,
+                0.0,
+                target.alpha,
+                config,
+                SpringPrecision::PIXELS,
+            ),
         }
     }
 
-    pub fn retarget(&mut self, target: crate::components::Visual) {
-        self.offset.x.retarget(target.offset.x);
-        self.offset.y.retarget(target.offset.y);
-        self.scale.retarget(target.scale);
-        self.alpha.retarget(target.alpha);
+    pub fn retarget(&mut self, target: crate::components::Visual, config: SpringConfig) {
+        self.offset.retarget(target.offset, config);
+        self.scale.retarget(target.scale, config);
+        self.alpha.retarget(target.alpha, config);
     }
 
     pub fn advance(&mut self, dt_seconds: f64) -> bool {
-        let mut running = self.offset.x.advance(dt_seconds);
-        running |= self.offset.y.advance(dt_seconds);
-        running |= self.scale.advance(dt_seconds);
-        running |= self.alpha.advance(dt_seconds);
+        let mut running = self.offset.advance(dt_seconds);
+        running |= self.scale.step(dt_seconds);
+        running |= self.alpha.step(dt_seconds);
         running
     }
 
@@ -473,47 +507,47 @@ mod tests {
 
     #[test]
     fn critically_damped_spring_converges() {
-        let mut spring = Spring::new(1.0, SpringConfig::default());
+        let mut spring = Spring::new(1.0, SpringConfig::default(), SpringPrecision::NORMALIZED);
         for _ in 0..200 {
-            spring.advance(1.0 / 60.0);
+            spring.step(1.0 / 60.0);
         }
         assert!(spring.is_at_rest());
-        assert!((spring.position() - 1.0).abs() < 1.0);
+        assert_eq!(spring.position(), 1.0);
+        assert_eq!(spring.velocity(), 0.0);
     }
 
     #[test]
     fn slowdown_stretches_animation() {
-        let mut fast = Spring::new(1.0, SpringConfig::default());
+        let mut fast = Spring::new(1.0, SpringConfig::default(), SpringPrecision::NORMALIZED);
         let mut slow = Spring::new(
             1.0,
             SpringConfig {
                 slowdown: 0.5,
                 ..SpringConfig::default()
             },
+            SpringPrecision::NORMALIZED,
         );
-        fast.advance(0.05);
-        slow.advance(0.05);
+        fast.step(0.05);
+        slow.step(0.05);
         assert!(fast.position() > slow.position());
     }
 
     #[test]
     fn progress_spring_keeps_release_velocity() {
         let config = SpringConfig::default();
-        let mut spring = ProgressSpring::default();
-        spring.track_with_velocity(0.4, 2.5);
-        spring.release_with_velocity(1.0, config, 2.5);
-        spring.advance(Duration::from_millis(16));
-        spring.advance(Duration::from_millis(32));
+        let mut spring = MotionDriver::spring(0.0, config);
+        spring.track(0.4);
+        spring.release_gesture(1.0, 2.5, config);
+        spring.step(0.016);
         assert!(
             spring.position() > 0.4,
             "release velocity should move toward the open target"
         );
 
-        let mut slow = ProgressSpring::default();
-        slow.track_with_velocity(0.4, 0.0);
-        slow.release_with_velocity(1.0, config, 0.0);
-        slow.advance(Duration::from_millis(16));
-        slow.advance(Duration::from_millis(32));
+        let mut slow = MotionDriver::spring(0.0, config);
+        slow.track(0.4);
+        slow.release_gesture(1.0, 0.0, config);
+        slow.step(0.016);
         assert!(
             spring.position() > slow.position(),
             "a faster release should advance further than a zero-velocity release"
@@ -523,17 +557,98 @@ mod tests {
     #[test]
     fn a_large_progress_step_does_not_overshoot_and_bounce_back() {
         let config = SpringConfig::default();
-        let mut spring = ProgressSpring::default();
-        spring.snap(0.0);
-        spring.release(1.0, config);
-        spring.advance(Duration::from_millis(16));
-        spring.advance(Duration::from_millis(116));
+        let mut spring = Spring::new(1.0, config, SpringPrecision::NORMALIZED);
+        spring.step(0.1);
         assert!(spring.velocity() >= 0.0, "large step reversed velocity");
         assert!(
             spring.position() <= 1.0,
             "progress escaped its range: {}",
             spring.position()
         );
+    }
+
+    #[test]
+    fn near_zero_release_snaps_without_an_extra_frame() {
+        let config = SpringConfig::default();
+        for position in [0.0001, 0.0005, 0.001, 0.0019] {
+            let mut driver = MotionDriver::spring(position, config);
+            driver.release_discrete(0.0, config);
+            assert!(driver.is_animating());
+            assert!(!driver.step(0.0));
+            assert!(!driver.is_animating());
+            assert_eq!(driver.position(), 0.0);
+        }
+    }
+
+    #[test]
+    fn spring_work_and_exact_rest_are_complements() {
+        for position in [0.0, 0.0019, 0.4, 1.0] {
+            for velocity in [-2.0, 0.0, 0.01, 8.0] {
+                for target in [0.0, 1.0] {
+                    let mut spring = Spring::from_position(
+                        position,
+                        velocity,
+                        target,
+                        SpringConfig::default(),
+                        SpringPrecision::NORMALIZED,
+                    );
+                    for _ in 0..120 {
+                        assert_ne!(spring.has_work(), spring.is_at_rest());
+                        assert_eq!(spring.step(0.016), spring.has_work());
+                    }
+                    assert!(spring.is_at_rest());
+                    assert_eq!(spring.position(), target);
+                    assert_eq!(spring.velocity(), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn discrete_close_does_not_inherit_opening_velocity() {
+        let config = SpringConfig::default();
+        let mut driver = MotionDriver::spring(0.0, config);
+        driver.release_discrete(1.0, config);
+        driver.step(0.016);
+        let position = driver.position();
+        driver.release_discrete(0.0, config);
+        assert_eq!(driver.position(), position);
+        driver.step(0.016);
+        assert!(driver.position() < position);
+    }
+
+    #[test]
+    fn linear_fade_advances_on_its_first_sample() {
+        let mut fade = LinearFade::default();
+        fade.begin(0.0, 0.1);
+        assert!(fade.has_work());
+        assert!(fade.step(0.016));
+        assert!((fade.position() - 0.84).abs() <= f32::EPSILON);
+        assert!(!fade.step(0.1));
+        assert!(!fade.has_work());
+        assert_eq!(fade.position(), 0.0);
+
+        fade.begin(1.0, 0.0);
+        assert_eq!(fade.position(), 1.0);
+        assert!(!fade.has_work());
+    }
+
+    #[test]
+    fn cancelled_gesture_returns_to_logical_target() {
+        let config = SpringConfig::default();
+        let mut driver = MotionDriver::spring(0.0, config);
+        driver.track(0.4);
+        assert!(driver.is_tracking());
+        assert!(!driver.step(0.016));
+        assert_eq!(driver.position(), 0.4);
+        driver.cancel_gesture(0.0, config);
+        assert!(!driver.is_tracking());
+        assert!(driver.is_animating());
+        for _ in 0..120 {
+            driver.step(0.016);
+        }
+        assert!(!driver.is_animating());
+        assert_eq!(driver.position(), 0.0);
     }
 
     #[test]

@@ -546,6 +546,7 @@ pub struct TopBarMenu {
     pub closing: Option<TopBarMenuKind>,
     pub closing_for: Option<Entity>,
     pub fade: crate::animation::LinearFade,
+    pub(crate) fade_sample: Option<std::time::Duration>,
 }
 
 impl TopBarMenu {
@@ -602,7 +603,8 @@ impl TopBarMenu {
         if let Some(kind) = self.open {
             self.closing = Some(kind);
             self.closing_for = self.target;
-            self.fade.begin(0.0, std::time::Duration::from_millis(100));
+            self.fade.begin(0.0, 0.1);
+            self.fade_sample = None;
         }
     }
 }

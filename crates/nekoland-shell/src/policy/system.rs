@@ -225,22 +225,22 @@ pub fn drive_ui_motion(
     let launchpad_progress = {
         let data = launchpad.bypass_change_detection();
         let open = data.open;
-        advance_block(&mut data.motion, open, frame_now, spring)
+        advance_block(&mut data.motion, open, frame_now, clock.now, spring)
     };
     let window_list_progress = {
         let data = window_list.bypass_change_detection();
         let open = data.open;
-        advance_block(&mut data.motion, open, frame_now, spring)
+        advance_block(&mut data.motion, open, frame_now, clock.now, spring)
     };
     let control_progress = {
         let data = control.bypass_change_detection();
         let open = data.open;
-        advance_block(&mut data.motion, open, frame_now, spring)
+        advance_block(&mut data.motion, open, frame_now, clock.now, spring)
     };
     let notification_progress = {
         let data = notification.bypass_change_detection();
         let open = data.open;
-        advance_block(&mut data.motion, open, frame_now, spring)
+        advance_block(&mut data.motion, open, frame_now, clock.now, spring)
     };
     let launched = launchpad_progress.is_some_and(|step| step.active);
     let window_listed = window_list_progress.is_some_and(|step| step.active);
@@ -272,33 +272,7 @@ pub fn drive_ui_motion(
         notification.set_changed();
     }
 
-    let (menu_work, menu_changed, menu_done) = {
-        let data = menu.bypass_change_detection();
-        if data.open.is_some() {
-            if data.fade.position() != 1.0 {
-                data.fade.snap(1.0);
-            }
-            (false, false, false)
-        } else if data.closing.is_some() {
-            let before = data.fade.position();
-            let work = data.fade.advance(clock.now);
-            let changed = data.fade.position() != before;
-            (work, changed, !work && !data.fade.has_work())
-        } else {
-            (false, false, false)
-        }
-    };
-    let menu_fading = menu_work;
-
-    if menu_changed || menu_done {
-        let data = menu.bypass_change_detection();
-        if menu_done {
-            data.closing = None;
-            data.closing_for = None;
-        }
-        menu.set_changed();
-    }
-
+    let menu_fading = advance_menu_fade(&clock, &surfaces, &mut menu);
     queue_motion_redraws(
         &surfaces,
         &mut redraw,
@@ -310,6 +284,36 @@ pub fn drive_ui_motion(
         ],
         menu_fading,
     );
+}
+
+fn advance_menu_fade(
+    clock: &crate::time::FrameClock,
+    surfaces: &Query<&crate::ui::UiSurface>,
+    menu: &mut ResMut<crate::ui::TopBarMenu>,
+) -> bool {
+    let data = menu.bypass_change_detection();
+    let Some(kind) = data.closing.filter(|_| data.open.is_none()) else {
+        return false;
+    };
+    let now = surfaces
+        .iter()
+        .find(|surface| surface.kind == crate::ui::SurfaceKind::Menu(kind))
+        .map_or(clock.now, |surface| {
+            clock.next_present(surface.output).max(clock.now)
+        });
+    let last = data.fade_sample.unwrap_or(clock.now);
+    let before = data.fade.position();
+    let work = data.fade.step(now.saturating_sub(last).as_secs_f64());
+    data.fade_sample = work.then_some(now.max(last));
+    let changed = data.fade.position() != before;
+    if !work {
+        data.closing = None;
+        data.closing_for = None;
+    }
+    if changed || !work {
+        menu.set_changed();
+    }
+    work
 }
 
 pub fn ui_motion_needs_tick(
@@ -365,6 +369,7 @@ fn advance_block(
     motion: &mut crate::animation::ProgressSpring,
     open: bool,
     now: Duration,
+    frame_start: Duration,
     config: crate::animation::SpringConfig,
 ) -> Option<MotionStep> {
     let target = if open { 1.0 } else { 0.0 };
@@ -375,7 +380,7 @@ fn advance_block(
         return None;
     }
     let before = motion.position();
-    let active = motion.advance(now);
+    let active = motion.advance(now, frame_start);
     let position = motion.position();
     let changed = position != before;
     if !active && !changed {

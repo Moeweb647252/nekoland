@@ -536,6 +536,7 @@ fn opening_launchpad_from_overview_closes_the_window_list() {
             nekoland_ipc::StageCommand::Overview,
         ))
         .unwrap();
+    settle(&compositor, 480);
     let dump = compositor
         .wait_for_stage_with("overview", |dump| {
             dump["window_list"]["progress"]
@@ -554,6 +555,7 @@ fn opening_launchpad_from_overview_closes_the_window_list() {
             action: nekoland_ipc::LaunchpadCommand::Show,
         })
         .unwrap();
+    settle(&compositor, 480);
     let dump = compositor
         .wait_until(
             |dump| {
