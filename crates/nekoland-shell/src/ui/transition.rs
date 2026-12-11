@@ -383,24 +383,52 @@ mod tests {
             .id();
         world
             .resource_mut::<FrameClock>()
-            .set_next_present(first, now + Duration::from_millis(16));
+            .set_next_present(first, now + Duration::from_nanos(16_666_667));
         world
             .resource_mut::<FrameClock>()
-            .set_next_present(second, now + Duration::from_millis(8));
+            .set_next_present(second, now + Duration::from_nanos(8_333_333));
+        world.resource_mut::<RedrawRequest>().0.clear();
         world.run_system_once(advance_ui_transitions).unwrap();
-        let first_position = world
+        let first_after_first = world
             .get::<UiTransition>(first_entity)
             .unwrap()
             .driver
             .position();
-        let second_position = world
+        let second_after_first = world
             .get::<UiTransition>(second_entity)
             .unwrap()
             .driver
             .position();
-        assert!(first_position > second_position);
+        assert!(first_after_first > second_after_first);
         let redraw = world.resource::<RedrawRequest>();
         assert!(redraw.0.contains(&first));
         assert!(redraw.0.contains(&second));
+
+        world.resource_mut::<FrameClock>().now = now + Duration::from_nanos(16_666_667);
+        world.resource_mut::<RedrawRequest>().0.clear();
+        world.run_system_once(advance_ui_transitions).unwrap();
+        let second_after_second = world
+            .get::<UiTransition>(second_entity)
+            .unwrap()
+            .driver
+            .position();
+        assert!(
+            second_after_second > second_after_first,
+            "the 120 Hz output must advance on its own next_present"
+        );
+        assert_eq!(
+            world
+                .get::<UiTransition>(first_entity)
+                .unwrap()
+                .driver
+                .position(),
+            first_after_first,
+            "sampling the 120 Hz output must not advance the 60 Hz output"
+        );
+        assert_eq!(
+            world.resource::<RedrawRequest>().0,
+            vec![second],
+            "sampling the 120 Hz output must only queue that output"
+        );
     }
 }

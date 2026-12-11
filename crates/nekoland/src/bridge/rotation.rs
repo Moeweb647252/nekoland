@@ -18,6 +18,14 @@ pub(crate) struct RotationAnimation {
 }
 
 impl RotationAnimation {
+    pub(crate) fn set_config(&mut self, config: SpringConfig) {
+        for snapshot in &mut self.snapshots {
+            if let Some(driver) = snapshot.driver.as_mut() {
+                driver.set_config(config);
+            }
+        }
+    }
+
     pub(crate) fn advance(&mut self, output: Entity, now: Duration) -> bool {
         let Some(snapshot) = self
             .snapshots

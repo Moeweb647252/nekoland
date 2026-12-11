@@ -384,6 +384,9 @@ impl Nekoland {
     pub(crate) fn reload_config(&mut self) -> Result<(), String> {
         let config = nekoland_config::load(self.paths.output_config.as_deref())
             .map_err(|error| error.to_string())?;
+        self.runtime.rotation_animation.set_config(
+            nekoland_shell::animation::SpringConfig::from_config(&config.animation),
+        );
         self.shell
             .send(nekoland_shell::policy::SystemMsg::ConfigReloaded(
                 config.clone(),

@@ -488,6 +488,30 @@ mod tests {
     }
 
     #[test]
+    fn active_animation_retunes_when_config_changes() {
+        let fast = SpringConfig::default();
+        let slow = SpringConfig {
+            slowdown: 0.25,
+            ..fast
+        };
+        let mut driver = MotionDriver::spring(0.0, fast);
+        driver.release_discrete(1.0, fast);
+        driver.step(0.016);
+        let before = driver.position();
+        driver.set_config(slow);
+        driver.step(0.016);
+        let after = driver.position();
+        let mut baseline = MotionDriver::spring(0.0, fast);
+        baseline.release_discrete(1.0, fast);
+        baseline.step(0.016);
+        baseline.step(0.016);
+        assert!(
+            after - before < baseline.position() - before,
+            "reloading to slowdown 0.25 must stretch the remainder"
+        );
+    }
+
+    #[test]
     fn progress_spring_keeps_release_velocity() {
         let config = SpringConfig::default();
         let mut spring = MotionDriver::spring(0.0, config);
