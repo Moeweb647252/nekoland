@@ -202,6 +202,10 @@ pub struct ThumbnailFrom(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 #[component(summary_tick)]
+pub struct ThumbnailTarget(pub Rect);
+
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[component(summary_tick)]
 pub struct CanvasRect(pub Rect);
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]

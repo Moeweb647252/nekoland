@@ -46,7 +46,9 @@ pub fn update_focus(
     switcher: Res<crate::switcher::Switcher>,
     internal_focus: Res<crate::system::InternalFocus>,
     mut focus: ResMut<KeyboardFocus>,
+    mut stats: ResMut<crate::ops::LayoutStats>,
 ) {
+    stats.focus_updates = stats.focus_updates.saturating_add(1);
     let active = active.0;
     let stage = active.and_then(|output| stages.get(output).ok());
     let topmost = windows

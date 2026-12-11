@@ -10,9 +10,10 @@ pub use menu::{
     top_bar_visible,
 };
 pub use metrics::UiMetrics;
+pub(crate) use transition::remove_thumbnail;
 use transition::spawn_ui_surface;
 pub use transition::{
-    TransitionKind, UiTransition, advance_ui_transitions, apply_ui_motion_cmds,
+    TransitionKind, UiTransition, advance_ui_transitions, animate_thumbnails, apply_ui_motion_cmds,
     despawn_settled_ui_surfaces,
 };
 

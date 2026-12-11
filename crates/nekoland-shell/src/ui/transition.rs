@@ -5,8 +5,11 @@ use bevy_ecs::prelude::*;
 use crate::{
     ShellConfig,
     animation::{LinearFade, MotionDriver, SpringConfig},
-    components::{InputDevices, OutputMode, UiOffset, UiOpacity, UiScale},
-    geometry::Point,
+    components::{
+        InputDevices, OnOutput, OutputMode, ThumbnailFrom, ThumbnailRect, ThumbnailTarget,
+        UiOffset, UiOpacity, UiScale, Unmapped,
+    },
+    geometry::{Point, Rect},
     ops::RedrawRequest,
     policy::UiMotionCmd,
     system::{LockState, Power, PowerState, SessionLock},
@@ -52,11 +55,10 @@ impl TransitionKind {
                 scale: UiScale((1.1 - 0.1 * progress) as f32),
                 ..base
             },
-            Self::Fade => UiComposite {
+            Self::Fade | Self::OverviewFade => UiComposite {
                 opacity: UiOpacity(progress as f32),
                 ..base
             },
-            Self::OverviewFade => base,
         }
     }
 }
@@ -266,6 +268,59 @@ pub fn despawn_settled_ui_surfaces(
         {
             commands.entity(entity).despawn();
             redraw.queue(surface.output);
+        }
+    }
+}
+
+pub(crate) fn remove_thumbnail(commands: &mut Commands, window: Entity) {
+    commands
+        .entity(window)
+        .remove::<(ThumbnailFrom, ThumbnailTarget, ThumbnailRect)>();
+}
+
+pub fn animate_thumbnails(
+    mut commands: Commands,
+    lists: Query<(&UiSurface, &UiTransition, Ref<UiOpacity>)>,
+    mut windows: Query<(
+        Entity,
+        Option<Ref<OnOutput>>,
+        Ref<ThumbnailFrom>,
+        Ref<ThumbnailTarget>,
+        Option<&mut ThumbnailRect>,
+        Has<Unmapped>,
+    )>,
+) {
+    for (window, output, from, target, rect, unmapped) in &mut windows {
+        let Some((_, transition, opacity)) =
+            output.as_ref().filter(|_| !unmapped).and_then(|output| {
+                lists.iter().find(|(surface, _, _)| {
+                    surface.kind == SurfaceKind::WindowList && surface.output == output.0
+                })
+            })
+        else {
+            remove_thumbnail(&mut commands, window);
+            continue;
+        };
+        if rect.is_some()
+            && !opacity.is_changed()
+            && !target.is_changed()
+            && !from.is_changed()
+            && !output.is_some_and(|output| output.is_changed())
+        {
+            continue;
+        }
+        let progress = transition.driver.position();
+        let lerp = |start, end| start + (end - start) * progress;
+        let next = ThumbnailRect(Rect::new(
+            lerp(from.0.x, target.0.x),
+            lerp(from.0.y, target.0.y),
+            lerp(from.0.width, target.0.width),
+            lerp(from.0.height, target.0.height),
+        ));
+        if let Some(mut rect) = rect {
+            rect.set_if_neq(next);
+        } else {
+            commands.entity(window).insert(next);
         }
     }
 }

@@ -221,6 +221,7 @@ fn add_core_update_systems(app: &mut App) {
                 policy::layout_windows.run_if(policy::window_layout_changed),
                 policy::queue_layout_transactions,
                 policy::sync_layout_rects.run_if(policy::layout_rect_inputs_changed),
+                policy::layout_thumbnails.run_if(policy::thumbnail_layout_inputs_changed),
                 policy::derive_window_states.run_if(policy::window_state_inputs_changed),
                 window_tree::rebuild_visible_window_orders,
             )
@@ -237,8 +238,8 @@ fn add_core_update_systems(app: &mut App) {
                 policy::begin_foreground_animations,
                 animation::advance_visual_animations,
                 ui::advance_ui_transitions,
-                policy::layout_thumbnails.run_if(policy::thumbnail_layout_inputs_changed),
                 ui::despawn_settled_ui_surfaces,
+                ui::animate_thumbnails,
                 policy::tick_virtual_pad.run_if(policy::virtual_pad_needs_tick),
             )
                 .chain()

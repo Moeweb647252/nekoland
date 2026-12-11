@@ -8,8 +8,8 @@ use bevy_ecs::prelude::*;
 use crate::{
     components::{
         CanvasRect, CanvasViewport, ClientSize, ExclusiveZones, LayoutRect, OnOutput, OutputMode,
-        OutputStage, ParentWindow, SizeHints, TargetRect, TargetStates, Unmapped, WantsFullscreen,
-        Window, WorkArea,
+        OutputStage, ParentWindow, SizeHints, TargetRect, Unmapped, WantsFullscreen, Window,
+        WorkArea,
     },
     geometry::{Rect, Size},
     stage::{Side, StageKind, StageMode},
@@ -80,6 +80,7 @@ pub fn window_layout_changed(
     modes: Query<Entity, Changed<OutputMode>>,
     mut removed_parents: RemovedComponents<ParentWindow>,
     mut removed_fullscreen: RemovedComponents<WantsFullscreen>,
+    mut mapped: RemovedComponents<Unmapped>,
     windows: Query<
         Entity,
         Or<(
@@ -87,14 +88,16 @@ pub fn window_layout_changed(
             Changed<ClientSize>,
             Changed<SizeHints>,
             Changed<ParentWindow>,
-            Changed<TargetStates>,
             Changed<WantsFullscreen>,
             Added<OnOutput>,
             Changed<OnOutput>,
         )>,
     >,
 ) -> bool {
-    if removed_parents.read().next().is_some() || removed_fullscreen.read().next().is_some() {
+    if removed_parents.read().count() > 0
+        || removed_fullscreen.read().count() > 0
+        || mapped.read().count() > 0
+    {
         return true;
     }
     !(stages.is_empty()
@@ -111,7 +114,6 @@ type LayoutWindow<'a> = (
     Option<&'a mut CanvasRect>,
     Option<&'a ClientSize>,
     Option<&'a SizeHints>,
-    Option<&'a TargetStates>,
     Option<&'a WantsFullscreen>,
     &'a mut TargetRect,
 );
@@ -146,7 +148,7 @@ pub fn layout_windows(
         .iter()
         .map(|(entity, output, ..)| (entity, output.0))
         .collect();
-    for (entity, on, parent, canvas, client, hints, states, wants, target) in windows.iter_mut() {
+    for (entity, on, parent, canvas, client, hints, wants, target) in windows.iter_mut() {
         if let Some(parent) = parent {
             let Some((_, _, area, _, viewport)) = parent_outputs
                 .get(&parent.0)
@@ -187,8 +189,7 @@ pub fn layout_windows(
                 desired.insert(entity, target);
             }
             StageMode::Single(window) if *window == entity => {
-                let fullscreen = wants.is_some_and(|wants| wants.0)
-                    || states.is_some_and(|states| states.fullscreen);
+                let fullscreen = wants.is_some_and(|wants| wants.0);
                 desired.insert(entity, if fullscreen { full } else { area.0 });
             }
             StageMode::Split {
@@ -214,7 +215,7 @@ pub fn layout_windows(
     let child_canvas = place_child_layouts(children, &mut desired);
 
     for (entity, rect) in desired {
-        if let Ok((_, _, _, canvas, _, _, _, _, mut target)) = windows.get_mut(entity) {
+        if let Ok((_, _, _, canvas, .., mut target)) = windows.get_mut(entity) {
             if target.set_if_neq(TargetRect(rect)) {
                 dirty.0 = true;
             }
@@ -583,7 +584,9 @@ pub fn window_state_inputs_changed(
 
 pub fn layout_thumbnails(
     outputs: Query<(Entity, &OutputStage, &OutputMode)>,
-    transitions: Query<(&crate::ui::UiSurface, &crate::ui::UiTransition)>,
+    surfaces: Query<&crate::ui::UiSurface>,
+    window_list: Res<crate::components::WindowListState>,
+    mut motions: MessageReader<super::UiMotionCmd>,
     windows: Query<
         (
             Entity,
@@ -593,28 +596,22 @@ pub fn layout_thumbnails(
         ),
         (With<Window>, Without<Unmapped>),
     >,
-    existing: Query<(Entity, &OnOutput), With<crate::components::ThumbnailRect>>,
-    mut thumbnails: Query<&mut crate::components::ThumbnailRect>,
+    mut thumbnails: Query<&mut crate::components::ThumbnailTarget>,
     mut commands: Commands,
     mut stats: ResMut<crate::ops::LayoutStats>,
 ) {
     count_thumbnail_layout(&mut stats);
+    let previews: Vec<_> = motions
+        .read()
+        .filter_map(window_list_track_output)
+        .collect();
     for (output, stage, mode) in &outputs {
         let overview = matches!(stage.0.mode, StageMode::Overview { .. });
-        let transition = transitions.iter().find_map(|(surface, transition)| {
-            (surface.output == output && surface.kind == crate::ui::SurfaceKind::WindowList)
-                .then_some(transition)
-        });
-        let progress = transition.map_or(0.0, |transition| transition.driver.position());
         if !overview
-            && progress <= 0.0
-            && !transition.is_some_and(|transition| transition.logical_open)
+            && !window_list.open
+            && !previews.contains(&output)
+            && !has_window_list(&surfaces, output)
         {
-            for (window, on) in &existing {
-                if on.0 == output {
-                    remove_thumbnail(&mut commands, window);
-                }
-            }
             continue;
         }
         let visible: Vec<(Entity, Option<Rect>)> = windows
@@ -670,38 +667,42 @@ pub fn layout_thumbnails(
                 .find(|(entity, _)| *entity == window)
                 .and_then(|(_, layout)| *layout)
                 .unwrap_or(rect);
-            let rect = Rect::new(
-                start.x + (rect.x - start.x) * progress,
-                start.y + (rect.y - start.y) * progress,
-                start.width + (rect.width - start.width) * progress,
-                start.height + (rect.height - start.height) * progress,
-            );
-            if overview && !matches!(windows.get(window), Ok((_, _, _, Some(_)))) {
+            if !matches!(windows.get(window), Ok((_, _, _, Some(_)))) {
                 commands
                     .entity(window)
                     .insert(crate::components::ThumbnailFrom(start));
             }
             if let Ok(mut thumbnail) = thumbnails.get_mut(window) {
-                thumbnail.set_if_neq(crate::components::ThumbnailRect(rect));
+                thumbnail.set_if_neq(crate::components::ThumbnailTarget(rect));
             } else {
                 commands
                     .entity(window)
-                    .insert(crate::components::ThumbnailRect(rect));
+                    .insert(crate::components::ThumbnailTarget(rect));
             }
         }
         for (window, _) in visible {
             if !assigned.contains(&window) && thumbnails.contains(window) {
-                remove_thumbnail(&mut commands, window);
+                crate::ui::remove_thumbnail(&mut commands, window);
             }
         }
     }
 }
 
-fn remove_thumbnail(commands: &mut Commands, window: Entity) {
-    commands.entity(window).remove::<(
-        crate::components::ThumbnailRect,
-        crate::components::ThumbnailFrom,
-    )>();
+fn window_list_track_output(motion: &super::UiMotionCmd) -> Option<Entity> {
+    match motion {
+        super::UiMotionCmd::Track {
+            output,
+            kind: crate::ui::SurfaceKind::WindowList,
+            ..
+        } => Some(*output),
+        _ => None,
+    }
+}
+
+fn has_window_list(surfaces: &Query<&crate::ui::UiSurface>, output: Entity) -> bool {
+    surfaces.iter().any(|surface| {
+        surface.output == output && surface.kind == crate::ui::SurfaceKind::WindowList
+    })
 }
 
 fn count_thumbnail_layout(stats: &mut crate::ops::LayoutStats) {
@@ -734,15 +735,28 @@ pub fn thumbnail_layout_inputs_changed(
             Changed<crate::components::LayoutRect>,
         )>,
     >,
-    transitions: Query<&crate::ui::UiSurface, Changed<crate::ui::UiTransition>>,
-    mut removed: RemovedComponents<crate::ui::UiTransition>,
+    window_list: Res<crate::components::WindowListState>,
+    lock: Res<crate::system::SessionLock>,
+    power: Res<crate::system::Power>,
+    surfaces: Query<&crate::ui::UiSurface>,
+    mut motions: MessageReader<super::UiMotionCmd>,
+    mut removed_windows: RemovedComponents<crate::components::OnOutput>,
+    mut removed_unmapped: RemovedComponents<Unmapped>,
 ) -> bool {
-    removed.read().next().is_some()
+    let mut new_preview = false;
+    for output in motions.read().filter_map(window_list_track_output) {
+        new_preview |= !has_window_list(&surfaces, output);
+    }
+    let windows_removed = removed_windows.read().count() > 0;
+    let windows_mapped = removed_unmapped.read().count() > 0;
+    new_preview
+        || windows_removed
+        || windows_mapped
+        || window_list.is_changed()
+        || lock.is_changed()
+        || power.is_changed()
         || !outputs.is_empty()
         || !windows.is_empty()
-        || transitions
-            .iter()
-            .any(|surface| surface.kind == crate::ui::SurfaceKind::WindowList)
 }
 
 #[allow(dead_code)]

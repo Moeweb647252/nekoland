@@ -3150,6 +3150,87 @@ mod tests {
     }
 
     #[test]
+    fn overview_fade_interpolates_without_rerunning_layout_or_focus() {
+        use crate::{ops::LayoutStats, policy::UiMotionCmd, ui::SurfaceKind::WindowList};
+        let (mut shell, output, window, _) = overview_with_two_windows();
+        let from = shell.world().get::<ThumbnailFrom>(window).unwrap().0;
+        let target = shell.world().get::<ThumbnailTarget>(window).unwrap().0;
+        shell.send(UiMotionCmd::Track {
+            output,
+            kind: WindowList,
+            progress: 0.5,
+        });
+        shell.send(crate::policy::StageCmd::ExitOverview { output });
+        shell.send(UiMotionCmd::Commit {
+            output,
+            kind: WindowList,
+            open: false,
+            velocity: 0.0,
+        });
+        let mut update = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut update);
+        let surface = ui_surface_on_output(shell.world(), output, WindowList).unwrap();
+        assert_eq!(
+            shell.world().get::<UiOpacity>(surface),
+            Some(&UiOpacity(0.5))
+        );
+        let rect = shell.world().get::<ThumbnailRect>(window).unwrap().0;
+        assert_eq!(
+            rect,
+            Rect::new(
+                f64::midpoint(from.x, target.x),
+                f64::midpoint(from.y, target.y),
+                f64::midpoint(from.width, target.width),
+                f64::midpoint(from.height, target.height),
+            )
+        );
+        let baseline = *shell.world().resource::<LayoutStats>();
+        for frame in 1..=20 {
+            shell.update(
+                &FrameInput {
+                    now: Duration::from_millis(frame * 11),
+                    ..FrameInput::default()
+                },
+                &mut update,
+            );
+            let stats = shell.world().resource::<LayoutStats>();
+            assert_eq!(
+                (
+                    stats.last_updates,
+                    stats.last_work_area_updates,
+                    stats.last_thumbnail_updates
+                ),
+                (0, 0, 0)
+            );
+            assert_eq!(stats.thumbnail_updates, baseline.thumbnail_updates);
+            assert_eq!(stats.ui_surface_updates, baseline.ui_surface_updates);
+            assert_eq!(stats.focus_updates, baseline.focus_updates);
+        }
+        assert_eq!(
+            shell.world().get::<ThumbnailTarget>(window),
+            Some(&ThumbnailTarget(target))
+        );
+        assert_ne!(
+            shell.world().get::<ThumbnailRect>(window),
+            Some(&ThumbnailRect(rect))
+        );
+
+        for frame in 21..=60 {
+            shell.update(
+                &FrameInput {
+                    now: Duration::from_millis(frame * 11),
+                    ..FrameInput::default()
+                },
+                &mut update,
+            );
+        }
+        assert!(shell.world().get::<UiOpacity>(surface).is_none());
+        assert!(shell.world().get::<ThumbnailFrom>(window).is_none());
+        assert!(shell.world().get::<ThumbnailTarget>(window).is_none());
+        assert!(shell.world().get::<ThumbnailRect>(window).is_none());
+    }
+
+    #[test]
     fn opening_the_launchpad_closes_the_window_list_and_leaves_overview() {
         let (mut shell, output, _first, _second) = overview_with_two_windows();
         shell.send(crate::policy::KeyAction(
