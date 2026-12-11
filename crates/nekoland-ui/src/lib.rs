@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    fmt,
     hash::{Hash, Hasher},
 };
 
@@ -39,7 +40,7 @@ pub use power_dialog::{PowerDialogView, paint_power_dialog};
 pub use switcher::{SwitcherCardMetrics, SwitcherEntry, SwitcherView, paint_switcher};
 pub use theme::{
     FontFace, FontSelection, FontSet, Metrics, Theme, accent, is_dark_color, parse_hex_color,
-    theme_visuals,
+    theme_style, theme_visuals,
 };
 pub use title_bar::{TitleBarView, paint_title_bar};
 pub use virtual_pad::{
@@ -97,7 +98,7 @@ pub const TOP_BAR: &str = "TopBar";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Widget {
     pub action: UiAction,
-    pub action_label: String,
+    pub action_label: &'static str,
     pub text: String,
     /// Geometry used by `dump` and menus to anchor or click a control.
     /// This is not a second hit-test implementation: real pointer and touch
@@ -107,6 +108,49 @@ pub struct Widget {
     /// It never changes real egui input.
     /// `None` means "same as `rect`".
     pub icon_rect: Option<Rect>,
+}
+
+/// `f32` wrapper with total equality/hashing. `-0.0` is normalized so views
+/// derived from geometry hash deterministically.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HashF32(pub f32);
+
+impl Eq for HashF32 {}
+
+impl Hash for HashF32 {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let bits = if self.0 == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            self.0.to_bits()
+        };
+        bits.hash(state);
+    }
+}
+
+impl fmt::Display for HashF32 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// `egui::Rect` with total equality/hashing for derived views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HashRect(pub Rect);
+
+impl Default for HashRect {
+    fn default() -> Self {
+        Self(Rect::NOTHING)
+    }
+}
+
+impl Hash for HashRect {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        HashF32(self.0.min.x).hash(state);
+        HashF32(self.0.min.y).hash(state);
+        HashF32(self.0.max.x).hash(state);
+        HashF32(self.0.max.y).hash(state);
+    }
 }
 
 /// Result of one egui pass. `content_rect` is the rectangle the page actually
@@ -664,7 +708,7 @@ pub(crate) fn top_bar_action_label(action: &UiAction) -> &'static str {
 
 fn widget(widgets: &mut Vec<Widget>, rect: Rect, action: UiAction, text: &str) {
     widgets.push(Widget {
-        action_label: top_bar_action_label(&action).to_owned(),
+        action_label: top_bar_action_label(&action),
         action,
         text: text.to_owned(),
         rect,

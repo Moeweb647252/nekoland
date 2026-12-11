@@ -225,7 +225,7 @@ pub fn paint_switcher(
         );
         widgets.push(Widget {
             action: UiAction::SwitcherSelect(entry.window),
-            action_label: "switcher.select".to_owned(),
+            action_label: "switcher.select",
             text: entry.title.clone(),
             rect,
             icon_rect: None,

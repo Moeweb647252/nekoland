@@ -34,7 +34,7 @@ pub fn run_ui_frame_full(
 ) -> (UiOutput, egui::FullOutput) {
     let ctx = Context::default();
     ctx.set_fonts(test_font_set().definitions());
-    ctx.set_visuals_of(egui::Theme::Dark, crate::theme_visuals(theme, density));
+    ctx.set_style_of(egui::Theme::Dark, crate::theme_style(theme, density));
     let viewport = test_viewport();
     let mut input = egui::RawInput {
         viewport_id: viewport,
@@ -171,7 +171,7 @@ pub fn click_widget(
         },
     ];
     ctx.set_fonts(test_font_set().definitions());
-    ctx.set_visuals_of(egui::Theme::Dark, crate::theme_visuals(theme, density));
+    ctx.set_style_of(egui::Theme::Dark, crate::theme_style(theme, density));
     let mut final_out = UiOutput::default();
     let frame_events = [
         Vec::new(),
@@ -263,7 +263,7 @@ mod tests {
     fn widget(action_label: &'static str, rect: Rect) -> Widget {
         Widget {
             action: UiAction::Consume,
-            action_label: action_label.to_owned(),
+            action_label,
             text: action_label.to_owned(),
             rect,
             icon_rect: None,

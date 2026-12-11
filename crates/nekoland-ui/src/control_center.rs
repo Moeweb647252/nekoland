@@ -310,7 +310,7 @@ fn paint_main(
     );
     widgets.push(Widget {
         action: UiAction::NetworkPage,
-        action_label: "control-center.page".to_owned(),
+        action_label: "control-center.page",
         text: "网络列表".to_owned(),
         rect: Rect::from_min_max(
             Pos2::new(first_row.left() + 48.0, first_row.top()),
@@ -473,7 +473,7 @@ fn paint_main(
     }
     widgets.push(Widget {
         action: UiAction::ToggleMute,
-        action_label: "control-center.mute".to_owned(),
+        action_label: "control-center.mute",
         text: "静音".to_owned(),
         rect: mute,
         icon_rect: Some(Rect::from_center_size(mute.center(), Vec2::splat(18.0))),
@@ -570,7 +570,7 @@ fn paint_bluetooth(
     }
     widgets.push(Widget {
         action: UiAction::NetworkBack,
-        action_label: "control-center.back".to_owned(),
+        action_label: "control-center.back",
         text: "返回".to_owned(),
         rect: back,
         icon_rect: None,
@@ -601,7 +601,7 @@ fn paint_bluetooth(
     }
     widgets.push(Widget {
         action: UiAction::ToggleBluetooth,
-        action_label: "control-center.bluetooth-toggle".to_owned(),
+        action_label: "control-center.bluetooth-toggle",
         text: "蓝牙".to_owned(),
         rect: toggle,
         icon_rect: None,
@@ -672,7 +672,7 @@ fn paint_network(
     }
     widgets.push(Widget {
         action: UiAction::NetworkBack,
-        action_label: "control-center.back".to_owned(),
+        action_label: "control-center.back",
         text: "返回".to_owned(),
         rect: back,
         icon_rect: None,
@@ -703,7 +703,7 @@ fn paint_network(
     }
     widgets.push(Widget {
         action: UiAction::ToggleWifi,
-        action_label: "control-center.network-toggle".to_owned(),
+        action_label: "control-center.network-toggle",
         text: "Wi-Fi".to_owned(),
         rect: toggle,
         icon_rect: None,
@@ -769,7 +769,7 @@ fn paint_network(
         );
         widgets.push(Widget {
             action: UiAction::ConnectNetwork(network.ssid.clone()),
-            action_label: "control-center.network".to_owned(),
+            action_label: "control-center.network",
             text: network.ssid.clone(),
             rect: row,
             icon_rect: None,
@@ -857,7 +857,7 @@ fn paint_network_row(
     }
     widgets.push(Widget {
         action: toggle_action,
-        action_label: "control-center.toggle".to_owned(),
+        action_label: "control-center.toggle",
         text: title.to_owned(),
         rect: toggle,
         icon_rect: Some(Rect::from_center_size(toggle.center(), Vec2::splat(20.0))),
@@ -888,7 +888,7 @@ fn paint_network_row(
     if !matches!(page_action, UiAction::Consume) {
         widgets.push(Widget {
             action: page_action.clone(),
-            action_label: "control-center.page".to_owned(),
+            action_label: "control-center.page",
             text: title.to_owned(),
             rect: text_rect,
             icon_rect: None,
@@ -1038,7 +1038,11 @@ fn paint_slider_rect(
     }
     widgets.push(Widget {
         action: action(value.clamp(0.0, 1.0) as f32),
-        action_label: format!("control-center.slider.{name}"),
+        action_label: if name == "brightness" {
+            "control-center.slider.brightness"
+        } else {
+            "control-center.slider.volume"
+        },
         text: label.to_owned(),
         rect: response.rect,
         icon_rect: Some(icon_rect),
@@ -1092,7 +1096,7 @@ fn toggle_tile(
     );
     widgets.push(Widget {
         action: action.clone(),
-        action_label: "control-center.tile".to_owned(),
+        action_label: "control-center.tile",
         text: label.to_owned(),
         rect,
         icon_rect: Some(icon_rect),

@@ -108,7 +108,7 @@ pub fn paint_title_bar(
     );
     widgets.push(Widget {
         action: UiAction::FocusWindow(view.window),
-        action_label: "title-bar".to_owned(),
+        action_label: "title-bar",
         text: view.title.clone(),
         rect: title_rect,
         icon_rect: None,
@@ -193,7 +193,7 @@ fn paint_button(
     );
     widgets.push(Widget {
         action: action.clone(),
-        action_label: "title-bar.button".to_owned(),
+        action_label: "title-bar.button",
         text: label.to_owned(),
         rect,
         icon_rect: None,

@@ -66,7 +66,7 @@ pub fn paint_window_list(
     let backdrop = ui.interact(panel, Id::unique("window-list-backdrop"), Sense::click());
     widgets.push(Widget {
         action: UiAction::CloseWindowList,
-        action_label: "window-list.backdrop".to_owned(),
+        action_label: "window-list.backdrop",
         text: String::new(),
         rect: panel,
         icon_rect: None,
@@ -95,7 +95,7 @@ pub fn paint_window_list(
         );
         widgets.push(Widget {
             action: UiAction::OpenLaunchpad,
-            action_label: "window-list.open-launchpad".to_owned(),
+            action_label: "window-list.open-launchpad",
             text: "打开 Launchpad".to_owned(),
             rect: open,
             icon_rect: None,
@@ -159,7 +159,7 @@ pub fn paint_window_list(
             );
             widgets.push(Widget {
                 action: UiAction::CloseWindow(entry.window),
-                action_label: "window-list.close".to_owned(),
+                action_label: "window-list.close",
                 text: "关闭".to_owned(),
                 rect: close,
                 icon_rect: None,
@@ -170,7 +170,7 @@ pub fn paint_window_list(
         }
         widgets.push(Widget {
             action: UiAction::OpenWindow(entry.window),
-            action_label: "window-list.focus".to_owned(),
+            action_label: "window-list.focus",
             text: entry.title.clone(),
             rect: entry.rect,
             icon_rect: None,

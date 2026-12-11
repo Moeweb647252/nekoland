@@ -122,7 +122,7 @@ pub fn paint_osk(
         .rect_filled(grip, CornerRadius::same(2), theme.text_3);
     widgets.push(Widget {
         action: UiAction::OskDrag,
-        action_label: "osk.drag".to_owned(),
+        action_label: "osk.drag",
         text: "拖动".to_owned(),
         rect: drag,
         icon_rect: None,
@@ -139,7 +139,7 @@ pub fn paint_osk(
     );
     widgets.push(Widget {
         action: UiAction::OskFormMenu,
-        action_label: "osk.form-menu".to_owned(),
+        action_label: "osk.form-menu",
         text: "键盘形态".to_owned(),
         rect: form_button,
         icon_rect: None,
@@ -182,7 +182,7 @@ pub fn paint_osk(
             );
             widgets.push(Widget {
                 action: UiAction::OskCandidate(index),
-                action_label: "osk.candidate".to_owned(),
+                action_label: "osk.candidate",
                 text: item.clone(),
                 rect,
                 icon_rect: None,
@@ -251,7 +251,7 @@ pub fn paint_osk(
         }
         widgets.push(Widget {
             action: UiAction::OskKey(key.id),
-            action_label: "osk.key".to_owned(),
+            action_label: "osk.key",
             text: key.label.clone(),
             rect,
             icon_rect: None,
@@ -288,7 +288,7 @@ pub fn paint_osk(
             );
             widgets.push(Widget {
                 action: UiAction::OskAlternate(index),
-                action_label: "osk.alternate".to_owned(),
+                action_label: "osk.alternate",
                 text: option.clone(),
                 rect,
                 icon_rect: None,
@@ -314,7 +314,7 @@ pub fn paint_osk(
         );
         widgets.push(Widget {
             action: UiAction::Consume,
-            action_label: "osk.form-backdrop".to_owned(),
+            action_label: "osk.form-backdrop",
             text: String::new(),
             rect: panel,
             icon_rect: None,
@@ -339,7 +339,7 @@ pub fn paint_osk(
             );
             widgets.push(Widget {
                 action: UiAction::OskForm(option.form),
-                action_label: "osk.form".to_owned(),
+                action_label: "osk.form",
                 text: form_label(option.form).to_owned(),
                 rect,
                 icon_rect: None,

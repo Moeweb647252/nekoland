@@ -131,7 +131,7 @@ pub fn paint_launchpad(
     }
     widgets.push(Widget {
         action: UiAction::Consume,
-        action_label: "launchpad.search".to_owned(),
+        action_label: "launchpad.search",
         text: if query.is_empty() {
             "搜索应用".to_owned()
         } else {
@@ -289,7 +289,7 @@ pub fn paint_launchpad(
         );
         widgets.push(Widget {
             action: UiAction::LaunchApp(app.id.clone()),
-            action_label: "launchpad.app".to_owned(),
+            action_label: "launchpad.app",
             text: app.name.clone(),
             // The dump/test geometry stays on the committed page. Real input
             // uses `committed_cell`; only the overlay icon follows the finger.
@@ -444,7 +444,7 @@ pub fn paint_launchpad(
             }
             widgets.push(Widget {
                 action: UiAction::SetLaunchpadPage(dot_page as u32),
-                action_label: "launchpad.page".to_owned(),
+                action_label: "launchpad.page",
                 text: format!("第 {} 页", dot_page + 1),
                 rect,
                 icon_rect: None,
@@ -525,7 +525,7 @@ fn paint_context_menu(
         );
         widgets.push(Widget {
             action: action.clone(),
-            action_label: action_label.to_owned(),
+            action_label,
             text: label.to_owned(),
             rect,
             icon_rect: None,

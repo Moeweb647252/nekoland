@@ -207,7 +207,7 @@ impl OutputUi {
         };
         self.ctx.set_theme(egui_theme);
         self.ctx
-            .set_visuals_of(egui_theme, nekoland_ui::theme_visuals(theme, density));
+            .set_style_of(egui_theme, nekoland_ui::theme_style(theme, density));
     }
 
     pub fn set_time(&mut self, time: Duration) {
@@ -730,7 +730,7 @@ mod tests {
                 );
                 widgets.push(nekoland_ui::Widget {
                     action: UiAction::ToggleWifi,
-                    action_label: "discard".to_owned(),
+                    action_label: "discard",
                     text: "discard".to_owned(),
                     rect,
                     icon_rect: None,

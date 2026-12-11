@@ -143,7 +143,7 @@ pub fn paint_osd(
                 OsdKind::Brightness => UiAction::SetBrightness((value * 100.0) as u8),
                 _ => UiAction::SetVolume((value * 100.0) as u8),
             },
-            action_label: "osd.slider".to_owned(),
+            action_label: "osd.slider",
             text: view.text.clone(),
             rect: track,
             icon_rect: None,

@@ -98,7 +98,7 @@ pub fn paint_banner(
     let body_response = ui.interact(body_rect, Id::unique("banner.body"), Sense::click());
     widgets.push(Widget {
         action: UiAction::NotificationDefault(view.notification.id),
-        action_label: "banner.body".to_owned(),
+        action_label: "banner.body",
         text: view.notification.summary.clone(),
         rect: body_rect,
         icon_rect: None,
@@ -124,7 +124,7 @@ pub fn paint_banner(
     );
     widgets.push(Widget {
         action: UiAction::DismissBanner,
-        action_label: "banner.close".to_owned(),
+        action_label: "banner.close",
         text: "关闭".to_owned(),
         rect: close,
         icon_rect: None,
@@ -156,7 +156,7 @@ pub fn paint_banner(
         );
         widgets.push(Widget {
             action: action.clone(),
-            action_label: "banner.action".to_owned(),
+            action_label: "banner.action",
             text: label.to_owned(),
             rect,
             icon_rect: None,

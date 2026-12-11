@@ -116,7 +116,7 @@ pub fn paint_notification_center(
         );
         widgets.push(Widget {
             action: UiAction::ClearNotifications,
-            action_label: "notification-center.clear".to_owned(),
+            action_label: "notification-center.clear",
             text: "清除全部".to_owned(),
             rect: clear,
             icon_rect: None,
@@ -150,7 +150,7 @@ pub fn paint_notification_center(
     );
     widgets.push(Widget {
         action: UiAction::ToggleDoNotDisturb,
-        action_label: "notification-center.dnd".to_owned(),
+        action_label: "notification-center.dnd",
         text: "勿扰模式".to_owned(),
         rect: dnd,
         icon_rect: None,
@@ -276,7 +276,7 @@ pub fn paint_notification_center(
             );
             widgets.push(Widget {
                 action: UiAction::ToggleNotificationGroup(app.clone()),
-                action_label: "notification-center.expand".to_owned(),
+                action_label: "notification-center.expand",
                 text: app.clone(),
                 rect: card,
                 icon_rect: None,
@@ -336,7 +336,7 @@ fn paint_notification_card(
     );
     widgets.push(Widget {
         action: UiAction::ClearNotification(notification.id),
-        action_label: "notification-center.close".to_owned(),
+        action_label: "notification-center.close",
         text: "关闭".to_owned(),
         rect: close,
         icon_rect: None,
@@ -415,14 +415,14 @@ fn paint_calendar(
     );
     widgets.push(Widget {
         action: UiAction::CalendarPrevious,
-        action_label: "notification-center.calendar-previous".to_owned(),
+        action_label: "notification-center.calendar-previous",
         text: "上个月".to_owned(),
         rect: previous,
         icon_rect: None,
     });
     widgets.push(Widget {
         action: UiAction::CalendarNext,
-        action_label: "notification-center.calendar-next".to_owned(),
+        action_label: "notification-center.calendar-next",
         text: "下个月".to_owned(),
         rect: next,
         icon_rect: None,

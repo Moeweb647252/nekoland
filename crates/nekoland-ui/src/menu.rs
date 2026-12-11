@@ -121,7 +121,14 @@ pub fn paint_menu(
             );
         }
         widgets.push(Widget {
-            action_label: format!("menu:{}", menu_name(model.kind)),
+            action_label: match model.kind {
+                TopBarMenuKind::System => "menu:system",
+                TopBarMenuKind::App => "menu:app",
+                TopBarMenuKind::Window => "menu:window",
+                TopBarMenuKind::Ime => "menu:ime",
+                TopBarMenuKind::Battery => "menu:battery",
+                TopBarMenuKind::Wifi => "menu:wifi",
+            },
             action: row.action.clone(),
             text: row.label.clone(),
             rect,
@@ -186,7 +193,7 @@ fn paint_wifi(
     );
     widgets.push(Widget {
         action: UiAction::ToggleWifi,
-        action_label: "wifi.toggle".to_owned(),
+        action_label: "wifi.toggle",
         text: "Wi-Fi".to_owned(),
         rect: toggle,
         icon_rect: None,
@@ -255,7 +262,7 @@ fn paint_wifi(
         );
         widgets.push(Widget {
             action: UiAction::ConnectNetwork(row.ssid.clone()),
-            action_label: "wifi.network".to_owned(),
+            action_label: "wifi.network",
             text: row.ssid.clone(),
             rect,
             icon_rect: None,

@@ -200,7 +200,7 @@ fn paint_button(
     );
     widgets.push(Widget {
         action: action.clone(),
-        action_label: "power-dialog".to_owned(),
+        action_label: "power-dialog",
         text: label.to_owned(),
         rect,
         icon_rect: None,

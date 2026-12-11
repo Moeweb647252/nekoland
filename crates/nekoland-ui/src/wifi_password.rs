@@ -66,7 +66,11 @@ pub fn paint_wifi_password_in(
     }
     widgets.push(Widget {
         action: UiAction::FocusPassword,
-        action_label: format!("{action_prefix}.password"),
+        action_label: if action_prefix == "control-center" {
+            "control-center.password"
+        } else {
+            "menu.password"
+        },
         text: "密码".to_owned(),
         rect: field,
         icon_rect: None,
@@ -100,7 +104,11 @@ pub fn paint_wifi_password_in(
     );
     widgets.push(Widget {
         action: UiAction::SubmitNetworkPassword,
-        action_label: format!("{action_prefix}.connect"),
+        action_label: if action_prefix == "control-center" {
+            "control-center.connect"
+        } else {
+            "menu.connect"
+        },
         text: "连接".to_owned(),
         rect: connect,
         icon_rect: None,

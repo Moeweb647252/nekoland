@@ -60,6 +60,52 @@ pub fn is_dark_color(color: Color32) -> bool {
     luma < 140.0
 }
 
+/// Build the full egui style for one UI block. Font sizes and spacing come
+/// from spec 07 §2.5/§2.4, so page code can rely on egui's layout engine
+/// instead of duplicating those numbers (R-UI-8).
+pub fn theme_style(theme: Theme, density: Density) -> egui::Style {
+    let metrics = Metrics::of(density);
+    let mut style = egui::Style {
+        visuals: theme_visuals(theme, density),
+        ..Default::default()
+    };
+    let (title, body, label, caption, clock) = match density {
+        Density::Compact => (17.0, 13.0, 13.0, 11.0, 13.0),
+        Density::Comfortable => (20.0, 15.0, 14.0, 12.0, 15.0),
+    };
+    let bold = FontFamily::Name("bold".into());
+    style.text_styles.clear();
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::new(title, bold.clone()),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::new(body, FontFamily::Proportional),
+    );
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::new(label, bold));
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new(caption, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Monospace,
+        egui::FontId::new(clock, FontFamily::Proportional),
+    );
+    let gap = match density {
+        Density::Compact => 4.0,
+        Density::Comfortable => 8.0,
+    };
+    style.spacing.item_spacing = egui::vec2(gap, gap);
+    style.spacing.button_padding = egui::vec2(gap, gap * 0.5);
+    style.spacing.interact_size.y = metrics.control_height;
+    style.spacing.interact_size.x = metrics.control_height;
+
+    style
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub surface_1: Color32,
