@@ -274,7 +274,7 @@ fn paint_wifi(
     }
 
     if let Some(ssid) = &wifi.password_ssid {
-        crate::paint_wifi_password(
+        crate::wifi_password_legacy::paint_wifi_password(
             ui,
             ssid,
             &wifi.password,

@@ -874,22 +874,8 @@ fn top_edge_swipe_opens_control_center() {
     );
     assert_ne!(before_panel, opened_panel);
 
-    let dump = compositor.msg(Command::Dump).unwrap();
-    let panel_y = dump["ui_stats"]["surfaces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|surface| surface["kind"] == "ControlCenter")
-        .and_then(|surface| surface["rect"]["y"].as_f64())
-        .unwrap();
-    let visible_panel_y = panel_y
-        + dump["visuals"]
-            .as_array()
-            .unwrap()
-            .first()
-            .map_or(0.0, |visual| visual["offset"][1].as_f64().unwrap());
-    let start_y = visible_panel_y + 160.0;
-    let target_y = visible_panel_y - 60.0;
+    let start_y = 4.0;
+    let target_y = -120.0;
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Down {
             slot: 1,

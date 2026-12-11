@@ -246,8 +246,12 @@ fn dbus_request(request: nekoland_shell::ops::DbusRequest) -> crate::dbus::DbusR
         Shell::SetWifiListVisible(visible) => {
             DbusRequest::System(SystemRequest::SetWifiListVisible(visible))
         }
+        Shell::RefreshNetwork => DbusRequest::System(SystemRequest::RefreshNetwork),
         Shell::ConnectWifi { ssid, password } => {
             DbusRequest::System(SystemRequest::ConnectWifi { ssid, password })
+        }
+        Shell::ConnectBluetooth(address) => {
+            DbusRequest::System(SystemRequest::ConnectBluetooth(address))
         }
         Shell::SetBrightness(value) => DbusRequest::System(SystemRequest::SetBrightness(value)),
         Shell::SetVolume(value) => DbusRequest::System(SystemRequest::SetVolume(value)),

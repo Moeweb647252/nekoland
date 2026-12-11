@@ -7,7 +7,8 @@ use zbus::{Connection, OwnedObjectPath, OwnedVariant, interface, object_server::
 
 const UPOWER_PATH: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
-const NM_DEVICE_PATH: &str = "/org/freedesktop/NetworkManager/Devices/1";
+const NM_DEVICE_PATH: &str = "/org/freedesktop/NetworkManager/Devices/2";
+const NM_UNMANAGED_DEVICE_PATH: &str = "/org/freedesktop/NetworkManager/Devices/1";
 const NM_AP_PATH: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
 const SENSOR_PATH: &str = "/net/hadess/SensorProxy";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
@@ -39,6 +40,7 @@ struct MockState {
     wifi_strength: u8,
     wifi_secured: bool,
     bluetooth_enabled: bool,
+    bluetooth_connected: bool,
     orientation: String,
     accelerometer_claimed: bool,
     brightness: u32,
@@ -63,6 +65,7 @@ impl Default for MockState {
             wifi_strength: 74,
             wifi_secured: true,
             bluetooth_enabled: true,
+            bluetooth_connected: false,
             orientation: "normal".to_owned(),
             accelerometer_claimed: false,
             brightness: 50,
@@ -137,7 +140,10 @@ impl NetworkManager {
     }
 
     fn get_devices(&self) -> Vec<OwnedObjectPath> {
-        vec![OwnedObjectPath::try_from(NM_DEVICE_PATH).unwrap()]
+        vec![
+            OwnedObjectPath::try_from(NM_UNMANAGED_DEVICE_PATH).unwrap(),
+            OwnedObjectPath::try_from(NM_DEVICE_PATH).unwrap(),
+        ]
     }
 
     async fn activate_connection(
@@ -190,13 +196,43 @@ impl NetworkDevice {
     }
 
     #[zbus(property)]
-    fn active_access_point(&self) -> OwnedObjectPath {
-        OwnedObjectPath::try_from(NM_AP_PATH).unwrap()
+    fn interface(&self) -> String {
+        "wlan0".to_owned()
+    }
+
+    #[zbus(property)]
+    fn managed(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn state(&self) -> u32 {
+        100
+    }
+}
+
+struct UnmanagedNetworkDevice;
+
+#[interface(name = "org.freedesktop.NetworkManager.Device")]
+impl UnmanagedNetworkDevice {
+    #[zbus(property)]
+    fn device_type(&self) -> u32 {
+        2
     }
 
     #[zbus(property)]
     fn interface(&self) -> String {
-        "wlan0".to_owned()
+        "ap0".to_owned()
+    }
+
+    #[zbus(property)]
+    fn managed(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn state(&self) -> u32 {
+        10
     }
 }
 
@@ -204,6 +240,11 @@ struct NetworkWireless(Shared);
 
 #[interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
 impl NetworkWireless {
+    #[zbus(property)]
+    fn active_access_point(&self) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(NM_AP_PATH).unwrap()
+    }
+
     async fn request_scan(&self, _options: HashMap<String, OwnedVariant>) {
         let delay = self.0.0.lock().unwrap().slow_scan_ms;
         if delay > 0
@@ -261,6 +302,7 @@ impl BluetoothManager {
         &self,
     ) -> HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>> {
         let enabled = self.0.0.lock().unwrap().bluetooth_enabled;
+        let connected = self.0.0.lock().unwrap().bluetooth_connected;
         let mut properties = HashMap::new();
         properties.insert(
             "Powered".to_owned(),
@@ -272,10 +314,29 @@ impl BluetoothManager {
         );
         let mut interfaces = HashMap::new();
         interfaces.insert("org.bluez.Adapter1".to_owned(), properties);
+        let mut device_properties = HashMap::new();
+        device_properties.insert(
+            "Address".to_owned(),
+            OwnedVariant::try_from(zbus::Variant::Str("AA:BB:CC:DD:EE:FF".into())).unwrap(),
+        );
+        device_properties.insert(
+            "Alias".to_owned(),
+            OwnedVariant::try_from(zbus::Variant::Str("Neko Headset".into())).unwrap(),
+        );
+        device_properties.insert(
+            "Connected".to_owned(),
+            OwnedVariant::try_from(zbus::Variant::Bool(connected)).unwrap(),
+        );
+        let mut device_interfaces = HashMap::new();
+        device_interfaces.insert("org.bluez.Device1".to_owned(), device_properties);
         let mut objects = HashMap::new();
         objects.insert(
             OwnedObjectPath::try_from("/org/bluez/hci0").unwrap(),
             interfaces,
+        );
+        objects.insert(
+            OwnedObjectPath::try_from("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF").unwrap(),
+            device_interfaces,
         );
         objects
     }
@@ -293,6 +354,30 @@ impl BluetoothAdapter {
     #[zbus(property)]
     fn set_powered(&mut self, value: bool) {
         self.0.0.lock().unwrap().bluetooth_enabled = value;
+    }
+}
+
+struct BluetoothDevice(Shared);
+
+#[interface(name = "org.bluez.Device1")]
+impl BluetoothDevice {
+    #[zbus(property)]
+    fn address(&self) -> String {
+        "AA:BB:CC:DD:EE:FF".to_owned()
+    }
+
+    #[zbus(property)]
+    fn alias(&self) -> String {
+        "Neko Headset".to_owned()
+    }
+
+    #[zbus(property)]
+    fn connected(&self) -> bool {
+        self.0.0.lock().unwrap().bluetooth_connected
+    }
+
+    async fn connect(&self) {
+        self.0.0.lock().unwrap().bluetooth_connected = true;
     }
 }
 
@@ -554,6 +639,22 @@ impl Control {
         emit_properties(connection, emitter, "/org/bluez/hci0", "org.bluez.Adapter1").await;
     }
 
+    async fn set_bluetooth_connected(
+        &self,
+        connected: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) {
+        self.0.0.lock().unwrap().bluetooth_connected = connected;
+        emit_properties(
+            connection,
+            emitter,
+            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+            "org.bluez.Device1",
+        )
+        .await;
+    }
+
     async fn set_orientation(
         &self,
         orientation: String,
@@ -675,6 +776,7 @@ fn main() -> anyhow::Result<()> {
             .serve_at(UPOWER_PATH, UPowerDevice(shared.clone()))
             .serve_at(NM_PATH, NetworkManager(shared.clone()))
             .serve_at(NM_DEVICE_PATH, NetworkDevice)
+            .serve_at(NM_UNMANAGED_DEVICE_PATH, UnmanagedNetworkDevice)
             .serve_at(NM_DEVICE_PATH, NetworkWireless(shared.clone()))
             .serve_at(NM_AP_PATH, AccessPoint(shared.clone(), ""))
             .serve_at(
@@ -683,6 +785,10 @@ fn main() -> anyhow::Result<()> {
             )
             .serve_at("/", BluetoothManager(shared.clone()))
             .serve_at("/org/bluez/hci0", BluetoothAdapter(shared.clone()))
+            .serve_at(
+                "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+                BluetoothDevice(shared.clone()),
+            )
             .serve_at(SENSOR_PATH, SensorProxy(shared.clone()))
             .serve_at(LOGIND_PATH, LoginManager(shared.clone()))
             .serve_at(LOGIND_AUTO_SESSION, LoginSession(shared.clone()))

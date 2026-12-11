@@ -168,8 +168,6 @@ pub fn apply_system_commands(
             }
             SystemCmd::SetWifi(enabled) => {
                 if status.network.enabled != *enabled {
-                    status.network.enabled = *enabled;
-                    status.network.connected = None;
                     ops.push(Op::Dbus(DbusRequest::SetWifi(*enabled)));
                 }
             }
@@ -181,7 +179,6 @@ pub fn apply_system_commands(
             }
             SystemCmd::SetBluetooth(enabled) => {
                 if status.bluetooth.enabled != *enabled {
-                    status.bluetooth.enabled = *enabled;
                     ops.push(Op::Dbus(DbusRequest::SetBluetooth(*enabled)));
                 }
             }

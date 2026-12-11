@@ -11,7 +11,8 @@ use std::{
 
 use futures_util::{StreamExt, stream::BoxStream};
 use nekoland_shell::system::{
-    BacklightInfo, BatteryInfo, BatteryState, BluetoothInfo, NetworkInfo, VolumeInfo, WifiNetwork,
+    BacklightInfo, BatteryInfo, BatteryState, BluetoothDevice, BluetoothInfo, NetworkInfo,
+    VolumeInfo, WifiNetwork,
 };
 use smithay::reexports::calloop;
 use zbus::{
@@ -43,6 +44,7 @@ const BLUEZ: &str = "org.bluez";
 const BLUEZ_OM: &str = "/";
 const BLUEZ_OM_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
 const BLUEZ_ADAPTER: &str = "org.bluez.Adapter1";
+const BLUEZ_DEVICE: &str = "org.bluez.Device1";
 
 const SENSOR: &str = "net.hadess.SensorProxy";
 const SENSOR_PATH: &str = "/net/hadess/SensorProxy";
@@ -269,17 +271,7 @@ pub async fn handle_system_request(
 ) -> zbus::Result<()> {
     match request {
         SystemRequest::SetWifi(enabled) => {
-            set_bool_property(
-                connection,
-                NM,
-                NM_PATH,
-                NM_IFACE,
-                "WirelessEnabled",
-                enabled,
-            )
-            .await?;
-            signals.network_refresh_at = None;
-            refresh_network(connection, events, cache).await;
+            set_wifi(connection, enabled, events, cache, signals).await?
         }
         SystemRequest::SetBluetooth(enabled) => {
             if let Some(adapter) = find_adapter(connection).await {
@@ -327,6 +319,10 @@ pub async fn handle_system_request(
         SystemRequest::ConnectWifi { ssid, password } => {
             connect_wifi(connection, &ssid, password.as_deref()).await?;
         }
+        SystemRequest::ConnectBluetooth(address) => {
+            connect_bluetooth(connection, &address).await?;
+            refresh_bluetooth(connection, events, cache).await;
+        }
         SystemRequest::SetBrightness(value) => {
             set_brightness(connection, value).await?;
         }
@@ -361,6 +357,37 @@ pub async fn handle_system_request(
             }
         }
         SystemRequest::SetStatusSubscriptions(_) => {}
+    }
+    Ok(())
+}
+
+async fn set_wifi(
+    connection: &zbus::Connection,
+    enabled: bool,
+    events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
+    signals: &mut SystemSignalState,
+) -> zbus::Result<()> {
+    if let Err(error) = set_bool_property(
+        connection,
+        NM,
+        NM_PATH,
+        NM_IFACE,
+        "WirelessEnabled",
+        enabled,
+    )
+    .await
+    {
+        tracing::warn!(%error, enabled, "NetworkManager rejected WirelessEnabled");
+    }
+    signals.network_refresh_at = None;
+    if enabled {
+        let networks = network_access_points(connection).await;
+        let mut info = network_summary(connection).await;
+        info.networks = networks;
+        send_status(cache, SystemEvent::Network(info), events);
+    } else {
+        refresh_network(connection, events, cache).await;
     }
     Ok(())
 }
@@ -411,15 +438,20 @@ async fn refresh_network(
     cache: &mut StatusCache,
 ) {
     let mut info = network_summary(connection).await;
-    if let Some(previous) = &cache.network {
-        info.networks = previous.networks.clone();
+    if info.enabled {
+        info.networks = match cache.network.as_ref() {
+            Some(previous) if !previous.networks.is_empty() => previous.networks.clone(),
+            _ => network_access_points(connection).await,
+        };
     }
     send_status(cache, SystemEvent::Network(info), events);
 }
 
 async fn full_network_info(connection: &zbus::Connection) -> NetworkInfo {
     let mut info = network_summary(connection).await;
-    info.networks = network_access_points(connection).await;
+    if info.enabled {
+        info.networks = network_access_points(connection).await;
+    }
     info
 }
 
@@ -436,14 +468,23 @@ async fn network_summary(connection: &zbus::Connection) -> NetworkInfo {
         enabled,
         ..NetworkInfo::default()
     };
-    if let Some(device) = find_wireless_device(connection).await
-        && let Ok(values) = get_all(connection, NM, device.as_str(), NM_DEVICE).await
-        && let Some(active) = values
-            .get("ActiveAccessPoint")
-            .and_then(owned::<OwnedObjectPath>)
-        && active.as_str() != "/"
-        && let Ok(ap) = get_all(connection, NM, active.as_str(), NM_AP).await
-    {
+    if !enabled {
+        return info;
+    }
+    let Some(device) = find_wireless_device(connection).await else {
+        return info;
+    };
+    let Ok(values) = get_all(connection, NM, device.as_str(), NM_WIRELESS).await else {
+        return info;
+    };
+    let Some(active) = values
+        .get("ActiveAccessPoint")
+        .and_then(owned::<OwnedObjectPath>)
+        .filter(|active| active.as_str() != "/")
+    else {
+        return info;
+    };
+    if let Ok(ap) = get_all(connection, NM, active.as_str(), NM_AP).await {
         info.connected = ap
             .get("Ssid")
             .and_then(owned::<Vec<u8>>)
@@ -524,16 +565,47 @@ async fn refresh_bluetooth(
         return;
     };
     let mut info = BluetoothInfo::default();
-    for (_, interfaces) in objects {
+    for interfaces in objects.values() {
         if let Some(adapter) = interfaces.get(BLUEZ_ADAPTER) {
             info.available = true;
             info.enabled = adapter
                 .get("Powered")
                 .and_then(owned::<bool>)
                 .unwrap_or(false);
-            break;
         }
+        let Some(device) = interfaces.get(BLUEZ_DEVICE) else {
+            continue;
+        };
+        let address = device
+            .get("Address")
+            .and_then(owned::<String>)
+            .unwrap_or_default();
+        let name = device
+            .get("Alias")
+            .and_then(owned::<String>)
+            .or_else(|| device.get("Name").and_then(owned::<String>))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| address.clone());
+        let connected = device
+            .get("Connected")
+            .and_then(owned::<bool>)
+            .unwrap_or(false);
+        info.devices.push(BluetoothDevice {
+            name,
+            address,
+            connected,
+        });
     }
+    info.devices.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    info.connected = info
+        .devices
+        .iter()
+        .filter(|device| device.connected)
+        .count();
     send_status(cache, SystemEvent::Bluetooth(info), events);
 }
 
@@ -703,14 +775,40 @@ async fn find_wireless_device(connection: &zbus::Connection) -> Option<OwnedObje
     let devices: Vec<OwnedObjectPath> = call(connection, NM, NM_PATH, NM_IFACE, "GetDevices", &())
         .await
         .ok()?;
+    let mut candidates = Vec::new();
     for device in devices {
-        if let Ok(values) = get_all(connection, NM, device.as_str(), NM_DEVICE).await
-            && values.get("DeviceType").and_then(owned::<u32>) == Some(2)
-        {
-            return Some(device);
+        let Ok(values) = get_all(connection, NM, device.as_str(), NM_DEVICE).await else {
+            continue;
+        };
+        if values.get("DeviceType").and_then(owned::<u32>) != Some(2) {
+            continue;
         }
+        let managed = values
+            .get("Managed")
+            .and_then(owned::<bool>)
+            .unwrap_or(false);
+        if !managed {
+            continue;
+        }
+        // Prefer the device that already carries an active connection. Several
+        // Wi-Fi devices can exist (`ap0`, `wlan1`, ...) and the first one is not
+        // necessarily the one that is actually associated.
+        let state = values
+            .get("State")
+            .and_then(owned::<u32>)
+            .unwrap_or_default();
+        let active = get_all(connection, NM, device.as_str(), NM_WIRELESS)
+            .await
+            .ok()
+            .and_then(|wireless| wireless.get("ActiveAccessPoint").cloned())
+            .and_then(|active| owned::<OwnedObjectPath>(&active))
+            .is_some_and(|path| path.as_str() != "/");
+        candidates.push((active, state, device));
     }
-    None
+    candidates
+        .into_iter()
+        .max_by_key(|(active, state, _)| (*active, *state))
+        .map(|(_, _, device)| device)
 }
 
 async fn find_adapter(connection: &zbus::Connection) -> Option<String> {
@@ -729,6 +827,35 @@ async fn find_adapter(connection: &zbus::Connection) -> Option<String> {
             .contains_key(BLUEZ_ADAPTER)
             .then(|| path.to_string())
     })
+}
+
+async fn connect_bluetooth(connection: &zbus::Connection, address: &str) -> zbus::Result<()> {
+    let objects = call::<HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>>>(
+        connection,
+        BLUEZ,
+        BLUEZ_OM,
+        BLUEZ_OM_IFACE,
+        "GetManagedObjects",
+        &(),
+    )
+    .await?;
+    let device = objects.into_iter().find_map(|(path, interfaces)| {
+        interfaces
+            .get(BLUEZ_DEVICE)
+            .filter(|properties| {
+                properties
+                    .get("Address")
+                    .and_then(owned::<String>)
+                    .is_some_and(|candidate| candidate == address)
+            })
+            .map(|_| path)
+    });
+    let Some(device) = device else {
+        return Ok(());
+    };
+    let proxy = Proxy::new(connection, BLUEZ, device.as_str(), BLUEZ_DEVICE).await?;
+    let _: () = proxy.call("Connect", &()).await?;
+    Ok(())
 }
 
 async fn set_brightness(connection: &zbus::Connection, value: f32) -> zbus::Result<()> {

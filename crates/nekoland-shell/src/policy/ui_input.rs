@@ -399,6 +399,7 @@ fn handle_panel_actions(
         menu,
         internal_focus,
         osk,
+        ops,
     ) {
         return true;
     }
@@ -448,6 +449,7 @@ fn handle_center_actions(
     menu: &mut ResMut<TopBarMenu>,
     internal_focus: &mut ResMut<InternalFocus>,
     osk: &mut ResMut<crate::osk::Osk>,
+    ops: &mut ResMut<PendingOps>,
 ) -> bool {
     match message.action.clone() {
         UiAction::CloseControlCenter => {
@@ -495,6 +497,7 @@ fn handle_center_actions(
                     open: false,
                     ..notification_panel.clone()
                 });
+                ops.push(Op::Dbus(DbusRequest::RefreshNetwork));
             } else {
                 clear_internal_text_focus(internal_focus, osk);
             }
@@ -742,17 +745,7 @@ fn handle_network_actions(
             true
         }
         UiAction::BluetoothPage => {
-            control
-                .motion
-                .release(1.0, crate::animation::SpringConfig::default());
-            control.set_if_neq(ControlCenter {
-                open: true,
-                page: crate::system::QuickPage::Bluetooth,
-                focus: 0,
-                focus_visible: opened_by == InputKind::Keyboard,
-                opened_by,
-                ..**control
-            });
+            open_bluetooth_page(control, opened_by);
             true
         }
         UiAction::NetworkBack => {
@@ -778,6 +771,10 @@ fn handle_network_actions(
                 osk,
                 commands,
             );
+            true
+        }
+        UiAction::ConnectBluetooth(address) => {
+            ops.push(Op::Dbus(DbusRequest::ConnectBluetooth(address)));
             true
         }
         UiAction::SubmitNetworkPassword => {
@@ -823,6 +820,20 @@ fn handle_network_actions(
         }
         _ => false,
     }
+}
+
+fn open_bluetooth_page(control: &mut ResMut<ControlCenter>, opened_by: InputKind) {
+    control
+        .motion
+        .release(1.0, crate::animation::SpringConfig::default());
+    control.set_if_neq(ControlCenter {
+        open: true,
+        page: crate::system::QuickPage::Bluetooth,
+        focus: 0,
+        focus_visible: opened_by == InputKind::Keyboard,
+        opened_by,
+        ..**control
+    });
 }
 
 fn connect_network(

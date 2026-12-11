@@ -3318,6 +3318,70 @@ mod tests {
         );
     }
 
+    #[test]
+    fn wifi_toggle_waits_for_the_backend_confirmation() {
+        let (mut shell, _output) = output_shell();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::SystemStatus>()
+            .network
+            .enabled = true;
+        let mut out = UpdateOutput::default();
+        shell.send(crate::policy::UiActionMsg {
+            output: Entity::PLACEHOLDER,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action: UiAction::ToggleWifi,
+        });
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .network
+                .enabled,
+            "the toggle must not flip the visible state before D-Bus accepts it"
+        );
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, Op::Dbus(crate::ops::DbusRequest::SetWifi(false))))
+        );
+    }
+
+    #[test]
+    fn bluetooth_toggle_waits_for_the_backend_confirmation() {
+        let (mut shell, _output) = output_shell();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::SystemStatus>()
+            .bluetooth
+            .enabled = true;
+        let mut out = UpdateOutput::default();
+        shell.send(crate::policy::UiActionMsg {
+            output: Entity::PLACEHOLDER,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action: UiAction::ToggleBluetooth,
+        });
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .bluetooth
+                .enabled,
+            "the toggle must not flip the visible state before BlueZ accepts it"
+        );
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, Op::Dbus(crate::ops::DbusRequest::SetBluetooth(false))))
+        );
+    }
+
     fn with_ui_surface(kind: crate::ui::SurfaceKind) -> (Shell, Entity, Entity) {
         let (mut shell, output) = output_shell();
         let entity = shell
@@ -4023,6 +4087,13 @@ mod tests {
             .copied()
             .unwrap();
         assert!(panel.open);
+        assert!(
+            out.ops
+                .iter()
+                .any(|op| matches!(op, Op::Dbus(crate::ops::DbusRequest::RefreshNetwork))),
+            "opening the control center must refresh the network summary: {:?}",
+            out.ops
+        );
     }
 
     #[test]

@@ -444,32 +444,6 @@ impl OutputUi {
         )
     }
 
-    pub fn control_center(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::ControlCenterState,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, density, theme, widgets, clicked, icons, _track_hover| {
-                nekoland_ui::paint_control_center(
-                    ui, view, density, theme, widgets, clicked, false, icons,
-                );
-            },
-        )
-    }
-
     pub fn notification_center(
         &mut self,
         key: SurfaceKey,

@@ -97,6 +97,7 @@ mod touch;
 mod transaction_state;
 mod ui_actions;
 mod ui_input;
+mod ui_pipeline;
 mod ui_surface;
 mod ui_texture;
 mod virtual_pad;

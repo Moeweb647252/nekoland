@@ -25,11 +25,13 @@ mod virtual_pad;
 #[allow(dead_code)]
 mod widgets;
 mod wifi_password;
+mod wifi_password_legacy;
 mod window_list;
 
 pub use banner::{BANNER_WIDTH, BannerView, banner_height, paint_banner};
 pub use control_center::{
-    CONTROL_CENTER_WIDTH, ControlCenterState, control_center_height, paint_control_center,
+    CONTROL_CENTER_WIDTH, ControlCenterState, control_center_content_size, control_center_height,
+    paint_control_center,
 };
 pub use launchpad::{LaunchpadDrag, LaunchpadState, paint_launchpad};
 pub use menu::paint_menu;
@@ -49,7 +51,7 @@ pub use virtual_pad::{
     ATLAS_COLS, ATLAS_ROWS, VirtualPadAtlasSpec, atlas_cell_src_rect, paint_virtual_pad_atlas,
     paint_virtual_pad_idle_atlas,
 };
-pub use wifi_password::{paint_wifi_password, paint_wifi_password_in};
+pub use wifi_password::paint_wifi_password;
 pub use window_list::{WindowListEntry, WindowListView, paint_window_list};
 
 #[cfg(test)]

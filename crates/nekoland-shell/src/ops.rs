@@ -100,10 +100,12 @@ pub enum DbusRequest {
     ToggleMute,
     ScanWifi,
     SetWifiListVisible(bool),
+    RefreshNetwork,
     ConnectWifi {
         ssid: String,
         password: Option<String>,
     },
+    ConnectBluetooth(String),
     SetBrightness(f32),
     SetVolume(f32),
     Suspend,

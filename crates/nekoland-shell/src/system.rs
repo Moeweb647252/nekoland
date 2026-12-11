@@ -34,7 +34,7 @@ pub struct WifiNetwork {
     pub saved: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Hash, Default)]
 pub struct NetworkInfo {
     pub available: bool,
     pub enabled: bool,
@@ -46,11 +46,19 @@ pub struct NetworkInfo {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct BluetoothInfo {
     pub available: bool,
     pub enabled: bool,
     pub connected: usize,
+    pub devices: Vec<BluetoothDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize)]
+pub struct BluetoothDevice {
+    pub name: String,
+    pub address: String,
+    pub connected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

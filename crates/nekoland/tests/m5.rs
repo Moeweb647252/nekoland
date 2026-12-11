@@ -127,6 +127,17 @@ fn tap_ui_action(
     fraction: f64,
     slot: u32,
 ) {
+    tap_ui_action_matching(compositor, dump, action, None, fraction, slot);
+}
+
+fn tap_ui_action_matching(
+    compositor: &Compositor,
+    dump: &serde_json::Value,
+    action: &str,
+    text: Option<&str>,
+    fraction: f64,
+    slot: u32,
+) {
     let node = dump["ui"]
         .as_array()
         .unwrap()
@@ -136,8 +147,13 @@ fn tap_ui_action(
                 && node["action"]
                     .as_str()
                     .is_some_and(|candidate| candidate.contains(action))
+                && text.is_none_or(|text| {
+                    node["text"]
+                        .as_str()
+                        .is_some_and(|candidate| candidate.contains(text))
+                })
         })
-        .unwrap_or_else(|| panic!("UI action {action:?} missing"));
+        .unwrap_or_else(|| panic!("UI action {action:?} with text {text:?} missing"));
     let (origin_x, origin_y) = ui_origin(dump, node);
     let rect = &node["rect"];
     let x = origin_x
@@ -444,7 +460,25 @@ fn system_status_tracks_private_dbus_services() {
     });
     assert_eq!(dump["system"]["battery"]["present"].as_bool(), Some(true));
     assert_eq!(dump["system"]["bluetooth"]["enabled"].as_bool(), Some(true));
+    assert_eq!(
+        dump["system"]["bluetooth"]["devices"]
+            .as_array()
+            .and_then(|devices| devices.first()),
+        Some(&serde_json::json!({
+            "name": "Neko Headset",
+            "address": "AA:BB:CC:DD:EE:FF",
+            "connected": false,
+        }))
+    );
     assert_eq!(dump["system"]["network"]["strength"].as_u64(), Some(74));
+    assert!(
+        dump["system"]["network"]["networks"]
+            .as_array()
+            .is_some_and(|networks| networks
+                .iter()
+                .any(|network| network["ssid"].as_str() == Some("Nekoland"))),
+        "the managed wlan0 must be selected over the unmanaged ap0: {dump:#?}"
+    );
 
     control(&dbus.address, &["SetBattery", "d", "44"]);
     wait_for_json(&compositor, |dump| {
@@ -459,6 +493,15 @@ fn system_status_tracks_private_dbus_services() {
         dump["system"]["network"]["connected"].as_str() == Some("Cafe")
     });
     assert_eq!(dump["system"]["network"]["strength"].as_u64(), Some(81));
+
+    control(&dbus.address, &["SetBluetoothConnected", "b", "true"]);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["bluetooth"]["connected"].as_u64() == Some(1)
+    });
+    assert_eq!(
+        dump["system"]["bluetooth"]["devices"][0]["connected"].as_bool(),
+        Some(true)
+    );
 
     compositor
         .msg(nekoland_ipc::Command::Stage(
@@ -917,7 +960,7 @@ fn surfaces_share_one_painter_and_keep_their_glyphs() {
                 })
     });
     tap_ui_action(&compositor, &dump, "system", 0.5, 2);
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["top_bar_menu"]["open"].as_str() == Some("System")
     });
     compositor.clock_advance(16).unwrap();
@@ -1165,33 +1208,14 @@ fn control_center_network_page_lists_access_points() {
                 .as_f64()
                 .is_some_and(|progress| progress >= 0.99)
     });
-    let network_button = dump["ui"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|node| node["action"].as_str() == Some("control-center.page"))
-        .cloned()
-        .expect("network list button");
-    let panel = dump["ui_stats"]["surfaces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|surface| surface["kind"] == "ControlCenter")
-        .cloned()
-        .expect("control center surface");
-    let rect = &network_button["rect"];
-    let x = panel["rect"]["x"].as_f64().unwrap()
-        + rect["x"].as_f64().unwrap()
-        + rect["width"].as_f64().unwrap() / 2.0;
-    let y = panel["rect"]["y"].as_f64().unwrap()
-        + rect["y"].as_f64().unwrap()
-        + rect["height"].as_f64().unwrap() / 2.0;
-    compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 1, x, y })
-        .unwrap();
-    compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 1 })
-        .unwrap();
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "control-center.page",
+        Some("Wi-Fi"),
+        0.9,
+        1,
+    );
     let dump = wait_for_json(&compositor, |dump| {
         dump["system"]["page"].as_str() == Some("Network")
     });
@@ -1200,6 +1224,73 @@ fn control_center_network_page_lists_access_points() {
             .as_str()
             .is_some_and(|text| text.contains("Other"))
     }));
+}
+
+#[test]
+fn control_center_bluetooth_page_connects_a_device() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["bluetooth"]["devices"]
+            .as_array()
+            .is_some_and(|devices| !devices.is_empty())
+    });
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Down {
+                slot: 0,
+                x: 320.0,
+                y: 2.0,
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Motion {
+                slot: 0,
+                x: 320.0,
+                y: 200.0,
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Touch(nekoland_ipc::TouchCommand::Up { slot: 0 }),
+        ))
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "control-center.page",
+        Some("蓝牙"),
+        0.9,
+        1,
+    );
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["page"].as_str() == Some("Bluetooth")
+    });
+    assert!(dump["ui"].as_array().unwrap().iter().any(|node| {
+        node["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Neko Headset"))
+    }));
+    tap_ui_action(
+        &compositor,
+        &dump,
+        "control-center.bluetooth-device",
+        0.5,
+        2,
+    );
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["bluetooth"]["devices"][0]["connected"].as_bool() == Some(true)
+    });
+    assert_eq!(dump["system"]["bluetooth"]["connected"].as_u64(), Some(1));
 }
 
 #[test]
@@ -1378,7 +1469,14 @@ fn network_password_uses_osk_and_reaches_network_manager() {
                 .is_some_and(|progress| progress >= 0.99)
             && dump["system"]["page"].as_str() == Some("Main")
     });
-    tap_ui_text(&compositor, &dump, "网络列表", 1);
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "control-center.page",
+        Some("Wi-Fi"),
+        0.9,
+        1,
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while compositor.dump().unwrap()["system"]["page"].as_str() != Some("Network") {
         assert!(
@@ -1428,7 +1526,7 @@ fn network_password_uses_osk_and_reaches_network_manager() {
         Some(2),
         "OSK input did not reach the password field: {dump:#?}"
     );
-    tap_ui_text(&compositor, &dump, "连接", 5);
+    tap_ui_action(&compositor, &dump, "wifi.connect", 0.5, 5);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let value = control_value(&dbus.address, &["WifiPassword"]);
@@ -1485,7 +1583,14 @@ fn physical_keyboard_edits_the_network_password_field() {
                 .is_some_and(|progress| progress >= 0.99)
             && dump["system"]["page"].as_str() == Some("Main")
     });
-    tap_ui_text(&compositor, &dump, "网络列表", 1);
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "control-center.page",
+        Some("Wi-Fi"),
+        0.9,
+        1,
+    );
     let dump = wait_for_json(&compositor, |dump| {
         dump["system"]["page"].as_str() == Some("Network")
     });
@@ -1523,7 +1628,7 @@ fn physical_keyboard_edits_the_network_password_field() {
     });
     assert_eq!(dump["internal_field"]["length"].as_u64(), Some(3));
 
-    tap_ui_text(&compositor, &dump, "连接", 5);
+    tap_ui_action(&compositor, &dump, "wifi.connect", 0.5, 5);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let value = control_value(&dbus.address, &["WifiPassword"]);
@@ -1958,6 +2063,57 @@ fn network_manager_signals_are_debounced() {
 }
 
 #[test]
+fn external_wifi_toggle_refreshes_the_summary_and_network_list() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["connected"].as_str() == Some("Nekoland")
+    });
+    control(&dbus.address, &["SetWifiEnabled", "b", "false"]);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["enabled"].as_bool() == Some(false)
+    });
+    assert_eq!(
+        dump["system"]["network"]["connected"],
+        serde_json::Value::Null
+    );
+    assert_eq!(dump["system"]["network"]["strength"].as_u64(), Some(0));
+    assert_eq!(
+        dump["system"]["network"]["networks"],
+        serde_json::json!([]),
+        "关闭 Wi-Fi 后必须丢弃旧 AP 列表: {dump:#?}"
+    );
+    control(&dbus.address, &["SetWifiEnabled", "b", "true"]);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["enabled"].as_bool() == Some(true)
+            && dump["system"]["network"]["connected"].as_str() == Some("Nekoland")
+    });
+    assert!(
+        dump["system"]["network"]["networks"]
+            .as_array()
+            .is_some_and(|networks| networks
+                .iter()
+                .any(|network| network["ssid"].as_str() == Some("Nekoland"))),
+        "the re-enabled summary kept a stale access-point list: {dump:#?}"
+    );
+    control(&dbus.address, &["SetWifiEnabled", "b", "false"]);
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["enabled"].as_bool() == Some(false)
+    });
+    control(&dbus.address, &["SetWifiEnabled", "b", "true"]);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["enabled"].as_bool() == Some(true)
+            && dump["system"]["network"]["connected"].as_str() == Some("Nekoland")
+    });
+    assert!(
+        dump["system"]["network"]["networks"]
+            .as_array()
+            .is_some_and(|networks| !networks.is_empty()),
+        "re-enabling Wi-Fi must restore the access-point list: {dump:#?}"
+    );
+}
+
+#[test]
 fn slow_system_bus_queries_do_not_block_fcitx() {
     let dbus = DbusMock::start().unwrap();
     let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
@@ -1997,7 +2153,14 @@ fn slow_system_bus_queries_do_not_block_fcitx() {
                 .is_some_and(|progress| progress >= 0.99)
             && dump["system"]["page"].as_str() == Some("Main")
     });
-    tap_ui_text(&compositor, &dump, "网络列表", 1);
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "control-center.page",
+        Some("Wi-Fi"),
+        0.9,
+        1,
+    );
     wait_for_json(&compositor, |dump| {
         dump["system"]["page"].as_str() == Some("Network")
     });

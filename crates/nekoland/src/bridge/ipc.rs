@@ -1116,6 +1116,8 @@ fn dump_system(input: DumpSystemInput<'_>) -> serde_json::Value {
             "bluetooth": {
                 "available": system.bluetooth.available,
                 "enabled": system.bluetooth.enabled,
+                "connected": system.bluetooth.connected,
+                "devices": system.bluetooth.devices,
             },
             "volume": {
                 "available": system.volume.available,

@@ -443,6 +443,7 @@ pub enum UiAction {
     NetworkBack,
     NetworkScan,
     ConnectNetwork(String),
+    ConnectBluetooth(String),
     SubmitNetworkPassword,
     FocusPassword,
     SliderBrightness,
@@ -879,7 +880,6 @@ struct SharedSurfaceState<'a> {
     osk: &'a crate::osk::Osk,
     system: &'a crate::system::SystemStatus,
     password: &'a UiPasswordDraft,
-    password_visible: bool,
     power_menu: &'a PowerMenu,
     banner: &'a crate::system::NotificationBanner,
 }
@@ -897,7 +897,6 @@ fn output_shared_state<'a>(state: &'a UiSurfaceState<'a>) -> SharedSurfaceState<
         osk: &state.osk,
         system: &state.system,
         password: &state.password,
-        password_visible: !state.password.key.is_empty(),
         power_menu: &state.power_menu,
         banner: &state.banner,
     }
@@ -938,7 +937,6 @@ fn push_output(
             osk: shared.osk,
             system: shared.system,
             password: shared.password,
-            password_visible: shared.password_visible,
             power_menu: shared.power_menu,
             reveal_visible,
             overview: info.overview,
@@ -992,7 +990,6 @@ struct OutputSurfaces<'a> {
     osk: &'a crate::osk::Osk,
     system: &'a crate::system::SystemStatus,
     password: &'a UiPasswordDraft,
-    password_visible: bool,
     power_menu: &'a PowerMenu,
     reveal_visible: bool,
     overview: bool,
@@ -1099,12 +1096,7 @@ fn push_control_center(
         return;
     }
     let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
-    let height = crate::ui::control_center_height(
-        panel.page,
-        state.system.network.networks.len(),
-        state.password_visible,
-        density,
-    );
+    let height = 320.0_f64.min((ctx.logical.height - ctx.bar_height - 12.0).max(1.0));
     let rect = Rect::new(
         (ctx.logical.width - 320.0 - 8.0).max(0.0),
         (ctx.bar_height + 4.0).min(ctx.logical.height),
@@ -1118,244 +1110,6 @@ fn push_control_center(
         density,
         panel.opened_by,
     ));
-}
-
-pub fn control_center_height(
-    page: crate::system::QuickPage,
-    network_rows: usize,
-    password_visible: bool,
-    density: Density,
-) -> f64 {
-    f64::from(ControlCenterMetrics::of(page, network_rows, password_visible, density).height)
-}
-
-/// One layout definition shared by the shell surface and the UI painter.
-/// Visual colors, radii and font sizes stay in `nekoland-ui`; every rectangle
-/// that affects the panel boundary or hit testing lives here.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ControlCenterMetrics {
-    pub width: f32,
-    pub padding: f32,
-    pub gap: f32,
-    pub row_height: f32,
-    pub network_rows: usize,
-    pub back_width: f32,
-    pub back_height: f32,
-    pub toggle_width: f32,
-    pub toggle_height: f32,
-    pub network_width: f32,
-    pub network_height: f32,
-    pub header_height: f32,
-    pub small_height: f32,
-    pub module_height: f32,
-    pub slider_height: f32,
-    pub password_height: f32,
-    pub height: f32,
-}
-
-impl ControlCenterMetrics {
-    pub fn of(
-        page: crate::system::QuickPage,
-        network_rows: usize,
-        password_visible: bool,
-        density: Density,
-    ) -> Self {
-        let metrics = UiMetrics::of(density);
-        let padding = metrics.popup_padding;
-        let gap = 8.0;
-        let row_height = metrics.control_height;
-        let back_width = 48.0;
-        let back_height = 32.0;
-        let toggle_width = 44.0;
-        let toggle_height = 24.0;
-        let network_width = 190.0;
-        let header_height = row_height;
-        let module_height = padding * 2.0 + metrics.bar_font + row_height;
-        let slider_height = metrics.control_height * 0.5;
-        let password_height = if password_visible {
-            wifi_password_height(metrics)
-        } else {
-            0.0
-        };
-        let height = match page {
-            crate::system::QuickPage::Main => {
-                let network = padding * 2.0 + gap + row_height * 2.0;
-                let display = padding * 2.0 + metrics.bar_font + row_height;
-                let vpad = row_height + 8.0;
-                padding + network + gap + display + gap + display + gap + vpad + padding
-            }
-            crate::system::QuickPage::Network => {
-                let rows = network_rows.min(6) as f32;
-                padding + header_height + rows * row_height + password_height + padding
-            }
-            crate::system::QuickPage::Bluetooth => {
-                padding + row_height + gap + metrics.bar_font + padding
-            }
-        };
-        Self {
-            width: 320.0,
-            padding,
-            gap,
-            row_height,
-            network_rows: network_rows.min(6),
-            back_width,
-            back_height,
-            toggle_width,
-            toggle_height,
-            network_width,
-            network_height: padding * 2.0 + gap + row_height * 2.0,
-            header_height,
-            small_height: (padding * 2.0 + gap + row_height * 2.0 - gap) * 0.5,
-            module_height,
-            slider_height,
-            password_height,
-            height,
-        }
-    }
-
-    pub fn main_rects(self) -> ControlCenterMainRects {
-        self.main_rects_with_availability(true, true)
-    }
-
-    /// The right column has one full-height tile on top and two half-height
-    /// tiles below. When only one of the small tiles exists it spans the row,
-    /// so the label has the same width as the do-not-disturb tile above it.
-    pub fn main_rects_with_availability(
-        self,
-        rotation_available: bool,
-        touchscreen: bool,
-    ) -> ControlCenterMainRects {
-        let network = Rect::new(
-            self.padding as f64,
-            self.padding as f64,
-            self.network_width as f64,
-            self.network_height as f64,
-        );
-        let right_width = self.width - self.padding * 2.0 - self.network_width - self.gap;
-        let dnd = Rect::new(
-            network.x + network.width + self.gap as f64,
-            self.padding as f64,
-            right_width as f64,
-            self.small_height as f64,
-        );
-        let small_y = dnd.y + dnd.height + self.gap as f64;
-        let small_width = (right_width - self.gap) * 0.5;
-        let (rotation, osk) = match (rotation_available, touchscreen) {
-            (true, true) => (
-                Rect::new(dnd.x, small_y, small_width as f64, self.small_height as f64),
-                Rect::new(
-                    dnd.x + small_width as f64 + self.gap as f64,
-                    small_y,
-                    small_width as f64,
-                    self.small_height as f64,
-                ),
-            ),
-            (true, false) => (
-                Rect::new(dnd.x, small_y, right_width as f64, self.small_height as f64),
-                Rect::new(dnd.x, small_y, 0.0, 0.0),
-            ),
-            (false, true) => (
-                Rect::new(dnd.x, small_y, 0.0, 0.0),
-                Rect::new(dnd.x, small_y, right_width as f64, self.small_height as f64),
-            ),
-            (false, false) => (
-                Rect::new(dnd.x, small_y, 0.0, 0.0),
-                Rect::new(dnd.x, small_y, 0.0, 0.0),
-            ),
-        };
-        let display = Rect::new(
-            self.padding as f64,
-            network.y + network.height + self.gap as f64,
-            (self.width - self.padding * 2.0) as f64,
-            self.module_height as f64,
-        );
-        let sound = Rect::new(
-            display.x,
-            display.y + display.height + self.gap as f64,
-            display.width,
-            display.height,
-        );
-        let virtual_pad = if touchscreen {
-            Rect::new(
-                sound.x,
-                sound.y + sound.height + self.gap as f64,
-                sound.width,
-                f64::from(self.row_height + 8.0),
-            )
-        } else {
-            Rect::new(sound.x, sound.y + sound.height + self.gap as f64, 0.0, 0.0)
-        };
-        ControlCenterMainRects {
-            network,
-            dnd,
-            rotation,
-            osk,
-            display,
-            sound,
-            virtual_pad,
-        }
-    }
-
-    /// Rows inside the Main page's network module. They share the same
-    /// inset as the network tile (8 px), not the 12 px detail-page rows.
-    pub fn network_module_row_rect(self) -> Rect {
-        let network = self.main_rects().network;
-        Rect::new(
-            network.x + 8.0,
-            network.y + 8.0,
-            (network.width - 16.0).max(0.0),
-            self.row_height as f64,
-        )
-    }
-
-    pub fn back_rect(self) -> Rect {
-        Rect::new(12.0, 10.0, self.back_width as f64, self.back_height as f64)
-    }
-
-    pub fn header_toggle_rect(self) -> Rect {
-        let back = self.back_rect();
-        Rect::new(
-            self.width as f64 - self.toggle_width as f64 - 14.0,
-            back.y + 4.0,
-            self.toggle_width as f64,
-            self.toggle_height as f64,
-        )
-    }
-
-    pub fn network_rows_top(self) -> f64 {
-        self.back_rect().y + self.row_height as f64
-    }
-
-    pub fn network_row_rect(self, index: usize) -> Rect {
-        Rect::new(
-            12.0,
-            self.network_rows_top() + index as f64 * self.row_height as f64,
-            (self.width - 24.0) as f64,
-            self.row_height as f64,
-        )
-    }
-
-    pub fn network_password_rect(self) -> Rect {
-        let rows_top = self.network_rows_top();
-        let password_top = rows_top + self.network_rows as f64 * self.row_height as f64 + 4.0;
-        Rect::new(
-            12.0,
-            password_top,
-            (self.width - 24.0) as f64,
-            self.password_height as f64,
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ControlCenterMainRects {
-    pub network: Rect,
-    pub dnd: Rect,
-    pub rotation: Rect,
-    pub osk: Rect,
-    pub display: Rect,
-    pub sound: Rect,
-    pub virtual_pad: Rect,
 }
 
 fn push_notification_center(
