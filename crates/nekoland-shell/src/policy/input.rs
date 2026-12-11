@@ -13,16 +13,16 @@ use crate::{
         Stacking, TargetStates, TouchMode, WorkArea,
     },
     geometry::{Point, Rect},
-    gesture::{TouchPhase, TouchSample, TouchSlot},
+    gesture::{GestureKind, GestureProgress, TouchPhase, TouchSample, TouchSlot},
     ops::{Op, TimerKey},
     stage::{Side, StageMode},
-    ui::{Density, InputKind, UiMetrics},
+    ui::{Density, InputKind, SurfaceKind, UiMetrics},
 };
 
 use super::{
     CanvasPan, DividerDrag, EdgeGesture, GestureSource, MultiFingerDrag, OutputGesture,
     OutputGestureKind, OwnedPointer, OwnedTouch, PointerGestures, ResizeEdges, StageCmd, SwipeMsg,
-    ThumbnailDrag, TouchpadState, WindowDrag, WindowDragKind, recognizer,
+    ThumbnailDrag, TouchpadState, UiMotionCmd, WindowDrag, WindowDragKind, recognizer,
 };
 
 #[derive(Message, Debug, Clone, PartialEq)]
@@ -88,7 +88,6 @@ pub struct TouchParams<'w, 's> {
     notification_panel: ResMut<'w, crate::system::NotificationPanel>,
     reveal: ResMut<'w, crate::system::StatusBarReveal>,
     launchpad: ResMut<'w, crate::apps::Launchpad>,
-    window_list: ResMut<'w, crate::components::WindowListState>,
     outputs: Query<'w, 's, Entity, With<OutputStage>>,
     modes: Query<'w, 's, &'static OutputMode>,
     stages: Query<'w, 's, &'static OutputStage>,
@@ -117,6 +116,7 @@ pub struct TouchParams<'w, 's> {
     stage_cmds: MessageWriter<'w, StageCmd>,
     layout_cmds: MessageWriter<'w, LayoutCmd>,
     input_cmds: MessageWriter<'w, InputCmd>,
+    motion_cmds: MessageWriter<'w, UiMotionCmd>,
 }
 
 pub fn record_touch_contacts(
@@ -172,7 +172,6 @@ pub fn begin_touch_gestures(params: TouchParams) {
         notification_panel,
         mut reveal,
         launchpad: _,
-        window_list: _,
         outputs,
         modes,
         stages,
@@ -183,6 +182,7 @@ pub fn begin_touch_gestures(params: TouchParams) {
         mut stage_cmds,
         mut layout_cmds,
         mut input_cmds,
+        mut motion_cmds,
     } = params;
     let fallback = outputs.iter().next();
     for touch in touches.read() {
@@ -206,6 +206,7 @@ pub fn begin_touch_gestures(params: TouchParams) {
             &mut stage_cmds,
             &mut layout_cmds,
             &mut input_cmds,
+            &mut motion_cmds,
         );
     }
 }
@@ -237,6 +238,7 @@ fn begin_touch(
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
+    motion_cmds: &mut MessageWriter<UiMotionCmd>,
 ) {
     if touch.phase != TouchPhase::Down
         || touch.owner == crate::TouchOwner::VirtualPad
@@ -256,6 +258,8 @@ fn begin_touch(
         windows,
         stage_cmds,
         layout_cmds,
+        motion_cmds,
+        input_cmds,
     ) {
         return;
     }
@@ -378,6 +382,7 @@ fn begin_divider_drag(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn begin_pending_client_drag(
     touch: &OwnedTouch,
     output_gesture: &mut OutputGesture,
@@ -392,6 +397,8 @@ fn begin_pending_client_drag(
     )>,
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
+    motion_cmds: &mut MessageWriter<UiMotionCmd>,
+    input_cmds: &mut MessageWriter<InputCmd>,
 ) -> bool {
     let Some(pending) = output_gesture.pending else {
         return false;
@@ -414,6 +421,10 @@ fn begin_pending_client_drag(
         origin: rect.0,
         kind,
     };
+    if let OutputGestureKind::Edge(EdgeGesture::Bottom { slot, .. }) = &output_gesture.kind {
+        disarm_gesture_pause(*slot, input_cmds);
+    }
+    finish_ui_motion(touch.output, &mut output_gesture.motion, None, motion_cmds);
     output_gesture.pending = None;
     output_gesture.kind = OutputGestureKind::WindowDrag(drag);
     pointer.touchpad = None;
@@ -637,9 +648,8 @@ pub fn update_bottom_edge(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
     config: Res<crate::ShellConfig>,
-    mut launchpad: ResMut<crate::apps::Launchpad>,
-    mut window_list: ResMut<crate::components::WindowListState>,
     mut input_cmds: MessageWriter<InputCmd>,
+    mut motion_cmds: MessageWriter<UiMotionCmd>,
 ) {
     for touch in touches.read() {
         if touch.phase != TouchPhase::Motion {
@@ -662,23 +672,21 @@ pub fn update_bottom_edge(
             pos: touch.pos,
             time: touch.time,
         };
-        if let Some(progress) = gesture.update(sample) {
-            input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
-            match progress.kind {
-                crate::gesture::GestureKind::Launchpad => {
-                    launchpad.set_progress(progress.progress);
-                }
-                crate::gesture::GestureKind::WindowList => {
-                    window_list.set_progress(progress.progress);
-                }
-                _ => {}
-            }
-        }
+        let progress = gesture.update(sample);
         if gesture.should_arm_pause() {
             input_cmds.write(InputCmd::ArmTimer(
                 TimerKey::GesturePause(touch.slot.0 as u64),
                 std::time::Duration::from_millis(config.0.gestures.pause_time_ms as u64),
             ));
+        }
+        if let Some(progress) = progress {
+            input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
+            track_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                progress,
+                &mut motion_cmds,
+            );
         }
     }
 }
@@ -686,8 +694,8 @@ pub fn update_bottom_edge(
 pub fn update_top_edge(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
-    mut panel: ResMut<crate::ControlCenter>,
     mut input_cmds: MessageWriter<InputCmd>,
+    mut motion_cmds: MessageWriter<UiMotionCmd>,
 ) {
     for touch in touches.read() {
         if touch.phase != TouchPhase::Motion {
@@ -711,14 +719,12 @@ pub fn update_top_edge(
         };
         if let Some(progress) = gesture.update(sample) {
             input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
-            panel.motion.track(progress.progress);
-            panel.set_if_neq(crate::ControlCenter {
-                open: false,
-                progress: progress.progress.clamp(0.0, 1.0),
-                opened_by: InputKind::Touch,
-                focus_visible: false,
-                ..*panel
-            });
+            track_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                progress,
+                &mut motion_cmds,
+            );
         }
     }
 }
@@ -726,8 +732,8 @@ pub fn update_top_edge(
 pub fn update_right_edge(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
-    mut notification_panel: ResMut<crate::system::NotificationPanel>,
     mut input_cmds: MessageWriter<InputCmd>,
+    mut motion_cmds: MessageWriter<UiMotionCmd>,
 ) {
     for touch in touches.read() {
         if touch.phase != TouchPhase::Motion {
@@ -752,13 +758,12 @@ pub fn update_right_edge(
         };
         if let Some(progress) = gesture.update(sample) {
             input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
-            notification_panel.motion.track(progress.progress);
-            notification_panel.set_if_neq(crate::system::NotificationPanel {
-                open: false,
-                progress: progress.progress.clamp(0.0, 1.0),
-                opened_by: InputKind::Touch,
-                ..notification_panel.clone()
-            });
+            track_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                progress,
+                &mut motion_cmds,
+            );
         }
     }
 }
@@ -802,9 +807,8 @@ pub fn update_canvas_pan(
 pub fn update_multi_finger_touch(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
-    mut launchpad: ResMut<crate::apps::Launchpad>,
-    mut window_list: ResMut<crate::components::WindowListState>,
     mut input_cmds: MessageWriter<InputCmd>,
+    mut motion_cmds: MessageWriter<UiMotionCmd>,
 ) {
     for touch in touches.read() {
         if touch.phase != TouchPhase::Motion {
@@ -834,15 +838,12 @@ pub fn update_multi_finger_touch(
         };
         if let Some(progress) = drag.gesture.update(sample) {
             input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
-            match progress.kind {
-                crate::gesture::GestureKind::Launchpad => {
-                    launchpad.set_progress(progress.progress);
-                }
-                crate::gesture::GestureKind::WindowList => {
-                    window_list.set_progress(progress.progress);
-                }
-                _ => {}
-            }
+            track_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                progress,
+                &mut motion_cmds,
+            );
         }
     }
 }
@@ -963,7 +964,6 @@ pub fn end_touch_gestures(params: TouchParams) {
         mut notification_panel,
         reveal: _,
         mut launchpad,
-        mut window_list,
         outputs: _,
         modes,
         stages,
@@ -974,6 +974,7 @@ pub fn end_touch_gestures(params: TouchParams) {
         mut stage_cmds,
         mut layout_cmds,
         mut input_cmds,
+        mut motion_cmds,
     } = params;
     for touch in touches.read() {
         end_touch(
@@ -990,10 +991,10 @@ pub fn end_touch_gestures(params: TouchParams) {
             &areas,
             &windows,
             &mut launchpad,
-            &mut window_list,
             &mut stage_cmds,
             &mut layout_cmds,
             &mut input_cmds,
+            &mut motion_cmds,
         );
     }
 }
@@ -1019,10 +1020,10 @@ fn end_touch(
         Option<&SizeHints>,
     )>,
     launchpad: &mut crate::apps::Launchpad,
-    window_list: &mut crate::components::WindowListState,
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
+    motion_cmds: &mut MessageWriter<UiMotionCmd>,
 ) {
     if !matches!(touch.phase, TouchPhase::Up | TouchPhase::Cancel)
         || touch.owner == crate::TouchOwner::VirtualPad
@@ -1034,18 +1035,13 @@ fn end_touch(
         return;
     };
     if touch.phase == TouchPhase::Cancel {
-        let overview = stages
-            .get(touch.output)
-            .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
         cancel_touch(
             touch,
             &mut output_gesture,
             pointer,
-            launchpad,
-            window_list,
-            overview,
             layout_cmds,
             input_cmds,
+            motion_cmds,
         );
         return;
     }
@@ -1061,9 +1057,9 @@ fn end_touch(
         areas,
         windows,
         launchpad,
-        window_list,
         stage_cmds,
         layout_cmds,
+        motion_cmds,
     );
     if let Some(pad) = pointer.touchpad.take_if(|pad| pad.slot == touch.slot)
         && !pad.moved
@@ -1075,20 +1071,16 @@ fn end_touch(
             y: touch.pos.y,
         }));
     }
-    input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
-        touch.slot.0 as u64,
-    )));
+    disarm_gesture_pause(touch.slot, input_cmds);
 }
 
 fn cancel_touch(
     touch: &OwnedTouch,
     output_gesture: &mut OutputGesture,
     pointer: &mut PointerGestures,
-    launchpad: &mut crate::apps::Launchpad,
-    window_list: &mut crate::components::WindowListState,
-    overview: bool,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
     input_cmds: &mut MessageWriter<InputCmd>,
+    motion_cmds: &mut MessageWriter<UiMotionCmd>,
 ) {
     match &output_gesture.kind {
         OutputGestureKind::WindowDrag(drag) if drag.source == GestureSource::Touch(touch.slot) => {
@@ -1107,6 +1099,7 @@ fn cancel_touch(
             output_gesture.kind = OutputGestureKind::Idle;
         }
         OutputGestureKind::Edge(edge) if edge.slot() == touch.slot => {
+            finish_ui_motion(touch.output, &mut output_gesture.motion, None, motion_cmds);
             output_gesture.kind = OutputGestureKind::Idle;
         }
         OutputGestureKind::CanvasPan(canvas) if canvas.slots.contains(&touch.slot) => {
@@ -1119,20 +1112,84 @@ fn cancel_touch(
             };
         }
         OutputGestureKind::MultiFinger(drag) if drag.slots.contains(&touch.slot) => {
+            finish_ui_motion(touch.output, &mut output_gesture.motion, None, motion_cmds);
             output_gesture.kind = OutputGestureKind::Idle;
-            let launchpad_target = if launchpad.open { 1.0 } else { 0.0 };
-            launchpad.set_progress(launchpad_target);
-            let window_list_target = if overview { 1.0 } else { 0.0 };
-            window_list.open = window_list_target >= 0.5;
-            window_list.progress = window_list_target;
-            window_list.motion.track(window_list_target);
         }
         _ => {}
     }
     pointer.touchpad.take_if(|pad| pad.slot == touch.slot);
-    input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
-        touch.slot.0 as u64,
-    )));
+    disarm_gesture_pause(touch.slot, input_cmds);
+}
+
+fn disarm_gesture_pause(slot: TouchSlot, input_cmds: &mut MessageWriter<InputCmd>) {
+    input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(slot.0 as u64)));
+}
+
+fn track_ui_motion(
+    output: Entity,
+    tracked: &mut Option<SurfaceKind>,
+    progress: GestureProgress,
+    commands: &mut MessageWriter<UiMotionCmd>,
+) {
+    let kind = match progress.kind {
+        GestureKind::ControlCenter => SurfaceKind::ControlCenter,
+        GestureKind::NotificationCenter => SurfaceKind::NotificationCenter,
+        GestureKind::Launchpad => SurfaceKind::Launchpad,
+        GestureKind::WindowList => SurfaceKind::WindowList,
+        _ => return,
+    };
+    if let Some(previous) = tracked.replace(kind).filter(|previous| *previous != kind) {
+        commands.write(UiMotionCmd::Cancel {
+            output,
+            kind: previous,
+        });
+    }
+    commands.write(UiMotionCmd::Track {
+        output,
+        kind,
+        progress: progress.progress,
+    });
+}
+
+fn finish_ui_motion(
+    output: Entity,
+    tracked: &mut Option<SurfaceKind>,
+    commit: Option<(SurfaceKind, bool, f64)>,
+    commands: &mut MessageWriter<UiMotionCmd>,
+) {
+    if let Some(kind) = tracked.take()
+        && !commit.is_some_and(|(target, ..)| target == kind)
+    {
+        commands.write(UiMotionCmd::Cancel { output, kind });
+    }
+    if let Some((kind, open, velocity)) = commit {
+        commands.write(UiMotionCmd::Commit {
+            output,
+            kind,
+            open,
+            velocity,
+        });
+    }
+}
+
+pub fn output_gesture_removed(
+    removed: On<Remove<OutputGesture>>,
+    gestures: Query<&OutputGesture>,
+    mut pointer: ResMut<PointerGestures>,
+    mut input_cmds: MessageWriter<InputCmd>,
+    mut motion_cmds: MessageWriter<UiMotionCmd>,
+) {
+    let output = removed.entity;
+    if let Ok(gesture) = gestures.get(output) {
+        let mut tracked = gesture.motion;
+        finish_ui_motion(output, &mut tracked, None, &mut motion_cmds);
+        if let OutputGestureKind::Edge(EdgeGesture::Bottom { slot, .. }) = &gesture.kind {
+            disarm_gesture_pause(*slot, &mut input_cmds);
+        }
+    }
+    if pointer.swipe_output == Some(output) {
+        cancel_touchpad_swipe(&mut pointer, &mut motion_cmds);
+    }
 }
 
 #[allow(
@@ -1158,9 +1215,9 @@ fn finish_gesture(
         Option<&SizeHints>,
     )>,
     launchpad: &mut crate::apps::Launchpad,
-    window_list: &mut crate::components::WindowListState,
     stage_cmds: &mut MessageWriter<StageCmd>,
     layout_cmds: &mut MessageWriter<LayoutCmd>,
+    motion_cmds: &mut MessageWriter<UiMotionCmd>,
 ) {
     match std::mem::take(&mut output_gesture.kind) {
         OutputGestureKind::WindowDrag(drag) if drag.source == GestureSource::Touch(touch.slot) => {
@@ -1192,14 +1249,19 @@ fn finish_gesture(
                 .unwrap_or(crate::stage::StageKind::Canvas);
             let velocity = gesture.progress_velocity();
             let kind = gesture.finish(&config.0.gestures, stage_kind);
-            apply_gesture_kind(
+            let commit = apply_gesture_kind(
                 kind,
                 touch.output,
                 stage_kind == crate::stage::StageKind::Overview,
                 velocity,
                 stage_cmds,
                 launchpad,
-                window_list,
+            );
+            finish_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                commit,
+                motion_cmds,
             );
         }
         OutputGestureKind::Edge(EdgeGesture::Top { slot, mut gesture }) if slot == touch.slot => {
@@ -1209,31 +1271,33 @@ fn finish_gesture(
                 .unwrap_or(crate::geometry::Size::new(800.0, 600.0));
             let velocity = gesture.progress_velocity();
             let open = gesture.finish(&config.0.gestures, display.height * 0.7);
-            panel.motion.release_with_velocity(
-                if open { 1.0 } else { 0.0 },
-                crate::animation::SpringConfig::default(),
-                velocity,
-            );
             panel.set_if_neq(crate::ControlCenter {
                 open,
                 opened_by: InputKind::Touch,
                 focus_visible: false,
                 ..**panel
             });
+            finish_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                Some((SurfaceKind::ControlCenter, open, velocity)),
+                motion_cmds,
+            );
         }
         OutputGestureKind::Edge(EdgeGesture::Right { slot, mut gesture }) if slot == touch.slot => {
             let velocity = gesture.progress_velocity();
             let open = gesture.finish(&config.0.gestures, 360.0);
-            notification_panel.motion.release_with_velocity(
-                if open { 1.0 } else { 0.0 },
-                crate::animation::SpringConfig::default(),
-                velocity,
-            );
             notification_panel.set_if_neq(crate::system::NotificationPanel {
                 open,
                 opened_by: InputKind::Touch,
                 ..notification_panel.clone()
             });
+            finish_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                Some((SurfaceKind::NotificationCenter, open, velocity)),
+                motion_cmds,
+            );
         }
         OutputGestureKind::MultiFinger(drag) if drag.slots.contains(&touch.slot) => {
             let overview = stages
@@ -1243,16 +1307,20 @@ fn finish_gesture(
                 .gesture
                 .finish(&config.0.gestures, launchpad.open, overview);
             let velocity = drag.gesture.progress_velocity(kind);
-            apply_gesture_kind(
+            let commit = apply_gesture_kind(
                 kind,
                 touch.output,
                 overview,
                 velocity,
                 stage_cmds,
                 launchpad,
-                window_list,
             );
-            output_gesture.kind = OutputGestureKind::Idle;
+            finish_ui_motion(
+                touch.output,
+                &mut output_gesture.motion,
+                commit,
+                motion_cmds,
+            );
         }
         OutputGestureKind::CanvasPan(mut canvas) => {
             canvas.slots.retain(|slot| *slot != touch.slot);
@@ -1693,26 +1761,25 @@ pub fn handle_touchpad_swipes(
     mut gestures: ResMut<PointerGestures>,
     config: Res<crate::ShellConfig>,
     clock: Res<crate::time::FrameClock>,
-    outputs: Query<Entity, With<OutputStage>>,
     modes: Query<&OutputMode>,
     stages: Query<&OutputStage>,
     mut launchpad: ResMut<crate::apps::Launchpad>,
-    mut window_list: ResMut<crate::components::WindowListState>,
     mut stage_cmds: MessageWriter<StageCmd>,
     mut input_cmds: MessageWriter<InputCmd>,
+    mut motion_cmds: MessageWriter<UiMotionCmd>,
 ) {
-    let fallback = outputs.iter().next().unwrap_or(Entity::PLACEHOLDER);
     for message in swipes.read() {
         match message {
             SwipeMsg::Begin { output, fingers } => {
+                cancel_touchpad_swipe(&mut gestures, &mut motion_cmds);
+                let Ok(mode) = modes.get(*output) else {
+                    continue;
+                };
                 gestures.touchpad_fingers = *fingers;
                 gestures.swipe_pos = Point::ZERO;
                 gestures.swipe_output = Some(*output);
                 if *fingers >= 4 {
-                    let display = modes
-                        .get(*output)
-                        .map(|mode| mode.logical_size())
-                        .unwrap_or(crate::geometry::Size::new(800.0, 600.0));
+                    let display = mode.logical_size();
                     gestures.swipe = Some(crate::gesture::FourFingerGesture::begin(
                         TouchSample {
                             slot: TouchSlot(0),
@@ -1724,14 +1791,14 @@ pub fn handle_touchpad_swipes(
                         display,
                         &config.0.gestures,
                     ));
-                } else {
-                    gestures.swipe = None;
                 }
             }
             SwipeMsg::Update { dx, dy, time } => {
+                let Some(output) = gestures.swipe_output else {
+                    continue;
+                };
                 gestures.swipe_pos.x += dx;
                 gestures.swipe_pos.y += dy;
-                let output = gestures.swipe_output.unwrap_or(fallback);
                 if gestures.touchpad_fingers == 3 {
                     stage_cmds.write(StageCmd::PanCanvas {
                         output,
@@ -1747,54 +1814,54 @@ pub fn handle_touchpad_swipes(
                             time: *time,
                         })
                     {
-                        if let crate::gesture::GestureKind::Launchpad = progress.kind {
-                            launchpad.set_progress(progress.progress);
-                        }
+                        track_ui_motion(
+                            output,
+                            &mut gestures.swipe_motion,
+                            progress,
+                            &mut motion_cmds,
+                        );
                         input_cmds.write(InputCmd::Op(Op::GestureProgress(progress)));
                     }
                 }
             }
             SwipeMsg::End { cancelled } => {
-                let fingers = gestures.touchpad_fingers;
-                let output = gestures.swipe_output.unwrap_or(fallback);
+                let Some(output) = gestures.swipe_output.take() else {
+                    continue;
+                };
                 gestures.touchpad_fingers = 0;
-                gestures.swipe_output = None;
-                let mut applied = false;
-                if fingers >= 4 && !cancelled {
-                    if let Some(gesture) = gestures.swipe.take() {
+                let commit = gestures
+                    .swipe
+                    .take()
+                    .filter(|_| !cancelled)
+                    .and_then(|gesture| {
                         let overview = stages.get(output).is_ok_and(|stage| {
                             stage.0.mode.kind() == crate::stage::StageKind::Overview
                         });
                         let kind = gesture.finish(&config.0.gestures, launchpad.open, overview);
-                        let velocity = gesture.progress_velocity(kind);
                         apply_gesture_kind(
                             kind,
                             output,
                             overview,
-                            velocity,
+                            gesture.progress_velocity(kind),
                             &mut stage_cmds,
                             &mut launchpad,
-                            &mut window_list,
-                        );
-                        applied = true;
-                    }
-                } else if *cancelled {
-                    gestures.swipe = None;
-                }
-                if gestures.swipe.is_none() && !applied {
-                    let launchpad_target = if launchpad.open { 1.0 } else { 0.0 };
-                    launchpad
-                        .motion
-                        .release(launchpad_target, crate::animation::SpringConfig::default());
-                    let overview = stages.get(output).is_ok_and(|stage| {
-                        stage.0.mode.kind() == crate::stage::StageKind::Overview
+                        )
                     });
-                    let window_list_target = if overview { 1.0 } else { 0.0 };
-                    window_list.release_progress(window_list_target);
-                }
+                finish_ui_motion(output, &mut gestures.swipe_motion, commit, &mut motion_cmds);
             }
         }
     }
+}
+
+fn cancel_touchpad_swipe(
+    gestures: &mut PointerGestures,
+    motion_cmds: &mut MessageWriter<UiMotionCmd>,
+) {
+    if let Some(output) = gestures.swipe_output.take() {
+        finish_ui_motion(output, &mut gestures.swipe_motion, None, motion_cmds);
+    }
+    gestures.swipe = None;
+    gestures.touchpad_fingers = 0;
 }
 
 fn finish_divider_drag(
@@ -1833,21 +1900,17 @@ fn finish_divider_drag(
 }
 
 fn apply_gesture_kind(
-    kind: crate::gesture::GestureKind,
+    kind: GestureKind,
     output: Entity,
     overview: bool,
     velocity: f64,
     stage_cmds: &mut MessageWriter<StageCmd>,
     launchpad: &mut crate::apps::Launchpad,
-    window_list: &mut crate::components::WindowListState,
-) {
+) -> Option<(SurfaceKind, bool, f64)> {
     match kind {
-        crate::gesture::GestureKind::Launchpad => {
+        GestureKind::Launchpad => {
             launchpad.open = !launchpad.open;
-            launchpad
-                .release_progress_with_velocity(if launchpad.open { 1.0 } else { 0.0 }, velocity);
             if launchpad.open {
-                window_list.release_progress_with_velocity(0.0, velocity);
                 stage_cmds.write(StageCmd::ExitOverview { output });
                 launchpad.opened_by = InputKind::Touch;
                 launchpad.search_focus = true;
@@ -1857,27 +1920,28 @@ fn apply_gesture_kind(
                 launchpad.search_focus = false;
                 launchpad.context_app = None;
             }
+            return Some((SurfaceKind::Launchpad, launchpad.open, velocity));
         }
-        crate::gesture::GestureKind::WindowList => {
+        GestureKind::WindowList => {
             if overview {
-                window_list.release_progress_with_velocity(0.0, velocity);
                 stage_cmds.write(StageCmd::ExitOverview { output });
             } else {
-                window_list.release_progress_with_velocity(1.0, velocity);
                 stage_cmds.write(StageCmd::ShowOverview { output });
             }
+            return Some((SurfaceKind::WindowList, !overview, velocity));
         }
-        crate::gesture::GestureKind::PreviousApp => {
+        GestureKind::PreviousApp => {
             stage_cmds.write(StageCmd::SwitchRelative {
                 output,
                 next: false,
             });
         }
-        crate::gesture::GestureKind::NextApp => {
+        GestureKind::NextApp => {
             stage_cmds.write(StageCmd::SwitchRelative { output, next: true });
         }
         _ => {}
     }
+    None
 }
 
 fn centroid(touches: &[OwnedTouch]) -> Option<Point> {
@@ -2537,6 +2601,15 @@ mod tests {
 
     #[test]
     fn cancelling_a_multi_finger_member_aborts_and_resets_progress() {
+        for (kind, position_y) in [
+            (SurfaceKind::Launchpad, 92.0),
+            (SurfaceKind::WindowList, 308.0),
+        ] {
+            assert_multi_finger_cancel(kind, position_y);
+        }
+    }
+
+    fn assert_multi_finger_cancel(kind: SurfaceKind, position_y: f64) {
         let mut app = app();
         let output = spawn_output(&mut app, 800.0, 600.0);
         for slot in 0..4 {
@@ -2552,12 +2625,16 @@ mod tests {
             gesture_kind(&app, output),
             OutputGestureKind::MultiFinger(_)
         ));
-        app.world_mut()
-            .resource_mut::<crate::apps::Launchpad>()
-            .set_progress(0.6);
-        app.world_mut()
-            .resource_mut::<crate::components::WindowListState>()
-            .progress = 0.5;
+        for slot in 0..4 {
+            app.world_mut().write_message(touch(
+                output,
+                slot,
+                TouchPhase::Motion,
+                Point::new(200.0 + slot as f64 * 100.0, position_y),
+            ));
+        }
+        app.update();
+        assert!(legacy_motion(&app, kind).is_tracking());
 
         app.world_mut().write_message(touch(
             output,
@@ -2570,10 +2647,7 @@ mod tests {
             gesture_kind(&app, output),
             OutputGestureKind::MultiFinger(_)
         ));
-        assert_eq!(
-            app.world().resource::<crate::apps::Launchpad>().progress,
-            0.6
-        );
+        assert_eq!(legacy_motion(&app, kind).position(), 0.6);
 
         app.world_mut().write_message(touch(
             output,
@@ -2586,16 +2660,123 @@ mod tests {
             gesture_kind(&app, output),
             OutputGestureKind::Idle
         ));
-        assert_eq!(
-            app.world().resource::<crate::apps::Launchpad>().progress,
-            0.0
-        );
-        assert_eq!(
-            app.world()
-                .resource::<crate::components::WindowListState>()
-                .progress,
-            0.0
-        );
+        assert!(!legacy_motion(&app, kind).is_tracking());
+        assert!(legacy_motion(&app, kind).has_work());
+        settle_ui_motion(&mut app);
+        assert_eq!(legacy_motion(&app, SurfaceKind::Launchpad).position(), 0.0);
+        assert_eq!(legacy_motion(&app, SurfaceKind::WindowList).position(), 0.0);
+        assert!(ui_motion_surface(&app, output, kind).is_none());
+    }
+
+    #[test]
+    fn edge_cancel_releases_motion_and_removes_the_surface() {
+        for (kind, start, end) in [
+            (
+                SurfaceKind::ControlCenter,
+                Point::new(400.0, 2.0),
+                Point::new(400.0, 170.0),
+            ),
+            (
+                SurfaceKind::Launchpad,
+                Point::new(400.0, 598.0),
+                Point::new(400.0, 500.0),
+            ),
+            (
+                SurfaceKind::NotificationCenter,
+                Point::new(798.0, 220.0),
+                Point::new(640.0, 220.0),
+            ),
+        ] {
+            let mut app = app();
+            let output = spawn_output(&mut app, 800.0, 600.0);
+            for (phase, position) in [(TouchPhase::Down, start), (TouchPhase::Motion, end)] {
+                app.world_mut()
+                    .write_message(touch(output, 0, phase, position));
+                app.update();
+            }
+            assert!(legacy_motion(&app, kind).is_tracking(), "{kind:?}");
+            assert!(ui_motion_surface(&app, output, kind).is_some());
+
+            app.world_mut()
+                .write_message(touch(output, 0, TouchPhase::Cancel, end));
+            app.update();
+            assert!(matches!(
+                gesture_kind(&app, output),
+                OutputGestureKind::Idle
+            ));
+            assert!(!legacy_motion(&app, kind).is_tracking(), "{kind:?}");
+            settle_ui_motion(&mut app);
+            assert_eq!(legacy_motion(&app, kind).position(), 0.0);
+            assert!(ui_motion_surface(&app, output, kind).is_none(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn swipe_preemption_cancel_and_output_removal_release_motion() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let kind = SurfaceKind::Launchpad;
+        for end in [
+            Some(SwipeMsg::Begin { output, fingers: 3 }),
+            Some(SwipeMsg::End { cancelled: true }),
+            None,
+        ] {
+            app.world_mut()
+                .write_message(SwipeMsg::Begin { output, fingers: 4 });
+            app.world_mut().write_message(SwipeMsg::Update {
+                dx: 0.0,
+                dy: -90.0,
+                time: Duration::from_millis(100),
+            });
+            app.update();
+            assert!(legacy_motion(&app, kind).is_tracking());
+            if let Some(end) = end {
+                app.world_mut().write_message(end);
+            } else {
+                app.world_mut().entity_mut(output).despawn();
+            }
+            app.update();
+            assert!(!legacy_motion(&app, kind).is_tracking());
+            settle_ui_motion(&mut app);
+            assert_eq!(legacy_motion(&app, kind).position(), 0.0);
+            assert!(ui_motion_surface(&app, output, kind).is_none());
+        }
+    }
+
+    fn ui_motion_surface(app: &bevy_app::App, output: Entity, kind: SurfaceKind) -> Option<Entity> {
+        let world = app.world();
+        world
+            .try_query::<(Entity, &crate::ui::UiSurface)>()?
+            .iter(world)
+            .find_map(|(entity, surface)| {
+                (surface.output == output && surface.kind == kind).then_some(entity)
+            })
+    }
+
+    fn legacy_motion(app: &bevy_app::App, kind: SurfaceKind) -> crate::animation::ProgressSpring {
+        let world = app.world();
+        match kind {
+            SurfaceKind::ControlCenter => world.resource::<crate::ControlCenter>().motion,
+            SurfaceKind::NotificationCenter => {
+                world.resource::<crate::system::NotificationPanel>().motion
+            }
+            SurfaceKind::Launchpad => world.resource::<crate::apps::Launchpad>().motion,
+            SurfaceKind::WindowList => {
+                world
+                    .resource::<crate::components::WindowListState>()
+                    .motion
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn settle_ui_motion(app: &mut bevy_app::App) {
+        for _ in 0..45 {
+            app.world_mut()
+                .resource_mut::<crate::time::FrameClock>()
+                .advance(Duration::from_millis(16));
+            app.update();
+        }
     }
 
     #[test]

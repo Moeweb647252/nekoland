@@ -11,7 +11,7 @@ use crate::{
     ui::{InputKind, Osd, OsdKind, PowerAction},
 };
 
-use super::{InputCmd, LaunchpadRequest, OskCmd, SystemCmd, SystemMsg};
+use super::{InputCmd, LaunchpadRequest, OskCmd, SystemCmd, SystemMsg, UiMotionCmd};
 
 pub fn begin_foreground_animations(
     mut messages: MessageReader<super::AnimateForeground>,
@@ -195,6 +195,57 @@ pub fn apply_system_commands(
 /// the frame clock. Gesture input tracks the finger directly; discrete
 /// open/close releases the spring, which settles here and then no longer
 /// queues redraws.
+pub fn apply_ui_motion_cmds(
+    mut commands: MessageReader<UiMotionCmd>,
+    config: Res<crate::ShellConfig>,
+    outputs: Query<&crate::components::OutputStage>,
+    mut control: ResMut<ControlCenter>,
+    mut notification: ResMut<crate::system::NotificationPanel>,
+    mut launchpad: ResMut<crate::apps::Launchpad>,
+    mut window_list: ResMut<crate::components::WindowListState>,
+) {
+    use crate::ui::SurfaceKind;
+    let spring = crate::animation::SpringConfig {
+        stiffness: config.0.animation.stiffness,
+        damping_ratio: config.0.animation.damping_ratio,
+        slowdown: config.0.animation.slowdown,
+    };
+    for &command in commands.read() {
+        let (output, kind) = command.surface();
+        if !outputs.contains(output) && !matches!(command, UiMotionCmd::Cancel { .. }) {
+            continue;
+        }
+        let (motion, progress, open) = match kind {
+            SurfaceKind::ControlCenter => {
+                let panel = &mut *control;
+                if matches!(command, UiMotionCmd::Track { .. }) {
+                    panel.opened_by = InputKind::Touch;
+                    panel.focus_visible = false;
+                }
+                (&mut panel.motion, &mut panel.progress, panel.open)
+            }
+            SurfaceKind::NotificationCenter => {
+                let panel = &mut *notification;
+                if matches!(command, UiMotionCmd::Track { .. }) {
+                    panel.opened_by = InputKind::Touch;
+                }
+                (&mut panel.motion, &mut panel.progress, panel.open)
+            }
+            SurfaceKind::Launchpad => {
+                let panel = &mut *launchpad;
+                (&mut panel.motion, &mut panel.progress, panel.open)
+            }
+            SurfaceKind::WindowList => {
+                let panel = &mut *window_list;
+                (&mut panel.motion, &mut panel.progress, panel.open)
+            }
+            _ => continue,
+        };
+        motion.apply_command(command, open, spring);
+        *progress = motion.position();
+    }
+}
+
 pub fn drive_ui_motion(
     clock: Res<crate::time::FrameClock>,
     config: Res<crate::ShellConfig>,

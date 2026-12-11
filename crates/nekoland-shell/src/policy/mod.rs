@@ -220,6 +220,7 @@ pub struct OutputGesture {
     pub active: Vec<OwnedTouch>,
     pub kind: OutputGestureKind,
     pub pending: Option<PendingClientGesture>,
+    pub(crate) motion: Option<crate::ui::SurfaceKind>,
 }
 
 impl OutputGesture {
@@ -298,6 +299,7 @@ pub struct PointerGestures {
     pub swipe: Option<crate::gesture::FourFingerGesture>,
     pub swipe_pos: ShellPoint,
     pub swipe_output: Option<Entity>,
+    pub(crate) swipe_motion: Option<crate::ui::SurfaceKind>,
     pub pending_client_gesture: Option<PendingClientGesture>,
 }
 
@@ -306,6 +308,35 @@ pub struct PendingClientGesture {
     pub window: Entity,
     pub source: GestureSource,
     pub kind: ClientGestureKind,
+}
+
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub enum UiMotionCmd {
+    Track {
+        output: Entity,
+        kind: crate::ui::SurfaceKind,
+        progress: f64,
+    },
+    Commit {
+        output: Entity,
+        kind: crate::ui::SurfaceKind,
+        open: bool,
+        velocity: f64,
+    },
+    Cancel {
+        output: Entity,
+        kind: crate::ui::SurfaceKind,
+    },
+}
+
+impl UiMotionCmd {
+    pub fn surface(self) -> (Entity, crate::ui::SurfaceKind) {
+        match self {
+            Self::Track { output, kind, .. }
+            | Self::Commit { output, kind, .. }
+            | Self::Cancel { output, kind } => (output, kind),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -719,6 +750,7 @@ mod tests {
                     gesture,
                 }),
                 pending: None,
+                motion: None,
             })
             .id();
         app.world_mut()

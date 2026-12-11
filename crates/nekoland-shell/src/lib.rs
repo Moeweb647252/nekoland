@@ -87,6 +87,7 @@ impl Plugin for ShellPlugin {
     fn build(&self, app: &mut App) {
         initialize_resources(app);
         add_messages(app);
+        app.add_observer(policy::output_gesture_removed);
         configure_schedule_sets(app);
         add_ingest_systems(app);
         add_update_systems(app);
@@ -151,6 +152,7 @@ fn add_messages(app: &mut App) {
         .add_message::<policy::Dismiss>()
         .add_message::<policy::AnimateForeground>()
         .add_message::<policy::StageCmd>()
+        .add_message::<policy::UiMotionCmd>()
         .add_message::<policy::SystemCmd>()
         .add_message::<policy::OskCmd>()
         .add_message::<policy::VirtualPadCmd>()
@@ -236,6 +238,10 @@ fn add_core_update_systems(app: &mut App) {
             policy::apply_stage_commands
                 .run_if(on_message::<policy::StageCmd>)
                 .in_set(PolicySet::Stage),
+            policy::apply_ui_motion_cmds
+                .run_if(on_message::<policy::UiMotionCmd>)
+                .after(PolicySet::Stage)
+                .before(PolicySet::Layout),
             focus::update_focus
                 .run_if(policy::focus_inputs_changed)
                 .in_set(PolicySet::Focus),

@@ -271,6 +271,7 @@ impl MotionDriver {
 pub struct ProgressSpring {
     driver: MotionDriver,
     last: Option<Duration>,
+    tracking_output: Option<Entity>,
 }
 
 impl Default for ProgressSpring {
@@ -278,6 +279,7 @@ impl Default for ProgressSpring {
         Self {
             driver: MotionDriver::spring(0.0, SpringConfig::default()),
             last: None,
+            tracking_output: None,
         }
     }
 }
@@ -300,6 +302,7 @@ impl ProgressSpring {
 
     pub fn track(&mut self, value: f64) {
         self.last = None;
+        self.tracking_output = None;
         self.driver.track(value);
     }
 
@@ -313,7 +316,39 @@ impl ProgressSpring {
     }
 
     pub fn release_with_velocity(&mut self, target: f64, config: SpringConfig, velocity: f64) {
+        self.tracking_output = None;
         self.driver.release_gesture(target, velocity, config);
+    }
+
+    pub(crate) fn apply_command(
+        &mut self,
+        command: crate::policy::UiMotionCmd,
+        logical_open: bool,
+        config: SpringConfig,
+    ) {
+        use crate::policy::UiMotionCmd;
+        match command {
+            UiMotionCmd::Track {
+                output, progress, ..
+            } => {
+                self.track(progress);
+                self.tracking_output = Some(output);
+            }
+            UiMotionCmd::Commit {
+                output,
+                open,
+                velocity,
+                ..
+            } if self.tracking_output.is_none_or(|tracked| tracked == output) => {
+                self.release_with_velocity(if open { 1.0 } else { 0.0 }, config, velocity);
+            }
+            UiMotionCmd::Cancel { output, .. } if self.tracking_output == Some(output) => {
+                self.tracking_output = None;
+                self.driver
+                    .cancel_gesture(if logical_open { 1.0 } else { 0.0 }, config);
+            }
+            _ => {}
+        }
     }
 
     pub fn has_work(&self) -> bool {
