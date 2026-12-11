@@ -91,8 +91,8 @@ pub(crate) fn run_ui_frame(
 }
 
 use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, Id, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use nekoland_shell::{
     UiAction,
@@ -268,9 +268,9 @@ impl IconCache {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct TopBarState {
-    pub width: f32,
+    pub width: HashF32,
     pub app_name: Option<String>,
     pub clock: String,
     pub touchscreen: bool,
@@ -285,441 +285,530 @@ pub struct TopBarState {
     pub open_menu: Option<TopBarMenuKind>,
 }
 
-impl Hash for TopBarState {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.width.to_bits().hash(state);
-        self.app_name.hash(state);
-        self.clock.hash(state);
-        self.touchscreen.hash(state);
-        self.osk_item.hash(state);
-        self.ime_label.hash(state);
-        self.wifi.hash(state);
-        self.wifi_connected.hash(state);
-        self.battery.hash(state);
-        self.control_center_open.hash(state);
-        self.system_menu_open.hash(state);
-        self.app_menu_open.hash(state);
-        self.open_menu.hash(state);
-    }
-}
-
 pub fn top_bar_height(state: &TopBarState, bar_density: Density) -> f32 {
     let _ = state;
     Metrics::of(bar_density).bar_height
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn paint_top_bar(
     ui: &mut Ui,
     state: &TopBarState,
     density: Density,
     t: Theme,
-    widgets: &mut Vec<Widget>,
-    clicked: &mut Vec<UiAction>,
-    track_hover: bool,
-    icons: &mut IconCache,
+    _icons: &mut IconCache,
+    out: &mut UiOutput,
 ) {
-    let m = Metrics::of(density);
-    let p = ui.painter().clone();
-    let full = ui.max_rect();
-    let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), m.bar_height));
-    p.rect_filled(bar, 0, t.bar_background);
-    let h = bar.height() - 6.0;
-    let y = 3.0;
-    let text = t.bar_text;
-    let icon_w = if state.touchscreen { 38.0 } else { 30.0 };
-    let icon = m.bar_font + 3.0;
-
-    let mut x = 8.0;
-    let logo = Rect::from_min_size(Pos2::new(x, y), Vec2::new(h + 4.0, h));
-    let (r, was_clicked) = item(
-        ui,
-        UiAction::OpenSystemMenu,
-        "top.system",
-        logo,
-        state.system_menu_open,
+    let metrics = Metrics::of(density);
+    let full = Rect::from_min_size(
+        ui.max_rect().min,
+        Vec2::new(ui.available_width(), metrics.bar_height),
     );
-    widget(widgets, logo, UiAction::OpenSystemMenu, "nekoland");
-    if was_clicked {
-        clicked.push(UiAction::OpenSystemMenu);
-    }
-    p.circle_stroke(logo.center(), m.bar_font * 0.5, Stroke::new(1.5, text));
-    p.text(
-        logo.center(),
-        Align2::CENTER_CENTER,
-        "n",
-        bold_font(m.bar_font * 0.8),
-        text,
-    );
-    focus_ring(&p, &r, logo, 6, t.accent);
-    if track_hover
-        && state.open_menu.is_some()
-        && state.open_menu != Some(TopBarMenuKind::System)
-        && r.hovered()
-    {
-        clicked.push(UiAction::OpenSystemMenu);
-    }
-    x = logo.right() + 4.0;
-
-    let mut right = full.right() - 8.0;
-    let clock_galley = p.layout_no_wrap(state.clock.clone(), regular_font(m.bar_font), text);
-    let clock_slot_width = p
-        .layout_no_wrap("00:00".to_owned(), regular_font(m.bar_font), text)
-        .size()
-        .x
-        .max(clock_galley.size().x)
-        + 18.0;
-    let clock_rect = Rect::from_min_size(
-        Pos2::new(right - clock_slot_width, y),
-        Vec2::new(clock_slot_width, h),
-    );
-    right = clock_rect.left() - 2.0;
-    let cc = Rect::from_min_size(Pos2::new(right - icon_w, y), Vec2::new(icon_w, h));
-    right = cc.left() - 2.0;
-    let battery_width = state.battery.map_or(0.0, |percent| {
-        let galley = p.layout_no_wrap(format!("{percent}%"), regular_font(m.bar_font - 1.0), text);
-        icon * 1.3 + 6.0 + galley.size().x + 16.0 + 2.0
-    });
-    right -= battery_width;
-    let wifi_width = if state.wifi.is_some() {
-        icon_w + 2.0
-    } else {
-        0.0
-    };
-    right -= wifi_width;
-    let ime_width = if state.ime_label.is_some() {
-        icon_w + 2.0
-    } else {
-        0.0
-    };
-    right -= ime_width;
-    let osk_width = if state.osk_item { icon_w } else { 0.0 };
-    right -= osk_width;
-    let app_right_limit = right - 8.0;
-    if let Some(app) = &state.app_name {
-        let max_app_rect_width = (right - x - 8.0).max(1.0);
-        let max_app_text_width = (max_app_rect_width - 18.0).max(1.0);
-        let galley = p.layout_job(egui::text::LayoutJob {
-            text: app.clone(),
-            sections: vec![egui::text::LayoutSection {
-                leading_space: 0.0,
-                byte_range: egui::text::ByteIndex::ZERO..egui::text::ByteIndex(app.len()),
-                format: egui::TextFormat {
-                    font_id: bold_font(m.bar_font),
-                    color: text,
-                    ..Default::default()
-                },
-            }],
-            wrap: egui::text::TextWrapping::truncate_at_width(max_app_text_width),
-            break_on_newline: false,
-            ..Default::default()
-        });
-        let rect = Rect::from_min_size(
-            Pos2::new(x, y),
-            Vec2::new(galley.size().x.min(max_app_text_width) + 18.0, h),
-        );
-        let (r, was_clicked) = item(
-            ui,
-            UiAction::OpenAppMenu,
-            "top.app",
-            rect,
-            state.app_menu_open,
-        );
-        widget(widgets, rect, UiAction::OpenAppMenu, app);
-        p.galley(
-            Pos2::new(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            text,
-        );
-        focus_ring(&p, &r, rect, 6, t.accent);
-        if was_clicked {
-            clicked.push(UiAction::OpenAppMenu);
-        }
-        if track_hover
-            && state.open_menu.is_some()
-            && state.open_menu != Some(TopBarMenuKind::App)
-            && r.hovered()
-        {
-            clicked.push(UiAction::OpenAppMenu);
-        }
-        x = rect.right() + 4.0;
-    }
-
-    if state.app_name.is_some() {
-        let galley = p.layout_no_wrap("窗口".to_owned(), regular_font(m.bar_font), text);
-        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(galley.size().x + 18.0, h));
-        let rect = Rect::from_min_max(
-            rect.min,
-            Pos2::new(
-                rect.max.x.min(app_right_limit - 4.0).max(rect.min.x),
-                rect.max.y,
-            ),
-        );
-        let (r, was_clicked) = item(
-            ui,
-            UiAction::OpenWindowMenu,
-            "top.window",
-            rect,
-            state.open_menu == Some(TopBarMenuKind::Window),
-        );
-        widget(widgets, rect, UiAction::OpenWindowMenu, "窗口");
-        p.galley(
-            Pos2::new(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            text,
-        );
-        focus_ring(&p, &r, rect, 6, t.accent);
-        if was_clicked {
-            clicked.push(UiAction::OpenWindowMenu);
-        }
-        if track_hover
-            && state.open_menu.is_some()
-            && state.open_menu != Some(TopBarMenuKind::Window)
-            && r.hovered()
-        {
-            clicked.push(UiAction::OpenWindowMenu);
-        }
-    }
-
-    let (r, was_clicked) = item(
-        ui,
-        UiAction::OpenNotificationCenter,
-        "top.clock",
-        clock_rect,
-        false,
-    );
-    widget(
-        widgets,
-        clock_rect,
-        UiAction::OpenNotificationCenter,
-        &state.clock,
-    );
-    p.galley(
+    ui.painter().rect_filled(full, 0, t.bar_background);
+    let right_width = top_bar_right_width(ui, state, density);
+    let right_rect = Rect::from_min_max(
         Pos2::new(
-            clock_rect.left() + 9.0,
-            clock_rect.center().y - clock_galley.size().y / 2.0,
+            (full.right() - 8.0 - right_width).max(full.left()),
+            full.top(),
         ),
-        clock_galley,
-        text,
+        Pos2::new(full.right() - 8.0, full.bottom()),
     );
-    focus_ring(&p, &r, clock_rect, 6, t.accent);
-    if was_clicked {
-        clicked.push(UiAction::OpenNotificationCenter);
-    }
-    let mut right = clock_rect.left() - 2.0;
-    let cc = Rect::from_min_size(Pos2::new(right - icon_w, y), Vec2::new(icon_w, h));
-    let (r, was_clicked) = item(
-        ui,
-        UiAction::ToggleControlCenter,
-        "top.cc",
-        cc,
-        state.control_center_open,
+    let left_rect = Rect::from_min_max(
+        Pos2::new(full.left() + 8.0, full.top()),
+        Pos2::new(
+            (right_rect.left() - 8.0).max(full.left() + 1.0),
+            full.bottom(),
+        ),
     );
-    widget(widgets, cc, UiAction::ToggleControlCenter, "");
-    let knob = Rect::from_min_size(
-        Pos2::new(cc.center().x - icon * 0.42, cc.center().y - icon * 0.24),
-        Vec2::new(icon * 0.5, icon * 0.48),
-    );
-    p.rect_filled(knob, CornerRadius::same(4), text);
-    p.rect_stroke(
-        Rect::from_center_size(cc.center(), Vec2::splat(icon * 0.82)),
-        CornerRadius::same(5),
-        Stroke::new(1.2, text),
-        StrokeKind::Inside,
-    );
-    focus_ring(&p, &r, cc, 6, t.accent);
-    if was_clicked {
-        clicked.push(UiAction::ToggleControlCenter);
-    }
-    right = cc.left() - 2.0;
-
-    if let Some(percent) = state.battery {
-        let label = format!("{percent}%");
-        let galley = p.layout_no_wrap(label.clone(), regular_font(m.bar_font - 1.0), text);
-        let w = icon * 1.3 + 6.0 + galley.size().x + 16.0;
-        let rct = Rect::from_min_size(Pos2::new(right - w, y), Vec2::new(w, h));
-        let (r, was_clicked) = item(ui, UiAction::OpenBatteryMenu, "top.battery", rct, false);
-        widget(widgets, rct, UiAction::OpenBatteryMenu, &label);
-        let body = Rect::from_min_size(
-            Pos2::new(rct.left() + 8.0, rct.center().y - icon * 0.26),
-            Vec2::new(icon * 1.2, icon * 0.52),
-        );
-        p.rect_stroke(
-            body,
-            CornerRadius::same(3),
-            Stroke::new(1.1, text.gamma_multiply(0.6)),
-            StrokeKind::Inside,
-        );
-        p.rect_filled(
-            Rect::from_min_size(
-                body.min + Vec2::splat(2.0),
-                Vec2::new(
-                    (body.width() - 4.0) * percent as f32 / 100.0,
-                    body.height() - 4.0,
-                ),
-            ),
-            CornerRadius::same(1),
-            text,
-        );
-        p.rect_filled(
-            Rect::from_min_size(
-                Pos2::new(body.right() + 1.0, body.center().y - 2.2),
-                Vec2::new(2.0, 4.4),
-            ),
-            CornerRadius::same(1),
-            text.gamma_multiply(0.6),
-        );
-        p.galley(
-            Pos2::new(body.right() + 6.0, rct.center().y - galley.size().y / 2.0),
-            galley,
-            text,
-        );
-        focus_ring(&p, &r, rct, 6, t.accent);
-        if was_clicked {
-            clicked.push(UiAction::OpenBatteryMenu);
-        }
-        if track_hover
-            && state.open_menu.is_some()
-            && state.open_menu != Some(TopBarMenuKind::Battery)
-            && r.hovered()
-        {
-            clicked.push(UiAction::OpenBatteryMenu);
-        }
-        right = rct.left() - 2.0;
-    }
-
-    if let Some(strength) = state.wifi {
-        let rct = Rect::from_min_size(Pos2::new(right - icon_w, y), Vec2::new(icon_w, h));
-        let (r, was_clicked) = item(ui, UiAction::OpenWifiMenu, "top.wifi", rct, false);
-        widget(widgets, rct, UiAction::OpenWifiMenu, "");
-        paint_icon(
-            &p,
-            icons,
-            ui.ctx(),
-            if strength > 0 { "wifi" } else { "wifi_off" },
-            rct.center(),
-            icon,
-            text,
-        );
-        if let Some(ssid) = state.wifi_connected.as_deref() {
-            widget(widgets, rct, UiAction::OpenWifiMenu, ssid);
-        }
-        if track_hover
-            && state.open_menu.is_some()
-            && state.open_menu != Some(TopBarMenuKind::Wifi)
-            && r.hovered()
-        {
-            clicked.push(UiAction::OpenWifiMenu);
-        }
-        focus_ring(&p, &r, rct, 6, t.accent);
-        if was_clicked {
-            clicked.push(UiAction::OpenWifiMenu);
-        }
-        right = rct.left() - 2.0;
-    }
-
-    if let Some(label) = &state.ime_label {
-        let rct = Rect::from_min_size(Pos2::new(right - icon_w, y), Vec2::new(icon_w, h));
-        let (r, was_clicked) = item(ui, UiAction::OpenImeMenu, "top.ime", rct, false);
-        widget(widgets, rct, UiAction::OpenImeMenu, label);
-        p.text(
-            rct.center(),
-            Align2::CENTER_CENTER,
-            label,
-            regular_font(m.bar_font),
-            text,
-        );
-        focus_ring(&p, &r, rct, 6, t.accent);
-        if was_clicked {
-            clicked.push(UiAction::OpenImeMenu);
-        }
-        if track_hover
-            && state.open_menu.is_some()
-            && state.open_menu != Some(TopBarMenuKind::Ime)
-            && r.hovered()
-        {
-            clicked.push(UiAction::OpenImeMenu);
-        }
-        right = rct.left() - 2.0;
-    }
-
-    if state.osk_item {
-        let rct = Rect::from_min_size(Pos2::new(right - icon_w, y), Vec2::new(icon_w, h));
-        let (r, was_clicked) = item(ui, UiAction::CycleOsk, "top.osk", rct, false);
-        widget(widgets, rct, UiAction::CycleOsk, "");
-        paint_icon(
-            &p,
-            icons,
-            ui.ctx(),
-            "keyboard",
-            rct.center(),
-            icon + 1.0,
-            text,
-        );
-        focus_ring(&p, &r, rct, 6, t.accent);
-        if was_clicked {
-            clicked.push(UiAction::CycleOsk);
-        }
-    }
+    let left_out = std::cell::RefCell::new(UiOutput::default());
+    let right_out = std::cell::RefCell::new(UiOutput::default());
+    let mut content = ui.scope_builder(UiBuilder::new().max_rect(full), |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(left_rect), |ui| {
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                paint_top_bar_left(ui, state, density, t, &mut left_out.borrow_mut(), full);
+            });
+        });
+        ui.scope_builder(UiBuilder::new().max_rect(right_rect), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                paint_top_bar_right(ui, state, density, t, &mut right_out.borrow_mut(), full);
+            });
+        });
+    });
+    let left = left_out.into_inner();
+    let right = right_out.into_inner();
+    out.actions.extend(left.actions);
+    out.actions.extend(right.actions);
+    out.widgets.extend(left.widgets);
+    out.widgets.extend(right.widgets);
+    content.response.rect = full;
+    out.content_rect = full;
 }
 
-fn item(
+fn paint_top_bar_left(
     ui: &mut Ui,
+    state: &TopBarState,
+    density: Density,
+    t: Theme,
+    out: &mut UiOutput,
+    bar: Rect,
+) {
+    let text = t.bar_text;
+    let logo = top_bar_item(
+        ui,
+        TopBarItem {
+            action: UiAction::OpenSystemMenu,
+            label: "system",
+            text: "nekoland",
+            icon: TopBarIcon::Logo,
+            open: state.system_menu_open,
+            size: Vec2::new(
+                Metrics::of(density).bar_height + 4.0,
+                Metrics::of(density).bar_height,
+            ),
+            bar,
+            theme: t,
+            hover_switch: state.open_menu.is_some()
+                && state.open_menu != Some(TopBarMenuKind::System),
+        },
+        out,
+    );
+    let _ = logo;
+    let window_width = top_bar_text_width(ui, "窗口", false);
+    if let Some(app) = &state.app_name {
+        let reserved = window_width + ui.spacing().item_spacing.x;
+        let left_remaining = (ui.max_rect().right() - ui.cursor().left() - reserved - 4.0).max(1.0);
+        let app_width = top_bar_text_width(ui, app, true).min(left_remaining.max(1.0));
+        top_bar_item(
+            ui,
+            TopBarItem {
+                action: UiAction::OpenAppMenu,
+                label: "app",
+                text: app,
+                icon: TopBarIcon::None,
+                open: state.app_menu_open,
+                size: Vec2::new(app_width, Metrics::of(density).bar_height),
+                bar,
+                theme: t,
+                hover_switch: state.open_menu.is_some()
+                    && state.open_menu != Some(TopBarMenuKind::App),
+            },
+            out,
+        );
+        let window_remaining = (ui.max_rect().right() - ui.cursor().left()).max(1.0);
+        top_bar_item(
+            ui,
+            TopBarItem {
+                action: UiAction::OpenWindowMenu,
+                label: "window",
+                text: "窗口",
+                icon: TopBarIcon::None,
+                open: state.open_menu == Some(TopBarMenuKind::Window),
+                size: Vec2::new(
+                    window_width.min(window_remaining),
+                    Metrics::of(density).bar_height,
+                ),
+                bar,
+                theme: t,
+                hover_switch: state.open_menu.is_some()
+                    && state.open_menu != Some(TopBarMenuKind::Window),
+            },
+            out,
+        );
+    }
+    let _ = text;
+}
+
+fn paint_top_bar_right(
+    ui: &mut Ui,
+    state: &TopBarState,
+    density: Density,
+    t: Theme,
+    out: &mut UiOutput,
+    bar: Rect,
+) {
+    let metrics = Metrics::of(density);
+    let icon_w = if state.touchscreen { 38.0 } else { 30.0 };
+    let icon = metrics.bar_font + 3.0;
+    let clock_width = top_bar_clock_width(ui, &state.clock, metrics.bar_font);
+    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        top_bar_item(
+            ui,
+            TopBarItem {
+                action: UiAction::OpenNotificationCenter,
+                label: "clock",
+                text: &state.clock,
+                icon: TopBarIcon::None,
+                open: false,
+                size: Vec2::new(clock_width, metrics.bar_height),
+                bar,
+                theme: t,
+                hover_switch: false,
+            },
+            out,
+        );
+        top_bar_item(
+            ui,
+            TopBarItem {
+                action: UiAction::ToggleControlCenter,
+                label: "control-center",
+                text: "",
+                icon: TopBarIcon::ControlCenter,
+                open: state.control_center_open,
+                size: Vec2::new(icon_w, metrics.bar_height),
+                bar,
+                theme: t,
+                hover_switch: false,
+            },
+            out,
+        );
+        if let Some(percent) = state.battery {
+            let label = format!("{percent}%");
+            let battery_width = top_bar_battery_width(ui, &label, icon, metrics.bar_font);
+            top_bar_item(
+                ui,
+                TopBarItem {
+                    action: UiAction::OpenBatteryMenu,
+                    label: "battery",
+                    text: &label,
+                    icon: TopBarIcon::Battery(percent),
+                    open: false,
+                    size: Vec2::new(battery_width, metrics.bar_height),
+                    bar,
+                    theme: t,
+                    hover_switch: state.open_menu.is_some()
+                        && state.open_menu != Some(TopBarMenuKind::Battery),
+                },
+                out,
+            );
+        }
+        if let Some(strength) = state.wifi {
+            top_bar_item(
+                ui,
+                TopBarItem {
+                    action: UiAction::OpenWifiMenu,
+                    label: "wifi",
+                    text: state.wifi_connected.as_deref().unwrap_or(""),
+                    icon: TopBarIcon::Material(if strength > 0 { "wifi" } else { "wifi_off" }),
+                    open: false,
+                    size: Vec2::new(icon_w, metrics.bar_height),
+                    bar,
+                    theme: t,
+                    hover_switch: state.open_menu.is_some()
+                        && state.open_menu != Some(TopBarMenuKind::Wifi),
+                },
+                out,
+            );
+        }
+        if let Some(label) = &state.ime_label {
+            top_bar_item(
+                ui,
+                TopBarItem {
+                    action: UiAction::OpenImeMenu,
+                    label: "ime",
+                    text: label,
+                    icon: TopBarIcon::None,
+                    open: false,
+                    size: Vec2::new(icon_w, metrics.bar_height),
+                    bar,
+                    theme: t,
+                    hover_switch: state.open_menu.is_some()
+                        && state.open_menu != Some(TopBarMenuKind::Ime),
+                },
+                out,
+            );
+        }
+        if state.osk_item {
+            top_bar_item(
+                ui,
+                TopBarItem {
+                    action: UiAction::CycleOsk,
+                    label: "osk",
+                    text: "",
+                    icon: TopBarIcon::Material("keyboard"),
+                    open: false,
+                    size: Vec2::new(icon_w, metrics.bar_height),
+                    bar,
+                    theme: t,
+                    hover_switch: false,
+                },
+                out,
+            );
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+enum TopBarIcon {
+    None,
+    Logo,
+    ControlCenter,
+    Battery(u8),
+    Material(&'static str),
+}
+
+struct TopBarItem<'a> {
     action: UiAction,
-    id: &'static str,
-    rect: Rect,
+    label: &'static str,
+    text: &'a str,
+    icon: TopBarIcon,
     open: bool,
-) -> (Response, bool) {
-    // The visual item is inset from the bar, but touch and pointer input can
-    // use the full bar height. This is the largest target the surface can
-    // provide without stealing client content below it.
-    let full = ui.max_rect();
+    size: Vec2,
+    bar: Rect,
+    theme: Theme,
+    hover_switch: bool,
+}
+
+fn top_bar_item(ui: &mut Ui, item: TopBarItem<'_>, out: &mut UiOutput) -> Response {
+    let (rect, response) = ui.allocate_exact_size(item.size, Sense::click());
+    let visual = Rect::from_min_max(
+        Pos2::new(rect.left() + 4.0, item.bar.top() + 3.0),
+        Pos2::new(rect.right() - 4.0, item.bar.bottom() - 3.0),
+    );
     let hit = Rect::from_min_max(
-        Pos2::new(rect.left(), full.top()),
-        Pos2::new(rect.right(), full.bottom()),
+        Pos2::new(rect.left(), item.bar.top()),
+        Pos2::new(rect.right(), item.bar.bottom()),
     );
-    let r = ui.interact(
-        hit,
-        Id::unique((id, top_bar_action_label(&action))),
-        Sense::click(),
-    );
-    let lit = ui
-        .ctx()
-        .animate_bool_with_time(Id::unique((id, "hover")), r.hovered() || open, 0.1);
-    if lit > 0.0 {
+    if response.hovered() || item.open {
+        let lit = ui.ctx().animate_bool_with_time(
+            Id::unique(("top-bar", item.label, "hover")),
+            response.hovered() || item.open,
+            0.1,
+        );
         ui.painter().rect_filled(
-            rect,
+            visual,
             CornerRadius::same(6),
             Color32::from_white_alpha((46.0 * lit) as u8),
         );
     }
-    let clicked = r.clicked() || r.secondary_clicked();
-    (r, clicked)
-}
-
-pub(crate) fn top_bar_action_label(action: &UiAction) -> &'static str {
-    match action {
-        UiAction::OpenSystemMenu => "system",
-        UiAction::OpenAppMenu => "app",
-        UiAction::OpenWindowMenu => "window",
-        UiAction::CycleOsk => "osk",
-        UiAction::OpenImeMenu => "ime",
-        UiAction::OpenWifiMenu => "wifi",
-        UiAction::OpenBatteryMenu => "battery",
-        UiAction::ToggleControlCenter => "control-center",
-        UiAction::OpenNotificationCenter => "clock",
-        _ => "top-bar",
+    paint_top_bar_icon(ui, item.icon, visual, &item.theme);
+    if !item.text.is_empty() && !matches!(item.icon, TopBarIcon::Logo) {
+        let font = if item.label == "app" {
+            bold_font(
+                Metrics::of(if ui.spacing().interact_size.y >= 40.0 {
+                    Density::Comfortable
+                } else {
+                    Density::Compact
+                })
+                .bar_font,
+            )
+        } else {
+            regular_font(
+                Metrics::of(if ui.spacing().interact_size.y >= 40.0 {
+                    Density::Comfortable
+                } else {
+                    Density::Compact
+                })
+                .bar_font,
+            )
+        };
+        let text_rect = match item.icon {
+            TopBarIcon::Battery(_) => Rect::from_min_max(
+                Pos2::new(visual.left() + visual.height() * 1.35, visual.top()),
+                visual.max,
+            ),
+            _ => visual,
+        };
+        ui.painter().text(
+            if item.label == "clock" {
+                text_rect.left_center()
+            } else {
+                text_rect.center()
+            },
+            if item.label == "clock" {
+                Align2::LEFT_CENTER
+            } else {
+                Align2::CENTER_CENTER
+            },
+            item.text,
+            font,
+            item.theme.bar_text,
+        );
     }
-}
-
-fn widget(widgets: &mut Vec<Widget>, rect: Rect, action: UiAction, text: &str) {
-    widgets.push(Widget {
-        action_label: top_bar_action_label(&action),
-        action,
-        text: text.to_owned(),
+    if ui.memory(|memory| memory.focused().is_some()) && response.has_focus() {
+        ui.painter().rect_stroke(
+            visual,
+            CornerRadius::same(6),
+            Stroke::new(2.0, item.theme.accent),
+            StrokeKind::Inside,
+        );
+    }
+    if response.clicked()
+        || response.secondary_clicked()
+        || (item.hover_switch && response.hovered())
+    {
+        out.push_action(item.action.clone());
+    }
+    let _ = hit;
+    out.register(Widget {
+        action: item.action,
+        action_label: top_bar_action_label_from_label(item.label),
+        text: if item.text.is_empty() {
+            item.label.to_owned()
+        } else {
+            item.text.to_owned()
+        },
         rect,
         icon_rect: None,
     });
+    response
+}
+
+fn paint_top_bar_icon(ui: &Ui, icon: TopBarIcon, rect: Rect, theme: &Theme) {
+    let color = theme.bar_text;
+    let metrics_density = if ui.spacing().interact_size.y >= 40.0 {
+        Density::Comfortable
+    } else {
+        Density::Compact
+    };
+    let font = Metrics::of(metrics_density).bar_font;
+    match icon {
+        TopBarIcon::None => {}
+        TopBarIcon::Logo => {
+            ui.painter()
+                .circle_stroke(rect.center(), font * 0.5, Stroke::new(1.5, color));
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "n",
+                bold_font(font * 0.8),
+                color,
+            );
+        }
+        TopBarIcon::ControlCenter => {
+            let icon = font + 3.0;
+            let center = rect.center();
+            let knob = Rect::from_min_size(
+                Pos2::new(center.x - icon * 0.42, center.y - icon * 0.24),
+                Vec2::new(icon * 0.5, icon * 0.48),
+            );
+            ui.painter().rect_filled(knob, CornerRadius::same(4), color);
+            ui.painter().rect_stroke(
+                Rect::from_center_size(center, Vec2::splat(icon * 0.82)),
+                CornerRadius::same(5),
+                Stroke::new(1.2, color),
+                StrokeKind::Inside,
+            );
+        }
+        TopBarIcon::Battery(percent) => {
+            let icon = font + 3.0;
+            let body = Rect::from_min_size(
+                Pos2::new(rect.left() + 8.0, rect.center().y - icon * 0.26),
+                Vec2::new(icon * 1.2, icon * 0.52),
+            );
+            ui.painter().rect_stroke(
+                body,
+                CornerRadius::same(3),
+                Stroke::new(1.1, color.gamma_multiply(0.6)),
+                StrokeKind::Inside,
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    body.min + Vec2::splat(2.0),
+                    Vec2::new(
+                        (body.width() - 4.0) * percent as f32 / 100.0,
+                        body.height() - 4.0,
+                    ),
+                ),
+                CornerRadius::same(1),
+                color,
+            );
+        }
+        TopBarIcon::Material(name) => {
+            let icon = font + 3.0;
+            match name {
+                "wifi" | "wifi_off" => {
+                    draw_wifi(
+                        ui.painter(),
+                        rect.center(),
+                        icon,
+                        color,
+                        if name == "wifi" { 4 } else { 0 },
+                    );
+                }
+                _ => draw_keyboard(ui.painter(), rect.center(), icon + 1.0, color),
+            }
+        }
+    }
+}
+
+fn top_bar_text_width(ui: &mut Ui, text: &str, bold: bool) -> f32 {
+    let density = if ui.spacing().interact_size.y >= 40.0 {
+        Density::Comfortable
+    } else {
+        Density::Compact
+    };
+    let font = if bold {
+        bold_font(Metrics::of(density).bar_font)
+    } else {
+        regular_font(Metrics::of(density).bar_font)
+    };
+    ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .size()
+            .x
+    }) + 18.0
+}
+
+fn top_bar_right_width(ui: &mut Ui, state: &TopBarState, density: Density) -> f32 {
+    let metrics = Metrics::of(density);
+    let icon_w = if state.touchscreen { 38.0 } else { 30.0 };
+    let icon = metrics.bar_font + 3.0;
+    let mut width = top_bar_clock_width(ui, &state.clock, metrics.bar_font);
+    width += 2.0 + icon_w;
+    if let Some(percent) = state.battery {
+        width += 2.0 + top_bar_battery_width(ui, &format!("{percent}%"), icon, metrics.bar_font);
+    }
+    if state.wifi.is_some() {
+        width += 2.0 + icon_w;
+    }
+    if state.ime_label.is_some() {
+        width += 2.0 + icon_w;
+    }
+    if state.osk_item {
+        width += 2.0 + icon_w;
+    }
+    width
+}
+
+fn top_bar_clock_width(ui: &mut Ui, text: &str, font: f32) -> f32 {
+    let sample = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap("00:00".to_owned(), regular_font(font), Color32::WHITE)
+            .size()
+            .x
+    });
+    let actual = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), regular_font(font), Color32::WHITE)
+            .size()
+            .x
+    });
+    sample.max(actual) + 18.0
+}
+
+fn top_bar_battery_width(ui: &mut Ui, text: &str, icon: f32, font: f32) -> f32 {
+    let text = ui.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), regular_font(font - 1.0), Color32::WHITE)
+            .size()
+            .x
+    });
+    icon * 1.3 + 6.0 + text + 16.0
+}
+
+fn top_bar_action_label_from_label(label: &str) -> &'static str {
+    match label {
+        "system" => "system",
+        "app" => "app",
+        "window" => "window",
+        "osk" => "osk",
+        "ime" => "ime",
+        "wifi" => "wifi",
+        "battery" => "battery",
+        "control-center" => "control-center",
+        "clock" => "clock",
+        _ => "top-bar",
+    }
 }
 
 fn regular_font(size: f32) -> FontId {
@@ -728,43 +817,6 @@ fn regular_font(size: f32) -> FontId {
 
 fn bold_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
-}
-
-fn focus_ring(p: &egui::Painter, response: &Response, rect: Rect, radius: u8, accent: Color32) {
-    if response.has_focus() {
-        p.rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::same(radius + 2),
-            Stroke::new(2.0, accent),
-            StrokeKind::Outside,
-        );
-    }
-}
-
-fn paint_icon(
-    p: &egui::Painter,
-    icons: &mut IconCache,
-    ctx: &egui::Context,
-    name: &'static str,
-    center: Pos2,
-    size: f32,
-    color: Color32,
-) {
-    let pixels = (size * ctx.pixels_per_point()).ceil().max(8.0) as u32;
-    if let Some(texture) = icons.texture(ctx, name, pixels) {
-        p.image(
-            texture,
-            Rect::from_center_size(center, Vec2::splat(size)),
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            color,
-        );
-        return;
-    }
-    match name {
-        "wifi" => draw_wifi(p, center, size, color, 4),
-        "wifi_off" => draw_wifi(p, center, size, color, 0),
-        _ => draw_keyboard(p, center, size, color),
-    }
 }
 
 fn draw_wifi(p: &egui::Painter, center: Pos2, size: f32, color: Color32, strength: u8) {
@@ -814,7 +866,7 @@ mod tests {
 
     fn top_bar_state(open_menu: Option<TopBarMenuKind>) -> TopBarState {
         TopBarState {
-            width: 800.0,
+            width: HashF32(800.0),
             app_name: Some("测试".to_owned()),
             clock: "12月2日 周三 14:32".to_owned(),
             touchscreen: true,
@@ -845,28 +897,29 @@ mod tests {
             viewport_id: viewport,
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                Vec2::new(state.width, height),
+                Vec2::new(state.width.0, height),
             )),
             ..Default::default()
         };
         let mut widgets = Vec::new();
         let mut clicked = Vec::new();
         let mut icons = IconCache::default();
+        let mut paint_out = UiOutput::default();
         let mut out = ctx.run_ui(raw, |ui| {
             paint_top_bar(
                 ui,
                 state,
                 Density::Comfortable,
                 Theme::resolve(&Default::default(), true),
-                &mut widgets,
-                &mut clicked,
-                false,
                 &mut icons,
+                &mut paint_out,
             );
         });
+        widgets.extend(paint_out.widgets);
+        clicked.extend(paint_out.actions);
         out.textures_delta.clear();
         (
-            Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, height)),
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width.0, height)),
             widgets,
         )
     }
@@ -928,7 +981,7 @@ mod tests {
                 viewport_id: viewport,
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(state.width, height),
+                    Vec2::new(state.width.0, height),
                 )),
                 events,
                 ..Default::default()
@@ -942,16 +995,17 @@ mod tests {
             );
             let mut widgets = Vec::new();
             let output = ctx.run_ui(input, |ui| {
+                let mut paint_out = UiOutput::default();
                 paint_top_bar(
                     ui,
                     &state,
                     Density::Comfortable,
                     Theme::resolve(&Default::default(), true),
-                    &mut widgets,
-                    &mut clicked,
-                    false,
                     &mut icons,
+                    &mut paint_out,
                 );
+                widgets.extend(paint_out.widgets);
+                clicked.extend(paint_out.actions);
             });
             output.drop_without_applying_deltas();
         }
@@ -963,10 +1017,40 @@ mod tests {
 
     fn top_bar_rects(width: f32, app_name: &str) -> Vec<Widget> {
         let mut state = top_bar_state(None);
-        state.width = width;
+        state.width = HashF32(width);
         state.app_name = Some(app_name.to_owned());
         let (_, widgets) = run_top_bar(&state);
         widgets
+    }
+
+    fn top_bar_right_edge(state: &TopBarState) -> f32 {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::ROOT;
+        let height = top_bar_height(state, Density::Comfortable);
+        let raw = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(state.width.0, height),
+            )),
+            ..Default::default()
+        };
+        let mut edge = state.width.0;
+        let mut icons = IconCache::default();
+        let output = ctx.run_ui(raw, |ui| {
+            let mut out = UiOutput::default();
+            paint_top_bar(
+                ui,
+                state,
+                Density::Comfortable,
+                Theme::resolve(&Default::default(), true),
+                &mut icons,
+                &mut out,
+            );
+            edge = state.width.0 - 8.0 - top_bar_right_width(ui, state, Density::Comfortable) - 8.0;
+        });
+        output.drop_without_applying_deltas();
+        edge
     }
 
     fn top_bar_clock_rect(clock: &str) -> Rect {
@@ -995,23 +1079,10 @@ mod tests {
                 .iter()
                 .find(|widget| widget.action == UiAction::OpenWindowMenu)
                 .expect("window menu");
-            let right_edge = widgets
-                .iter()
-                .filter(|widget| {
-                    matches!(
-                        widget.action,
-                        UiAction::OpenNotificationCenter
-                            | UiAction::ToggleControlCenter
-                            | UiAction::OpenBatteryMenu
-                            | UiAction::OpenWifiMenu
-                            | UiAction::OpenImeMenu
-                            | UiAction::CycleOsk
-                    )
-                })
-                .filter(|widget| widget.action != UiAction::OpenWindowMenu)
-                .map(|widget| widget.rect.left())
-                .min_by(f32::total_cmp)
-                .unwrap_or(width);
+            let mut state = top_bar_state(None);
+            state.width = HashF32(width);
+            state.app_name = Some(name.to_owned());
+            let right_edge = top_bar_right_edge(&state);
             assert!(
                 app.rect.right() <= right_edge,
                 "app menu overlaps status items at {width}: app={app:?}, right_edge={right_edge}"

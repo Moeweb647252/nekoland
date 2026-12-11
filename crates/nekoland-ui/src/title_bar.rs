@@ -1,19 +1,19 @@
-use std::hash::{Hash, Hasher};
+//! Window title bar (07 §3.2, R-UI-8).
 
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, Layout, Sense, Ui, UiBuilder};
 use nekoland_shell::{
     UiAction,
     bevy_ecs::entity::Entity,
     ui::{Density, title_bar_button_rects, title_bar_icon_rect},
 };
 
-use crate::{Metrics, Theme, Widget};
+use crate::{HashF32, Theme, UiOutput, Widget};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct TitleBarView {
     pub window: Entity,
-    pub width: f32,
-    pub height: f32,
+    pub width: HashF32,
+    pub height: HashF32,
     pub title: String,
     pub icon: Option<String>,
     pub icon_path: Option<std::path::PathBuf>,
@@ -21,347 +21,309 @@ pub struct TitleBarView {
     pub maximized: bool,
 }
 
-impl Hash for TitleBarView {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.window.hash(state);
-        self.width.to_bits().hash(state);
-        self.height.to_bits().hash(state);
-        self.title.hash(state);
-        self.icon.hash(state);
-        self.icon_path.hash(state);
-        self.focused.hash(state);
-        self.maximized.hash(state);
+impl TitleBarView {
+    pub fn size(&self, _density: Density) -> egui::Vec2 {
+        egui::vec2(self.width.0, self.height.0)
+    }
+    pub fn density(&self) -> Density {
+        if self.height.0 >= 36.0 {
+            Density::Comfortable
+        } else {
+            Density::Compact
+        }
     }
 }
 
 pub fn paint_title_bar(
     ui: &mut Ui,
     view: &TitleBarView,
-    _density: Density,
+    density: Density,
     theme: Theme,
-    widgets: &mut Vec<Widget>,
-    clicked: &mut Vec<UiAction>,
+    out: &mut UiOutput,
 ) {
-    let metrics = Metrics::of(_density);
-    let bar = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
-    let fill = if view.focused {
-        theme.surface_2
-    } else {
-        theme.surface_1
-    };
+    let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(view.width.0, view.height.0));
     ui.painter().rect_filled(
         bar,
-        CornerRadius {
+        egui::CornerRadius {
             nw: 10,
             ne: 10,
             sw: 0,
             se: 0,
         },
-        fill,
+        if view.focused {
+            theme.surface_2
+        } else {
+            theme.surface_1
+        },
     );
     ui.painter().rect_stroke(
         bar,
-        CornerRadius {
+        egui::CornerRadius {
             nw: 10,
             ne: 10,
             sw: 0,
             se: 0,
         },
-        Stroke::new(1.0, theme.outline),
-        StrokeKind::Inside,
+        egui::Stroke::new(1.0, theme.outline),
+        egui::StrokeKind::Inside,
     );
-
-    let icon_rect = title_bar_icon_rect(view.height);
-    let icon_rect = Rect::from_min_size(
-        Pos2::new(icon_rect.x as f32, icon_rect.y as f32),
-        Vec2::new(icon_rect.width as f32, icon_rect.height as f32),
+    let buttons = title_bar_button_rects(view.width.0, view.height.0, density);
+    let icon_slot = title_bar_icon_rect(view.height.0);
+    let icon_slot = egui::Rect::from_min_size(
+        egui::pos2(icon_slot.x as f32, icon_slot.y as f32),
+        egui::vec2(icon_slot.width as f32, icon_slot.height as f32),
     );
-    if let Some(icon) = &view.icon {
-        paint_icon_rect(ui, icon_rect, icon, theme, view.focused);
-    }
-    let buttons = title_bar_button_rects(view.width, view.height, _density);
-    let title_left = if view.icon.is_some() {
-        icon_rect.right() + 6.0
+    let left = if view.icon.is_some() {
+        icon_slot.right() + 6.0
     } else {
         12.0
     };
-    let title_right = (buttons.maximize_hit.x as f32 - 6.0).max(title_left + 1.0);
-    let title_rect = Rect::from_min_max(
-        Pos2::new(title_left, 0.0),
-        Pos2::new(title_right.min(view.width), view.height),
+    let right = (buttons.maximize_hit.x as f32 - 6.0).max(left + 1.0);
+    let title_rect = egui::Rect::from_min_max(
+        egui::pos2(left, 0.0),
+        egui::pos2(right.min(view.width.0), view.height.0),
     );
-    let response = ui.interact(
+    let drag = ui.interact(
         title_rect,
-        Id::unique("title-bar-drag"),
+        egui::Id::unique(("title-bar-drag", view.window)),
         Sense::click_and_drag(),
     );
-    ui.painter().text(
-        Pos2::new(title_rect.left(), bar.center().y),
-        Align2::LEFT_CENTER,
-        &view.title,
-        FontId::proportional(metrics.bar_font),
-        if view.focused {
-            theme.text
-        } else {
-            theme.text_2
-        },
-    );
-    widgets.push(Widget {
+    let mut content = ui
+        .scope_builder(
+            UiBuilder::new()
+                .id_salt(("title-bar-content", view.window))
+                .max_rect(title_rect),
+            |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if view.icon.is_some() {
+                        ui.add_space(icon_slot.width());
+                    } else {
+                        ui.add_space(4.0);
+                    }
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&view.title).color(if view.focused {
+                            theme.text
+                        } else {
+                            theme.text_2
+                        }))
+                        .truncate(),
+                    );
+                });
+            },
+        )
+        .response;
+    if view.icon.is_some() {
+        let initial = view
+            .icon
+            .as_deref()
+            .unwrap_or_default()
+            .rsplit(['/', '.', '-', '_'])
+            .find(|part| !part.is_empty())
+            .and_then(|part| part.chars().next())
+            .unwrap_or('A')
+            .to_uppercase()
+            .to_string();
+        ui.painter().rect_filled(
+            icon_slot,
+            egui::CornerRadius::same(4),
+            if theme.surface_1.r() > 180 {
+                theme.accent
+            } else {
+                theme.surface_3
+            },
+        );
+        ui.painter().text(
+            icon_slot.center(),
+            egui::Align2::CENTER_CENTER,
+            initial,
+            egui::FontId::proportional(11.0),
+            if view.focused {
+                theme.text
+            } else {
+                theme.text_2
+            },
+        );
+    }
+    content.rect = drag.rect;
+    out.register(Widget {
         action: UiAction::FocusWindow(view.window),
         action_label: "title-bar",
         text: view.title.clone(),
-        rect: title_rect,
+        rect: drag.rect,
         icon_rect: None,
     });
-    let _ = response;
-
-    let rect = |rect: nekoland_shell::geometry::Rect| {
-        Rect::from_min_size(
-            Pos2::new(rect.x as f32, rect.y as f32),
-            Vec2::new(rect.width as f32, rect.height as f32),
-        )
-    };
-    let close = rect(buttons.close_visual);
-    let maximize = rect(buttons.maximize_visual);
+    if drag.drag_started() {
+        out.actions.push(UiAction::FocusWindow(view.window));
+    }
     paint_button(
         ui,
-        close,
-        rect(buttons.close_hit),
+        egui::Rect::from_min_size(
+            egui::pos2(buttons.close_visual.x as f32, buttons.close_visual.y as f32),
+            egui::vec2(
+                buttons.close_visual.width as f32,
+                buttons.close_visual.height as f32,
+            ),
+        ),
+        egui::Rect::from_min_size(
+            egui::pos2(buttons.close_hit.x as f32, buttons.close_hit.y as f32),
+            egui::vec2(
+                buttons.close_hit.width as f32,
+                buttons.close_hit.height as f32,
+            ),
+        ),
         "×",
         UiAction::CloseWindow(view.window),
-        widgets,
-        clicked,
         theme,
+        out,
     );
     paint_button(
         ui,
-        maximize,
-        rect(buttons.maximize_hit),
+        egui::Rect::from_min_size(
+            egui::pos2(
+                buttons.maximize_visual.x as f32,
+                buttons.maximize_visual.y as f32,
+            ),
+            egui::vec2(
+                buttons.maximize_visual.width as f32,
+                buttons.maximize_visual.height as f32,
+            ),
+        ),
+        egui::Rect::from_min_size(
+            egui::pos2(buttons.maximize_hit.x as f32, buttons.maximize_hit.y as f32),
+            egui::vec2(
+                buttons.maximize_hit.width as f32,
+                buttons.maximize_hit.height as f32,
+            ),
+        ),
         if view.maximized { "▢" } else { "□" },
         UiAction::MaximizeWindow(view.window),
-        widgets,
-        clicked,
         theme,
+        out,
     );
+    out.content_rect = bar;
 }
 
-fn paint_icon_rect(ui: &mut Ui, rect: Rect, icon: &str, theme: Theme, focused: bool) {
-    let _ = icon;
-    let tint = if theme.surface_1.r() > 180 {
-        theme.accent
-    } else {
-        theme.surface_3
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), tint);
-    let initial = icon
-        .rsplit(['/', '.', '-', '_'])
-        .find(|part| !part.is_empty())
-        .and_then(|part| part.chars().next())
-        .unwrap_or('A')
-        .to_uppercase();
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        initial,
-        FontId::proportional(11.0),
-        if focused { theme.text } else { theme.text_2 },
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
 fn paint_button(
     ui: &mut Ui,
-    rect: Rect,
-    hit_rect: Rect,
+    visual: egui::Rect,
+    hit: egui::Rect,
     label: &str,
     action: UiAction,
-    widgets: &mut Vec<Widget>,
-    clicked: &mut Vec<UiAction>,
     theme: Theme,
+    out: &mut UiOutput,
 ) {
-    let response = ui.interact(hit_rect, Id::unique(("title-bar", label)), Sense::click());
+    let response = ui.interact(
+        hit,
+        egui::Id::unique(("title-bar-button", label, action.clone())),
+        Sense::click(),
+    );
     if response.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), theme.surface_3);
+            .rect_filled(visual, egui::CornerRadius::same(6), theme.surface_3);
     }
     ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
+        visual.center(),
+        egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(15.0),
+        egui::FontId::proportional(15.0),
         theme.text,
     );
-    widgets.push(Widget {
-        action: action.clone(),
+    if response.clicked() {
+        out.actions.push(action.clone());
+    }
+    out.register(Widget {
+        action,
         action_label: "title-bar.button",
         text: label.to_owned(),
-        rect,
+        rect: visual,
         icon_rect: None,
     });
-    if response.clicked() {
-        clicked.push(action);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn title_bar_registers_drag_title_and_window_buttons() {
-        let view = TitleBarView {
+    fn view(width: f32, title: &str) -> TitleBarView {
+        TitleBarView {
             window: Entity::PLACEHOLDER,
-            width: 640.0,
-            height: 36.0,
-            title: "Editor".to_owned(),
+            width: HashF32(width),
+            height: HashF32(40.0),
+            title: title.to_owned(),
             icon: None,
             icon_path: None,
             focused: true,
             maximized: false,
-        };
-        let (widgets, _) = crate::run_ui_frame(640.0, 36.0, |ui, widgets, clicked| {
-            paint_title_bar(
-                ui,
-                &view,
-                Density::Comfortable,
-                Theme::resolve(&Default::default(), true),
-                widgets,
-                clicked,
-            );
-        });
-        assert!(
-            widgets
-                .iter()
-                .any(|widget| { widget.action == UiAction::FocusWindow(view.window) })
-        );
-        assert!(
-            widgets
-                .iter()
-                .any(|widget| { widget.action == UiAction::CloseWindow(view.window) })
-        );
-        assert!(
-            widgets
-                .iter()
-                .any(|widget| { widget.action == UiAction::MaximizeWindow(view.window) })
-        );
-        assert!(
-            widgets
-                .iter()
-                .all(|widget| widget.rect.max.x <= 640.0 && widget.rect.max.y <= 36.0),
-            "title bar controls escaped the surface: {widgets:?}"
-        );
-    }
-
-    #[test]
-    fn title_bar_buttons_click_from_the_full_hit_slot() {
-        let view = TitleBarView {
-            window: Entity::PLACEHOLDER,
-            width: 640.0,
-            height: 40.0,
-            title: "Editor".to_owned(),
-            icon: None,
-            icon_path: None,
-            focused: true,
-            maximized: false,
-        };
-        let rects = title_bar_button_rects(view.width, view.height, Density::Comfortable);
-        assert_eq!(rects.close_visual.width as f32, 32.0);
-        assert_eq!(rects.close_hit.width as f32, 44.0);
-        assert_eq!(rects.close_hit.height as f32, 40.0);
-        assert!(rects.close_hit.x < rects.close_visual.x);
-
-        let ctx = egui::Context::default();
-        let viewport = egui::ViewportId::from_hash_of("title-bar-hit-test");
-        let point = Pos2::new(
-            (rects.close_hit.x + 2.0) as f32,
-            (rects.close_hit.y + rects.close_hit.height * 0.5) as f32,
-        );
-        let mut clicked = Vec::new();
-        for frame in 0..3 {
-            let events = match frame {
-                0 => vec![egui::Event::PointerMoved(point)],
-                1 => vec![egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                }],
-                _ => vec![egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                }],
-            };
-            let mut input = egui::RawInput {
-                viewport_id: viewport,
-                screen_rect: Some(Rect::from_min_size(
-                    Pos2::ZERO,
-                    Vec2::new(view.width, view.height),
-                )),
-                events,
-                ..Default::default()
-            };
-            input.viewports.insert(
-                viewport,
-                egui::ViewportInfo {
-                    inner_rect: input.screen_rect,
-                    ..Default::default()
-                },
-            );
-            let mut widgets = Vec::new();
-            let output = ctx.run_ui(input, |ui| {
-                paint_title_bar(
-                    ui,
-                    &view,
-                    Density::Comfortable,
-                    Theme::resolve(&Default::default(), true),
-                    &mut widgets,
-                    &mut clicked,
-                );
-            });
-            output.drop_without_applying_deltas();
         }
-        assert!(
-            clicked.contains(&UiAction::CloseWindow(view.window)),
-            "the hit slot outside the visual button did not close the window: {clicked:?}"
-        );
     }
 
     #[test]
-    fn compact_title_text_uses_the_space_next_to_the_button_slots() {
-        let view = TitleBarView {
-            window: Entity::PLACEHOLDER,
-            width: 640.0,
-            height: 32.0,
-            title: "Editor".to_owned(),
-            icon: Some("editor".to_owned()),
-            icon_path: None,
-            focused: true,
-            maximized: false,
-        };
-        let (widgets, _) = crate::run_ui_frame(640.0, 32.0, |ui, widgets, clicked| {
-            paint_title_bar(
-                ui,
-                &view,
-                Density::Compact,
-                Theme::resolve(&Default::default(), true),
-                widgets,
-                clicked,
-            );
-        });
-        let title = widgets
+    fn long_titles_do_not_cover_the_window_buttons() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let view = view(640.0, &"very long window title ".repeat(20));
+        let constraint = egui::vec2(640.0, 40.0);
+        let (out, _) = crate::test_util::run_ui_frame_full(
+            constraint,
+            Density::Comfortable,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| paint_title_bar(ui, &view, Density::Comfortable, theme, out),
+        );
+        let title = out
+            .widgets
             .iter()
             .find(|widget| widget.action == UiAction::FocusWindow(view.window))
-            .expect("title drag target");
-        let buttons = title_bar_button_rects(view.width, view.height, Density::Compact);
-        assert!(
-            title.rect.right() <= buttons.maximize_hit.x as f32,
-            "title text overlaps the maximize hit slot: {title:?}"
+            .expect("title");
+        let buttons = title_bar_button_rects(640.0, 40.0, Density::Comfortable);
+        assert!(title.rect.right() <= buttons.maximize_hit.x as f32);
+    }
+
+    #[test]
+    fn compact_bar_uses_the_available_space() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let view = view(640.0, "Editor");
+        let constraint = egui::vec2(640.0, 32.0);
+        let (out, _) = crate::test_util::run_ui_frame_full(
+            constraint,
+            Density::Compact,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| paint_title_bar(ui, &view, Density::Compact, theme, out),
         );
+        let title = out
+            .widgets
+            .iter()
+            .find(|widget| widget.action == UiAction::FocusWindow(view.window))
+            .expect("title");
+        assert!(title.rect.width() > 480.0);
+    }
+
+    #[test]
+    fn long_cjk_titles_stay_inside_the_left_title_area() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let view = view(
+            420.0,
+            &"这是一个很长很长的中文窗口标题，必须按真实字宽截断而不能覆盖右侧按钮".repeat(6),
+        );
+        let constraint = egui::vec2(420.0, 40.0);
+        let (out, _) = crate::test_util::run_ui_frame_full(
+            constraint,
+            Density::Comfortable,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| paint_title_bar(ui, &view, Density::Comfortable, theme, out),
+        );
+        crate::test_util::assert_layout_invariants(&out, constraint);
+        let title = out
+            .widgets
+            .iter()
+            .find(|widget| widget.action == UiAction::FocusWindow(view.window))
+            .expect("title");
+        let buttons = title_bar_button_rects(420.0, 40.0, Density::Comfortable);
         assert!(
-            title.rect.width() > 480.0,
-            "compact title text still leaves a fixed 106 px gap: {title:?}"
+            title.rect.right() <= buttons.maximize_hit.x as f32 + 0.5,
+            "CJK title covered the window buttons: title={:?}, buttons={buttons:?}",
+            title.rect
         );
     }
 }

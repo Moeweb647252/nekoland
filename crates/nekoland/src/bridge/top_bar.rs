@@ -1,6 +1,6 @@
 use super::touch::output_is_fullscreen;
 use super::*;
-use std::hash::{Hash, Hasher};
+use egui::Vec2;
 
 pub(super) struct TopBarFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -71,7 +71,6 @@ pub(super) fn build_top_bar(
             elements: Vec::new(),
         };
     }
-    let hash = top_bar_hash_input(state, output, display_size, scale);
     let input = top_bar_input(state, output, display_size, scale, locked);
     let entity = {
         let Nekoland {
@@ -101,112 +100,14 @@ pub(super) fn build_top_bar(
         }
     };
     let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
-        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
+        surface.rendered.dirty
+            || surface.rendered.view_hash != Some(input.view_hash)
+            || surface.has_input()
     });
     if needs_ui {
         refresh_top_bar_texture(state, output, entity, &input);
     }
     top_bar_elements(state, entity, display_size, scale, input.height)
-}
-
-fn top_bar_hash_input(
-    state: &mut Nekoland,
-    output: Entity,
-    display_size: ShellSize,
-    scale: f64,
-) -> u64 {
-    let ui = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| config.0.ui.clone())
-        .unwrap_or_default();
-    let touchscreen = state
-        .shell
-        .world()
-        .get_resource::<InputDevices>()
-        .is_some_and(|devices| {
-            devices
-                .touchscreens
-                .values()
-                .any(|mapped| *mapped == output)
-        });
-    let system = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::system::SystemStatus>()
-        .cloned()
-        .unwrap_or_default();
-    let osk = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::osk::Osk>()
-        .cloned()
-        .unwrap_or_default();
-    let menu = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ui::TopBarMenu>()
-        .copied()
-        .unwrap_or_default();
-    let control_center_open = state
-        .shell
-        .world()
-        .get_resource::<nekoland_shell::ControlCenter>()
-        .is_some_and(|settings| settings.open);
-    let ime_available = state.ime.fcitx_online && state.ime.fcitx_service_owned;
-    let ime_label = ime_available.then(|| {
-        if osk.ime_language.starts_with("zh") {
-            "中".to_owned()
-        } else {
-            "英".to_owned()
-        }
-    });
-    let state_for_bar = nekoland_ui::TopBarState {
-        width: display_size.width as f32,
-        app_name: top_bar_app_name(state, output),
-        clock: {
-            let now = state.clock_now();
-            let kind = state.clock.kind;
-            state.ui.clock_text(kind, now, &ui.clock_format)
-        },
-        touchscreen,
-        osk_item: touchscreen && !osk.focused_has_text_input,
-        ime_label,
-        wifi: system
-            .network
-            .available
-            .then_some(if system.network.enabled {
-                system.network.strength
-            } else {
-                0
-            }),
-        wifi_connected: system.network.connected,
-        battery: system
-            .battery
-            .present
-            .then_some(system.battery.percent.clamp(0.0, 100.0) as u8),
-        control_center_open,
-        system_menu_open: menu.open == Some(nekoland_shell::ui::TopBarMenuKind::System),
-        app_menu_open: menu.open == Some(nekoland_shell::ui::TopBarMenuKind::App),
-        open_menu: menu.open,
-    };
-    let linear = state.runtime.ui.wallpaper_color(&ui.wallpaper_color);
-    let color = egui::Color32::from_rgb(
-        (linear.r() * 255.0) as u8,
-        (linear.g() * 255.0) as u8,
-        (linear.b() * 255.0) as u8,
-    );
-    let dark_bar = if ui.wallpaper.as_os_str().is_empty() {
-        nekoland_ui::is_dark_color(color)
-    } else {
-        state
-            .ui
-            .cache
-            .wallpaper_luma(&ui.wallpaper)
-            .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140)
-    };
-    top_bar_view_hash(&ui, &state_for_bar, scale, dark_bar)
 }
 
 fn top_bar_input(
@@ -227,7 +128,7 @@ fn top_bar_input(
         }
     });
     let state_for_bar = nekoland_ui::TopBarState {
-        width: display_size.width as f32,
+        width: nekoland_ui::HashF32(display_size.width as f32),
         app_name,
         clock,
         touchscreen: ctx.touchscreen,
@@ -383,27 +284,6 @@ pub(crate) fn format_clock(timestamp: &jiff::Zoned, format: &str) -> String {
         .replace(&english, weekday)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::format_clock;
-
-    #[test]
-    fn clock_weekdays_are_localized_for_both_strftime_directives() {
-        let timestamp = jiff::civil::date(2026, 12, 10)
-            .at(12, 0, 0, 0)
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .expect("UTC date");
-        assert_eq!(
-            format_clock(&timestamp, "%-m月%-d日 %a %H:%M"),
-            "12月10日 周四 12:00"
-        );
-        assert_eq!(
-            format_clock(&timestamp, "%-m月%-d日 %A %H:%M"),
-            "12月10日 星期四 12:00"
-        );
-    }
-}
-
 pub(super) fn top_bar_app_name(state: &Nekoland, output: Entity) -> Option<String> {
     let window = state.shell.front_window(output)?;
     let (app_id, fallback) = {
@@ -421,39 +301,18 @@ pub(super) fn top_bar_app_name(state: &Nekoland, output: Entity) -> Option<Strin
     Some(name).filter(|name| !name.is_empty())
 }
 
-#[derive(Hash)]
-struct TopBarRenderKey<'a> {
-    view: &'a nekoland_ui::TopBarState,
-    scale_bits: u64,
-    dark_bar: bool,
-    theme: nekoland_shell::config::Theme,
-    size: nekoland_shell::config::UiSize,
-    accent: &'a str,
-    font: &'a str,
-    font_cjk: &'a str,
-    wallpaper: &'a std::path::Path,
-}
-
 fn top_bar_view_hash(
     config: &nekoland_shell::config::UiConfig,
     state_for_bar: &nekoland_ui::TopBarState,
     scale: f64,
     bar_dark: bool,
 ) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    TopBarRenderKey {
+    super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
         view: state_for_bar,
         scale_bits: scale.to_bits(),
         dark_bar: bar_dark,
-        theme: config.theme,
-        size: config.size,
-        accent: &config.accent,
-        font: &config.font,
-        font_cjk: &config.font_cjk,
-        wallpaper: &config.wallpaper,
-    }
-    .hash(&mut hasher);
-    hasher.finish()
+        style: super::ui_pipeline::UiStyleKey::new(config),
+    })
 }
 
 fn refresh_top_bar_texture(
@@ -462,79 +321,31 @@ fn refresh_top_bar_texture(
     entity: Entity,
     input: &TopBarStateInput,
 ) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = {
-        let Some(bar) = state.ui.surface(entity) else {
-            return;
-        };
-        bar.rendered.dirty || bar.rendered.view_hash != Some(input.view_hash) || bar.has_input()
-    };
-    if !dirty {
-        return;
-    }
-    let mut events = {
-        let Some(bar) = state.ui.surface_mut(entity) else {
-            return;
-        };
-        std::mem::take(bar.events_mut())
-    };
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::TopBar,
     };
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
+    let Some(result) = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
+            entity,
+            key,
+            constraint: Vec2::new(input.bar.width.0, input.height as f32),
+            density: input.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.view_hash,
+            label: "top bar",
+        },
+        |ui, icons, out| {
+            nekoland_ui::paint_top_bar(ui, &input.bar, input.density, input.theme, icons, out);
+        },
+    ) else {
         return;
     };
-    ui_output.set_theme(input.theme, input.density);
-    ui_output.set_time(now);
-    let (mut layout, actions) = ui_output.top_bar(key, &input.bar, input.scale as f32, &mut events);
-    let repaint_delay = layout.repaint_delay;
-    {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        let backend = backend.renderer();
-        let paint_us = match runtime.ui.paint_surface(
-            backend,
-            entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "top bar render failed");
-                if let Some(bar) = runtime.ui.surface_mut(entity) {
-                    bar.rendered.dirty = true;
-                }
-                return;
-            }
-        };
-        let Some(bar) = runtime.ui.surface_mut(entity) else {
-            return;
-        };
-        if let Some(paint_us) = paint_us {
-            bar.record_paint(paint_us, iteration);
-        }
-        bar.rendered.dirty = false;
-        bar.rendered.view_hash = Some(input.view_hash);
-        bar.rendered.widgets = layout.widgets;
-    }
-    if !actions.is_empty() {
-        for action in actions {
-            state.ui.push_action(output, entity, action);
-        }
+    if !result.actions.is_empty() {
         state.ui.request_redraw(entity);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
     }
 }
 
@@ -573,4 +384,25 @@ fn top_bar_elements(
     );
     let elements = vec![NekoElement::UiTexture(element)];
     TopBarFrame { elements }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_clock;
+
+    #[test]
+    fn clock_weekdays_are_localized_for_both_strftime_directives() {
+        let timestamp = jiff::civil::date(2026, 12, 10)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .expect("UTC date");
+        assert_eq!(
+            format_clock(&timestamp, "%-m月%-d日 %a %H:%M"),
+            "12月10日 周四 12:00"
+        );
+        assert_eq!(
+            format_clock(&timestamp, "%-m月%-d日 %A %H:%M"),
+            "12月10日 星期四 12:00"
+        );
+    }
 }

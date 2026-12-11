@@ -1,6 +1,5 @@
 use super::*;
 use nekoland_ui::TitleBarView;
-use std::hash::{Hash, Hasher};
 
 pub(super) struct TitleBarFrame {
     pub(super) window: Entity,
@@ -170,23 +169,23 @@ fn push_title_bar_frame(
     let window_icon_present = state.handles.window_icons.contains_key(&window);
     let view = TitleBarView {
         window,
-        width: rect.width as f32,
-        height: rect.height as f32,
+        width: nekoland_ui::HashF32(rect.width as f32),
+        height: nekoland_ui::HashF32(rect.height as f32),
         title,
         icon: icon.or_else(|| window_icon_present.then(|| "window".to_owned())),
         icon_path,
         focused,
         maximized,
     };
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    config.theme.hash(&mut hasher);
-    config.size.hash(&mut hasher);
-    config.accent.hash(&mut hasher);
+    let hash = super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view: &view,
+        scale_bits: scale.to_bits(),
+        dark_bar: true,
+        style: super::ui_pipeline::UiStyleKey::new(config),
+    });
     let input = TitleBarInput {
         view,
-        hash: hasher.finish(),
+        hash,
         density,
         scale,
         theme,
@@ -206,78 +205,27 @@ fn push_title_bar_frame(
 }
 
 fn refresh_title_bar(state: &mut Nekoland, output: Entity, entity: Entity, input: &TitleBarInput) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(input.theme, input.density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::TitleBar(input.view.window),
     };
-    let (mut layout, actions) = ui_output.title_bar(
-        key,
-        &input.view,
-        input.density,
-        input.theme,
-        input.scale as f32,
-        &mut events,
-    );
-    let repaint_delay = layout.repaint_delay;
-    let paint_us = {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        match runtime.ui.paint_surface(
-            backend.renderer(),
+    let _ = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "title bar render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        }
-    };
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
+            key,
+            constraint: input.view.size(input.density),
+            density: input.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.hash,
+            label: "title bar",
+        },
+        |ui, _icons, out| {
+            nekoland_ui::paint_title_bar(ui, &input.view, input.density, input.theme, out);
+        },
+    );
 }
 
 fn title_bar_element(

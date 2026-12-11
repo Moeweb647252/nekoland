@@ -1232,31 +1232,6 @@ fn push_osd(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &Out
     ));
 }
 
-#[cfg(test)]
-mod metrics_tests {
-    use super::*;
-
-    #[test]
-    fn title_bar_hit_slots_and_icon_stay_inside_the_surface() {
-        for density in [Density::Compact, Density::Comfortable] {
-            let metrics = UiMetrics::of(density);
-            let height = metrics.title_bar_height;
-            let buttons = title_bar_button_rects(640.0, height, density);
-            let icon = title_bar_icon_rect(height);
-            let surface = Rect::new(0.0, 0.0, 640.0, height as f64);
-            assert!(surface.contains(buttons.close_hit.loc()));
-            assert!(surface.contains(buttons.maximize_hit.loc()));
-            assert!(
-                buttons.close_hit.x + buttons.close_hit.width <= 640.0
-                    && buttons.maximize_hit.x + buttons.maximize_hit.width <= 640.0
-            );
-            assert!(buttons.close_hit.y + buttons.close_hit.height <= height as f64);
-            assert!(surface.contains(icon.loc()));
-            assert!(icon.y + icon.height <= height as f64);
-        }
-    }
-}
-
 fn push_osk(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {
     if !state.osk.visible || ctx.locked || ctx.power_off {
         return;

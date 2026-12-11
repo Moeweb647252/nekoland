@@ -410,64 +410,6 @@ impl OutputUi {
         )
     }
 
-    pub fn top_bar(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::TopBarState,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let height = nekoland_ui::top_bar_height(view, self.density);
-        let track_hover = events
-            .iter()
-            .any(|event| matches!(event, egui::Event::PointerMoved(_)));
-        self.run(
-            key,
-            Vec2::new(view.width, height),
-            self.density,
-            self.theme,
-            scale,
-            events,
-            track_hover,
-            |ui, density, theme, widgets, clicked, icons, track_hover| {
-                nekoland_ui::paint_top_bar(
-                    ui,
-                    view,
-                    density,
-                    theme,
-                    widgets,
-                    clicked,
-                    track_hover,
-                    icons,
-                );
-            },
-        )
-    }
-
-    pub fn title_bar(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::TitleBarView,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            true,
-            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_title_bar(ui, view, density, theme, widgets, clicked);
-            },
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn launchpad(
         &mut self,
@@ -747,8 +689,8 @@ mod tests {
             };
             let view = nekoland_ui::TitleBarView {
                 window,
-                width: 400.0,
-                height: 36.0,
+                width: nekoland_ui::HashF32(400.0),
+                height: nekoland_ui::HashF32(36.0),
                 title: format!("Window {index}"),
                 icon: None,
                 icon_path: None,
@@ -756,8 +698,18 @@ mod tests {
                 maximized: false,
             };
             let mut events = Vec::new();
-            let (mut paint, _) =
-                output.title_bar(key, &view, Density::Comfortable, theme, 1.0, &mut events);
+            let size = egui::vec2(view.width.0, view.height.0);
+            let (mut paint, _) = output.run_surface(
+                key,
+                size,
+                Density::Comfortable,
+                theme,
+                1.0,
+                &mut events,
+                |ui, _, out| {
+                    nekoland_ui::paint_title_bar(ui, &view, Density::Comfortable, theme, out);
+                },
+            );
             paint.textures_delta.clear();
             output.release_title_bar(window);
         }
