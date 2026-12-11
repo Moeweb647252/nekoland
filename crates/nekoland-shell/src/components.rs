@@ -348,52 +348,8 @@ pub struct Rotation {
     pub target: Option<nekoland_config::Transform>,
 }
 
-#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WindowListState {
     pub open: bool,
-    pub progress: f64,
-    pub motion: crate::animation::ProgressSpring,
     pub opened_by: crate::ui::InputKind,
-}
-
-impl Default for WindowListState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            progress: 0.0,
-            motion: crate::animation::ProgressSpring::default(),
-            opened_by: crate::ui::InputKind::Touch,
-        }
-    }
-}
-
-impl WindowListState {
-    pub fn set_progress(&mut self, progress: f64) {
-        self.open = progress >= 0.5;
-        self.progress = progress.clamp(0.0, 1.0);
-        self.motion.track(self.progress);
-    }
-
-    pub fn snap_progress(&mut self, progress: f64) {
-        self.progress = progress.clamp(0.0, 1.0);
-        self.open = progress >= 0.5;
-        self.motion.snap(self.progress);
-    }
-
-    pub fn release_progress(&mut self, progress: f64) {
-        self.progress = progress.clamp(0.0, 1.0);
-        self.open = progress >= 0.5;
-        self.motion
-            .release(self.progress, crate::animation::SpringConfig::default());
-    }
-
-    pub fn release_progress_with_velocity(&mut self, progress: f64, velocity: f64) {
-        self.progress = progress.clamp(0.0, 1.0);
-        self.open = progress >= 0.5;
-        self.motion.release_with_velocity(
-            self.progress,
-            crate::animation::SpringConfig::default(),
-            velocity,
-        );
-    }
 }

@@ -2,8 +2,8 @@ use super::top_bar::{format_duration, top_bar_app_name};
 use super::*;
 use nekoland_shell::UiAction;
 use nekoland_shell::ui::{
-    InputKind, MenuAnchor, MenuContext, MenuModel, SurfaceKind, TopBarMenuKind, UiMetrics,
-    menu_model,
+    InputKind, MenuAnchor, MenuContext, MenuModel, SurfaceKind, TopBarMenu, TopBarMenuKind,
+    UiMetrics, UiSurface, UiTransition, menu_model,
 };
 use std::hash::Hash;
 
@@ -33,22 +33,40 @@ pub(super) fn build_menu(
     let menu = state
         .shell
         .world()
-        .get_resource::<nekoland_shell::ui::TopBarMenu>()
+        .get_resource::<TopBarMenu>()
         .copied()
         .unwrap_or_default();
-    let kind = menu.open.or(menu.closing)?;
-    if menu.open.is_none()
-        && let Some((entity, rect)) = state
-            .ui
-            .surface_for(output, SurfaceKind::Menu(kind))
-            .filter(|surface| surface.texture().is_some())
-            .map(|surface| (surface.entity, surface.rect))
-    {
-        if let Some(surface) = state.ui.surface_mut(entity) {
-            surface.rendered.widgets.clear();
-        }
-        return menu_elements(state, entity, rect, scale);
+    let mut elements = Vec::new();
+    let world = state.shell.world();
+    if let Some(mut query) = world.try_query::<(Entity, &UiSurface, &UiTransition)>() {
+        elements.extend(
+            query
+                .iter(world)
+                .filter_map(|(entity, surface, transition)| {
+                    (surface.output == output
+                        && matches!(surface.kind, SurfaceKind::Menu(_))
+                        && !transition.logical_open)
+                        .then(|| menu_element(state, entity, surface.rect, scale))
+                        .flatten()
+                }),
+        );
     }
+    if let Some(kind) = menu.open
+        && let Some(element) = build_open_menu(state, output, display_size, scale, menu, kind)
+    {
+        elements.push(element);
+    }
+    (!elements.is_empty()).then_some(MenuFrame { elements })
+}
+
+fn build_open_menu(
+    state: &mut Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    scale: f64,
+    menu: TopBarMenu,
+    kind: TopBarMenuKind,
+) -> Option<NekoElement> {
     let density = menu_popup_density(state, menu.opened_by);
     let anchor = if kind == TopBarMenuKind::Window {
         menu.anchor
@@ -64,8 +82,7 @@ pub(super) fn build_menu(
         x: 8.0,
         y: UiMetrics::of(density).bar_height + 4.0,
     });
-    let target = menu.target.or(menu.closing_for);
-    let context = menu_context(state, output, target);
+    let context = menu_context(state, output, menu.target);
     let model = menu_model(kind, &context, anchor, density, menu.opened_by);
     if model.rows.is_empty() && model.detail.is_none() {
         return None;
@@ -115,15 +132,10 @@ pub(super) fn build_menu(
     if let Some(input) = &input {
         refresh_menu(state, output, entity, input);
     }
-    if menu.open.is_none()
-        && let Some(surface) = state.ui.surface_mut(entity)
-    {
-        surface.rendered.widgets.clear();
-    }
     if let Some(surface) = state.ui.surface(entity) {
         rect = surface.rect;
     }
-    menu_elements(state, entity, rect, scale)
+    menu_element(state, entity, rect, scale)
 }
 
 fn menu_placeholder_width(kind: TopBarMenuKind, display_size: ShellSize) -> f64 {
@@ -381,12 +393,12 @@ fn refresh_menu(state: &mut Nekoland, output: Entity, entity: Entity, input: &Me
     }
 }
 
-fn menu_elements(
-    state: &mut Nekoland,
+fn menu_element(
+    state: &Nekoland,
     entity: Entity,
     rect: ShellRect,
     scale: f64,
-) -> Option<MenuFrame> {
+) -> Option<NekoElement> {
     let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
@@ -401,7 +413,5 @@ fn menu_elements(
         composite.opacity.0.clamp(0.0, 1.0),
         Transform::Flipped180,
     );
-    Some(MenuFrame {
-        elements: vec![NekoElement::UiTexture(element)],
-    })
+    Some(NekoElement::UiTexture(element))
 }

@@ -456,9 +456,6 @@ fn handle_center_actions(
 ) -> bool {
     match message.action.clone() {
         UiAction::CloseControlCenter => {
-            control
-                .motion
-                .release(0.0, crate::animation::SpringConfig::default());
             control.set_if_neq(ControlCenter {
                 open: false,
                 ..**control
@@ -479,10 +476,6 @@ fn handle_center_actions(
         }
         UiAction::ToggleControlCenter => {
             let open = !control.open;
-            control.motion.release(
-                if open { 1.0 } else { 0.0 },
-                crate::animation::SpringConfig::default(),
-            );
             control.set_if_neq(ControlCenter {
                 open,
                 opened_by: if open { opened_by } else { control.opened_by },
@@ -492,10 +485,6 @@ fn handle_center_actions(
             });
             if open {
                 menu.close();
-                notification_panel.open = false;
-                notification_panel
-                    .motion
-                    .release(0.0, crate::animation::SpringConfig::default());
                 notification_panel.set_if_neq(NotificationPanel {
                     open: false,
                     ..notification_panel.clone()
@@ -507,18 +496,11 @@ fn handle_center_actions(
             true
         }
         UiAction::OpenNotificationCenter => {
-            notification_panel
-                .motion
-                .release(1.0, crate::animation::SpringConfig::default());
             notification_panel.set_if_neq(NotificationPanel {
                 open: true,
                 opened_by,
                 ..notification_panel.clone()
             });
-            control.open = false;
-            control
-                .motion
-                .release(0.0, crate::animation::SpringConfig::default());
             control.set_if_neq(ControlCenter {
                 open: false,
                 ..**control
@@ -527,9 +509,6 @@ fn handle_center_actions(
             true
         }
         UiAction::CloseNotificationCenter => {
-            notification_panel
-                .motion
-                .release(0.0, crate::animation::SpringConfig::default());
             notification_panel.set_if_neq(NotificationPanel {
                 open: false,
                 ..notification_panel.clone()
@@ -636,9 +615,6 @@ fn open_top_bar_menu(
     if menu.open.is_some() {
         menu.target = target;
         control.open = false;
-        control
-            .motion
-            .release(0.0, crate::animation::SpringConfig::default());
     }
 }
 
@@ -738,16 +714,12 @@ fn handle_network_actions(
 ) -> bool {
     match message.action.clone() {
         UiAction::NetworkPage => {
-            control
-                .motion
-                .release(1.0, crate::animation::SpringConfig::default());
             control.set_if_neq(ControlCenter {
                 open: true,
                 page: crate::system::QuickPage::Network,
                 focus: 0,
                 focus_visible: opened_by == InputKind::Keyboard,
                 opened_by,
-                ..**control
             });
             ops.push(Op::Dbus(DbusRequest::ScanWifi));
             true
@@ -831,16 +803,12 @@ fn handle_network_actions(
 }
 
 fn open_bluetooth_page(control: &mut ResMut<ControlCenter>, opened_by: InputKind) {
-    control
-        .motion
-        .release(1.0, crate::animation::SpringConfig::default());
     control.set_if_neq(ControlCenter {
         open: true,
         page: crate::system::QuickPage::Bluetooth,
         focus: 0,
         focus_visible: opened_by == InputKind::Keyboard,
         opened_by,
-        ..**control
     });
 }
 
@@ -1196,36 +1164,21 @@ pub(crate) fn set_launchpad(
     launchpad.open = open;
     if open {
         clear_internal_text_focus(internal_focus, osk);
-        launchpad
-            .motion
-            .release(1.0, crate::animation::SpringConfig::default());
         launchpad.opened_by = opened_by;
         launchpad.search_focus = true;
         launchpad.page = 0;
         launchpad.context_app = None;
         control.open = false;
-        control
-            .motion
-            .release(0.0, crate::animation::SpringConfig::default());
         notification_panel.open = false;
-        notification_panel
-            .motion
-            .release(0.0, crate::animation::SpringConfig::default());
         menu.close();
-        window_list.release_progress(0.0);
+        window_list.open = false;
     } else {
-        launchpad
-            .motion
-            .release(0.0, crate::animation::SpringConfig::default());
         launchpad.search_focus = false;
         launchpad.context_app = None;
     }
 }
 
 pub(crate) fn close_launchpad(launchpad: &mut Launchpad) {
-    launchpad
-        .motion
-        .release(0.0, crate::animation::SpringConfig::default());
     launchpad.open = false;
     launchpad.search_focus = false;
     launchpad.context_app = None;
@@ -1302,12 +1255,7 @@ fn handle_launchpad_list(
                     activation_token: None,
                 }));
             }
-            launchpad
-                .motion
-                .release(0.0, crate::animation::SpringConfig::default());
-            launchpad.open = false;
-            launchpad.search_focus = false;
-            launchpad.context_app = None;
+            close_launchpad(launchpad);
             true
         }
         _ => false,

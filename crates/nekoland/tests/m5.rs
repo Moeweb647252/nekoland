@@ -1210,12 +1210,17 @@ fn closing_menu_stays_rendered_during_its_fade() {
     };
     let open = screenshot(&compositor, "menu-open.png");
     let open_pixel = pixel(&open);
+    let open_paints = menu_paints(&compositor.dump().unwrap());
 
     compositor.inject_key("Escape").unwrap();
     compositor.clock_advance(16).unwrap();
     let fade_start_dump = compositor.dump().unwrap();
     assert!(fade_start_dump["top_bar_menu"]["open"].is_null());
     let fade_start_paints = menu_paints(&fade_start_dump);
+    assert_eq!(
+        fade_start_paints, open_paints,
+        "closing must not paint the menu"
+    );
 
     compositor.clock_advance(16).unwrap();
     compositor.clock_advance(16).unwrap();

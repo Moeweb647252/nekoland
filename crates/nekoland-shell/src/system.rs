@@ -133,8 +133,6 @@ pub struct NotificationCenter {
 #[derive(Resource, Debug, Clone, PartialEq, Default)]
 pub struct NotificationPanel {
     pub open: bool,
-    pub progress: f64,
-    pub motion: crate::animation::ProgressSpring,
     pub opened_by: crate::ui::InputKind,
     pub calendar_month_offset: i32,
     pub expanded_app: Option<String>,

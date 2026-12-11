@@ -217,12 +217,7 @@ mod tests {
             .0
             .activate_single(window);
 
-        world.insert_resource(crate::components::WindowListState {
-            open: false,
-            progress: 0.0,
-            motion: crate::animation::ProgressSpring::default(),
-            opened_by: crate::ui::InputKind::Touch,
-        });
+        world.insert_resource(crate::components::WindowListState::default());
         app.update();
         let world = app.world();
         assert_eq!(

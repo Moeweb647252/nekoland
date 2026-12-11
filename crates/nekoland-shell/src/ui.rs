@@ -6,8 +6,8 @@ mod transition;
 
 pub use menu::{
     MenuAnchor, MenuContext, MenuDetail, MenuModel, MenuRow, OutputMenuRow, WifiMenuRow,
-    WifiMenuState, WindowMenuRow, control_center_visible, menu_model, menu_order,
-    menu_order_for_output, menu_rows, top_bar_visible,
+    WifiMenuState, WindowMenuRow, menu_model, menu_order, menu_order_for_output, menu_rows,
+    top_bar_visible,
 };
 pub use metrics::UiMetrics;
 use transition::spawn_ui_surface;
@@ -257,86 +257,6 @@ impl Default for UiComposite {
     }
 }
 
-/// Translate the shell-owned open/close progress of compositor-drawn blocks
-/// into the presentation components the renderer consumes. The layout
-/// rectangle stays the single geometry fact; these values only describe how
-/// the finished texture is composited.
-pub fn ui_presentation_needs_sync(
-    launchpad: Res<crate::apps::Launchpad>,
-    control: Res<ControlCenter>,
-    notification: Res<crate::system::NotificationPanel>,
-    window_list: Res<crate::components::WindowListState>,
-    menu: Res<TopBarMenu>,
-    surfaces: Query<&UiSurface, Changed<UiSurface>>,
-) -> bool {
-    launchpad.is_changed()
-        || control.is_changed()
-        || notification.is_changed()
-        || window_list.is_changed()
-        || menu.is_changed()
-        || surfaces
-            .iter()
-            .any(|surface| !matches!(surface.kind, SurfaceKind::TitleBar(_) | SurfaceKind::TopBar))
-}
-
-pub fn sync_ui_presentation(
-    launchpad: Res<crate::apps::Launchpad>,
-    control: Res<ControlCenter>,
-    notification: Res<crate::system::NotificationPanel>,
-    menu: Res<TopBarMenu>,
-    mut commands: Commands,
-    mut surfaces: Query<(
-        Entity,
-        &UiSurface,
-        Option<&mut crate::components::UiOffset>,
-        Option<&mut crate::components::UiOpacity>,
-        Option<&mut crate::components::UiScale>,
-    )>,
-) {
-    for (entity, surface, offset, opacity, scale) in &mut surfaces {
-        let missing = (offset.is_none(), opacity.is_none(), scale.is_none());
-        let (next_offset, next_opacity, next_scale) = match surface.kind {
-            SurfaceKind::Launchpad => (
-                Point::ZERO,
-                launchpad.motion.position(),
-                1.1 - 0.1 * launchpad.motion.position(),
-            ),
-            SurfaceKind::WindowList => (Point::ZERO, 1.0, 1.0),
-            SurfaceKind::ControlCenter => {
-                let slide = -(1.0 - control.motion.position()) * surface.rect.height;
-                (Point::new(0.0, slide), 1.0, 1.0)
-            }
-            SurfaceKind::NotificationCenter => {
-                let slide = (1.0 - notification.motion.position()) * surface.rect.width;
-                (Point::new(slide, 0.0), 1.0, 1.0)
-            }
-            SurfaceKind::Menu(_) => (Point::ZERO, f64::from(menu.fade.position()), 1.0),
-            _ => (Point::ZERO, 1.0, 1.0),
-        };
-        if missing.0 {
-            commands
-                .entity(entity)
-                .insert(crate::components::UiOffset(next_offset));
-        } else if let Some(mut offset) = offset {
-            offset.set_if_neq(crate::components::UiOffset(next_offset));
-        }
-        if missing.1 {
-            commands
-                .entity(entity)
-                .insert(crate::components::UiOpacity(next_opacity as f32));
-        } else if let Some(mut opacity) = opacity {
-            opacity.set_if_neq(crate::components::UiOpacity(next_opacity as f32));
-        }
-        if missing.2 {
-            commands
-                .entity(entity)
-                .insert(crate::components::UiScale(next_scale as f32));
-        } else if let Some(mut scale) = scale {
-            scale.set_if_neq(crate::components::UiScale(next_scale as f32));
-        }
-    }
-}
-
 impl UiSurface {
     pub fn composited_rect(self_rect: Rect, composite: UiComposite) -> Rect {
         let width = self_rect.width * f64::from(composite.scale.0);
@@ -558,26 +478,11 @@ pub struct TopBarMenu {
     pub opened_by: InputKind,
     pub target: Option<Entity>,
     pub anchor: Option<Point>,
-    /// Menu that is fading out after `open` became `None`. It stays alive
-    /// for one short transition so the renderer can multiply its opacity.
-    pub closing: Option<TopBarMenuKind>,
-    pub closing_for: Option<Entity>,
-    pub fade: crate::animation::LinearFade,
-    pub(crate) fade_sample: Option<std::time::Duration>,
 }
 
 impl TopBarMenu {
     pub fn toggle(&mut self, menu: TopBarMenuKind, opened_by: InputKind) {
-        if self.open == Some(menu) {
-            self.close();
-            return;
-        }
-        self.open = Some(menu);
-        self.target = None;
-        self.anchor = None;
-        self.closing = None;
-        self.fade.snap(1.0);
-        self.opened_by = opened_by;
+        self.set((self.open != Some(menu)).then_some(menu), opened_by);
     }
 
     pub fn set(&mut self, menu: Option<TopBarMenuKind>, opened_by: InputKind) {
@@ -585,44 +490,23 @@ impl TopBarMenu {
             self.close();
             return;
         }
-        if menu != self.open && self.open.is_some() {
-            self.begin_close();
-        }
-        if menu.is_some() {
-            self.opened_by = opened_by;
-        }
+        self.opened_by = opened_by;
         self.open = menu;
         self.target = None;
         self.anchor = None;
-        if menu.is_some() {
-            self.closing = None;
-        }
-        self.fade.snap(1.0);
     }
 
     pub fn open_window(&mut self, opened_by: InputKind, target: Entity, anchor: Point) {
-        self.closing = None;
         self.open = Some(TopBarMenuKind::Window);
         self.opened_by = opened_by;
         self.target = Some(target);
         self.anchor = Some(anchor);
-        self.fade.snap(1.0);
     }
 
     pub fn close(&mut self) {
-        self.begin_close();
         self.open = None;
         self.target = None;
         self.anchor = None;
-    }
-
-    fn begin_close(&mut self) {
-        if let Some(kind) = self.open {
-            self.closing = Some(kind);
-            self.closing_for = self.target;
-            self.fade.begin(0.0, 0.1);
-            self.fade_sample = None;
-        }
     }
 }
 

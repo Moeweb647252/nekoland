@@ -336,10 +336,6 @@ pub fn menu_order_for_output(
     menu_order(has_app, ime_available, battery_present)
 }
 
-pub fn control_center_visible(panel: crate::ControlCenter, locked: bool, power_off: bool) -> bool {
-    (panel.open || panel.motion.is_tracking() || panel.progress > 0.0) && !locked && !power_off
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

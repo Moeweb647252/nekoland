@@ -50,8 +50,6 @@ pub struct ShellConfig(pub config::Config);
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct ControlCenter {
     pub open: bool,
-    pub progress: f64,
-    pub motion: animation::ProgressSpring,
     pub page: system::QuickPage,
     pub focus: usize,
     pub focus_visible: bool,

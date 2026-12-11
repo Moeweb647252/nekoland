@@ -230,13 +230,13 @@ fn apply_stage_layout_command(
         StageCmd::ShowOverview { output } => {
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.show_overview();
-                window_list.release_progress(1.0);
+                window_list.open = true;
             }
         }
         StageCmd::ExitOverview { output } => {
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.return_from_overview();
-                window_list.release_progress(0.0);
+                window_list.open = false;
             }
         }
         StageCmd::Maximize { output, window } => {
@@ -266,7 +266,7 @@ fn apply_stage_layout_command(
             if let Ok(mut stage) = stages.get_mut(*output) {
                 stage.0.return_from_overview();
                 stage.0.focus_floating(*window);
-                window_list.release_progress(0.0);
+                window_list.open = false;
                 animate.write(super::AnimateForeground(*output));
             }
         }
@@ -333,7 +333,7 @@ fn apply_stage_split_command(
             focused,
         } => {
             raise_window(*first, stacking);
-            window_list.release_progress(0.0);
+            window_list.open = false;
             enter_split(
                 *output,
                 *first,

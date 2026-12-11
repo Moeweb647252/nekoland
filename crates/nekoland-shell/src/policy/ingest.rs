@@ -34,7 +34,6 @@ pub fn ingest_power_messages(
     mut control: ResMut<ControlCenter>,
     mut notification: ResMut<NotificationPanel>,
     mut top_bar: ResMut<TopBarMenu>,
-    mut window_list: ResMut<crate::components::WindowListState>,
     config: Res<crate::ShellConfig>,
     clock: Res<crate::time::FrameClock>,
     mut ops: ResMut<PendingOps>,
@@ -94,28 +93,16 @@ pub fn ingest_power_messages(
                     super::LockMsg::LockerDied => crate::system::LockState::LockerDied,
                 };
                 if matches!(message, super::LockMsg::Locking | super::LockMsg::Locked) {
-                    control
-                        .motion
-                        .release(0.0, crate::animation::SpringConfig::default());
                     control.set_if_neq(crate::ControlCenter {
                         open: false,
                         ..*control
                     });
-                    launchpad
-                        .motion
-                        .release(0.0, crate::animation::SpringConfig::default());
                     launchpad.open = false;
-                    notification
-                        .motion
-                        .release(0.0, crate::animation::SpringConfig::default());
                     notification.set_if_neq(crate::system::NotificationPanel {
                         open: false,
                         ..notification.clone()
                     });
                     top_bar.close();
-                    window_list
-                        .motion
-                        .release(0.0, crate::animation::SpringConfig::default());
                 }
             }
             _ => {}

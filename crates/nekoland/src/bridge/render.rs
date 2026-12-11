@@ -1328,7 +1328,7 @@ fn build_ui_layers(
         .shell
         .world()
         .get_resource::<nekoland_shell::ui::TopBarMenu>()
-        .and_then(|menu| menu.open.or(menu.closing));
+        .and_then(|menu| menu.open);
     state.ui.retain_menu_widgets(entity, active_menu);
     let menu = super::menu::build_menu(state, entity, display_size, ui_scale, locked)
         .map(|frame| frame.elements)

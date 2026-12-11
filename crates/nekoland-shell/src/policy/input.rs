@@ -2510,7 +2510,7 @@ mod tests {
         let window = spawn_window_on(&mut app, output, Rect::new(100.0, 100.0, 240.0, 180.0));
         app.world_mut()
             .resource_mut::<crate::components::WindowListState>()
-            .snap_progress(1.0);
+            .open = true;
         {
             let mut stage = app.world_mut().get_mut::<OutputStage>(output).unwrap();
             stage.0.recents = vec![crate::stage::RecentItem::Single(window)];

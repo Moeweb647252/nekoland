@@ -3135,17 +3135,7 @@ mod tests {
         let (mut shell, output, _first, _second) = overview_with_two_windows();
         shell.send(crate::policy::StageCmd::ExitOverview { output });
         let mut out = crate::UpdateOutput::default();
-        for _ in 0..120 {
-            shell.update(&crate::FrameInput::default(), &mut out);
-            if shell
-                .world()
-                .resource::<crate::components::WindowListState>()
-                .progress
-                <= 0.0
-            {
-                break;
-            }
-        }
+        settle_window_list_close(&mut shell, output, &mut out);
         let state = shell
             .world()
             .resource::<crate::components::WindowListState>();
@@ -3153,7 +3143,10 @@ mod tests {
             !state.open,
             "window list stayed open after the close animation"
         );
-        assert_eq!(state.progress, 0.0);
+        assert_eq!(
+            transition_progress(&shell, output, crate::ui::SurfaceKind::WindowList),
+            0.0
+        );
     }
 
     #[test]
@@ -3169,7 +3162,11 @@ mod tests {
             .world()
             .resource::<crate::components::WindowListState>();
         assert!(!window_list.open, "window list stayed open under Launchpad");
-        assert_eq!(window_list.progress, 0.0);
+        settle_window_list_close(&mut shell, output, &mut out);
+        assert_eq!(
+            transition_progress(&shell, output, crate::ui::SurfaceKind::WindowList),
+            0.0
+        );
         assert_eq!(
             shell
                 .world()
@@ -3194,7 +3191,11 @@ mod tests {
             .world()
             .resource::<crate::components::WindowListState>();
         assert!(!window_list.open, "Super tap left the window list open");
-        assert_eq!(window_list.progress, 0.0);
+        settle_window_list_close(&mut shell, output, &mut out);
+        assert_eq!(
+            transition_progress(&shell, output, crate::ui::SurfaceKind::WindowList),
+            0.0
+        );
         assert_eq!(
             shell
                 .world()
@@ -3205,6 +3206,23 @@ mod tests {
                 .kind(),
             crate::stage::StageKind::Single
         );
+    }
+
+    fn settle_window_list_close(shell: &mut Shell, output: Entity, update: &mut UpdateOutput) {
+        for index in 0..=45 {
+            shell.update(
+                &FrameInput {
+                    now: Duration::from_millis(index * 16),
+                    ..FrameInput::default()
+                },
+                update,
+            );
+            if ui_surface_on_output(shell.world(), output, crate::ui::SurfaceKind::WindowList)
+                .is_none()
+            {
+                break;
+            }
+        }
     }
 
     #[test]
@@ -3649,7 +3667,6 @@ mod tests {
         {
             let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
             panel.open = true;
-            panel.progress = 1.0;
         }
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         assert_eq!(
@@ -3664,7 +3681,6 @@ mod tests {
         {
             let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
             panel.open = true;
-            panel.progress = 1.0;
         }
         shell
             .app
@@ -3703,7 +3719,6 @@ mod tests {
         {
             let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
             panel.open = true;
-            panel.progress = 1.0;
             panel.page = crate::system::QuickPage::Network;
         }
         let field = shell
@@ -3910,7 +3925,6 @@ mod tests {
                 .world_mut()
                 .resource_mut::<crate::system::NotificationPanel>();
             panel.open = true;
-            panel.progress = 1.0;
         }
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         assert_eq!(
@@ -3962,7 +3976,7 @@ mod tests {
             .app
             .world_mut()
             .resource_mut::<crate::components::WindowListState>()
-            .snap_progress(1.0);
+            .open = true;
         shell.update(&FrameInput::default(), &mut UpdateOutput::default());
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
@@ -4831,7 +4845,15 @@ mod tests {
         assert_eq!(menu.open, None);
         assert_eq!(menu.target, None);
         assert_eq!(menu.anchor, None);
-        assert_eq!(menu.closing, Some(crate::ui::TopBarMenuKind::Window));
+        let kind = crate::ui::SurfaceKind::Menu(crate::ui::TopBarMenuKind::Window);
+        let surface = ui_surface_on_output(shell.world(), output, kind).unwrap();
+        assert!(
+            !shell
+                .world()
+                .get::<crate::ui::UiTransition>(surface)
+                .unwrap()
+                .logical_open
+        );
     }
 
     #[test]
@@ -6129,11 +6151,7 @@ mod tests {
             .resource_mut::<crate::ControlCenter>()
             .open = true;
         shell.update(&FrameInput::default(), &mut out);
-        {
-            let mut panel = shell.app.world_mut().resource_mut::<crate::ControlCenter>();
-            panel.progress = 1.0;
-            panel.motion.snap(1.0);
-        }
+        snap_open_transition(&mut shell, output, crate::ui::SurfaceKind::ControlCenter);
         shell.update(&FrameInput::default(), &mut out);
         out.clear();
         let surface = shell
