@@ -1118,6 +1118,29 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 动画重构 A-10 — 2026-12-12
+
+- 门禁：`cargo fmt --all --check`、`cargo clippy --locked --workspace
+  --all-targets -- -D warnings`、`cargo test --locked --workspace --
+  --test-threads=1` 全绿。`nekoland-shell` 293 项、`nekoland-ui` 76 项、
+  `nekoland` 库 78 项、`m0` 19 项、`m2` 30 项、`m3` 33 项、`m4` 9 项、
+  `m5` 43 项、`m6` 14 项、`u0` 5 项、`virtual_pad` 12 项。
+- 行为不变量：近零关闭精确吸附、`Edge` / `MultiFinger` 取消复位、逻辑关闭
+  当帧焦点与命中透传、退场中途重开反向 retarget、动画期间零
+  `LayoutStats` 增量、静止后无 `EstimatedVBlank` 残留，均由 shell 单测与
+  `m5` / `m2` 覆盖并通过。
+- 旋转快照：`m2` 覆盖 `0°→90°` 与 `90°→270°`；中间帧按弹簧角度旋转并淡出，
+  收敛后快照释放且无 `EstimatedVBlank`。截图见
+  `target/test-artifacts/rotation-0-to-90.png`、
+  `rotation-90-to-270.png`、`rotation-90-settled.png`、
+  `rotation-270-settled.png`。
+- 结构红线：`shell_write_api` 白名单 13；`UiActionMsg {` 构造点 1；
+  `relayout()` + `dispatch()` 0；`queue_redraw` + `queue_all_outputs()` 33；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+- `ControlCenter`、`NotificationPanel`、`Launchpad`、`WindowListState`、
+  `TopBarMenu` 中的 `progress` / `motion` / `closing` / `fade` 字段为 0；
+  活动动画挂在 `UiTransition` / `VisualAnimation` 上。
 - 首版部署：aarch64 `dist` `14,438,624` bytes，sha256
   `97cf3a85404579da896d9170941dfa26db728f0cd8cfceb86b8f5d6413790e5a`，
   当时真机 `MainPID=5607`。该版在整屏模式下仍会因触控板点击使用旧
