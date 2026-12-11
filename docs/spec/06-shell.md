@@ -175,12 +175,17 @@ pub enum Transition {
 ## 9. 动画
 
 - 统一用弹簧模型（阻尼谐振子，质量取 1），参数是刚度和阻尼比，来自配置 `[animation]`。实现参考 niri 的 `src/animation/spring.rs`。
-- 动画没有固定时长。位置和速度都小于阈值时结束。
-- 采样时间取 `FrameClock` 里所在输出的 `next_present`（04 §4）。
-- 交互结束接动画时，初速度取手势松手时的速度。
-- 动画只写 `Visual` 和内置界面的 `UiOffset` / `UiOpacity`，不碰 `TargetRect`。
+- 动画没有固定时长。位置和速度都小于阈值时结束；阈值按量纲区分（像素位移 vs 归一化 `0..1` 比例/透明度/进度），不得混用像素阈值判定归一化量。
+- 弹簧推进为纯 `dt` 积分，不自持时钟；`has_work()` 与 `is_at_rest()` 必须严格互斥；一旦满足静息条件或收敛到站，必须把位置精确吸附到目标值且速度归零，禁止出现“已到站但仍报告有工作”或停在近零处永不结束的状态。
+- 采样时间取 `FrameClock` 里动画实体所在输出的 `next_present(output)`（04 §4），多输出各自独立采样，不得对所有输出取全局最小值；线性淡出（如菜单 100 ms 关闭）亦按所在输出时钟推进，首帧不得吞帧。
+- **R-SHELL-3（逻辑与呈现分离）**：
+  - 业务资源（`ControlCenter`、`NotificationPanel`、`Launchpad`、`WindowListState`、`TopBarMenu`）只保存逻辑开关与业务状态，不保存动画进度、弹簧或退场克隆字段；过渡动画和退场保活挂在对应实体（`UiSurface` 的 `UiTransition`、窗口的 `VisualAnimation`）上。
+  - 输入命中、点外部关闭（`Dismiss`）和键盘焦点只读逻辑开关状态，不得依赖退场动画进度。逻辑关闭发出的当帧，键盘焦点立即归还、点击立即透传给下方窗口，退场动画仅在视觉上继续播放直至收敛后由生命周期 system 删除实体。
+  - 离散开合（点击、快捷键、系统事件）以零初速度启动弹簧；仅手势释放（`Commit`）携带限幅初速度；手势取消（`Cancel`）必须清除跟手态并回弹至当前逻辑目标，不得残留 `tracking`。
+  - 正在动画时收到新目标必须保留当前位置与速度重定向（retarget），不得忽略或强行重置；所有弹簧均从 `ShellConfig` 取 `[animation]` 参数，配置热重载同步更新活动弹簧。
+- 动画只写实体上的呈现组件（`Visual`、`UiOffset`、`UiOpacity`、`UiScale` 及窗口列表缩略图呈现插值），不碰 `TargetRect`；动画进行期间不得每帧标脏业务资源或触发 `PolicySet::Layout` / `PolicySet::Focus`。
 - 配置 `animation.slowdown` 可以按比例放慢所有动画，调试用。
-- 动画进行时，每轮写 `RedrawRequest`；结束后不再写（04 §3）。
+- 动画进行时，每轮只向该实体所在输出写 `RedrawRequest`；结束后不再写（04 §3）。
 
 ## 10. 多输出（M6）
 

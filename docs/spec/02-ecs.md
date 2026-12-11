@@ -14,8 +14,8 @@
 | | `PolicySet::Stage` | shell | 舞台转换：打开、关闭、切换、分屏、贴边、窗口列表、画布平移 |
 | | `PolicySet::Layout` | shell | 工作区、窗口的 `TargetRect` / `TargetStates`、界面块的矩形和尺寸档 |
 | | `PolicySet::Focus` | shell | 决定键盘焦点 |
-| | `PolicySet::Animate` | shell | 按 `FrameClock` 推进动画，写 `Visual` |
-| | `PolicySet::System` | shell | 电源状态机、旋转、顶栏数据、屏幕键盘状态 |
+| | `PolicySet::System` | shell | 电源状态机、旋转、顶栏数据、屏幕键盘状态、离散 UI 开关命令 |
+| | `PolicySet::Animate` | shell | 按各实体所在输出的 `FrameClock` 推进 `VisualAnimation` 与 `UiTransition`，写呈现组件并清理已收敛的退场界面块 |
 | `PostUpdate` | `ExportSet::Configure` | shell | 把 `TargetRect` / `TargetStates` 变了的窗口整理成 configure 列表，组织事务（06 §5） |
 | | `ExportSet::Output` | shell | 整理模式、变换、缩放变了的输出 |
 | | `ExportSet::Damage` | shell | 根据可见组件的 `Changed` 和 `RedrawRequest` 算出要重画的输出 |
@@ -127,7 +127,7 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 
 ### 2.4 界面块
 
-内置界面的每个界面块是一个实体，组件见 07 §2.1：`UiSurface`、`UiOpacity`、`UiOffset`、`UiScale`。块里的控件不是实体，由 egui 在绘制时临时生成。
+内置界面的每个界面块是一个实体，组件见 07 §2.1：`UiSurface`、`UiOpacity`、`UiOffset`、`UiScale`。需要开合或淡出过渡的界面块另外携带 `UiTransition` 组件（持有该实体的单轴 `MotionDriver`、最近同步的逻辑开关状态与所在输出上次采样时间）。逻辑关闭后，实体由 `UiTransition` 保活直至过渡收敛再 despawn（06 R-SHELL-3）。块里的控件不是实体，由 egui 在绘制时临时生成。
 
 ## 3. 资源
 
@@ -143,17 +143,17 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 | `KeyboardFocus` | shell | 策略决定的键盘焦点（`FocusTarget`） | 焦点 system |
 | `Osk` | shell | 屏幕键盘状态（见 08），包括键盘上的拖动和多点触摸 | 键盘 system |
 | `Ime` | shell | fcitx5 是否可用、候选词、预编辑文字 | D-Bus bridge |
-| `TopBarMenu` | shell | 顶栏菜单的状态：打开的菜单、打开方式、窗口菜单打开时的目标窗口和锚点（07 §5.3） | 内置界面 system |
+| `TopBarMenu` | shell | 顶栏菜单的逻辑状态：当前打开的菜单、打开方式、窗口菜单打开时的目标窗口和锚点（07 §5.3）；关闭淡出由 `UiSurface` 上的 `UiTransition` 保活 | 内置界面 system |
 | `Power` | shell | 电源状态机（见 09 §4）；不含 `last_activity`，只在电源状态真实变化时标脏 | 电源 system |
 | `LastActivity` | shell | 最近一次用户活动单调时间（`Duration`，09 §4、13 R-PERF-7），独立资源以避免高频输入触发 `Power` 变更级联 | `IngestSet`、电源 system |
 | `LockState` | shell | Unlocked / Locking / Locked | 锁屏 bridge |
 | `SystemStatus` | shell | 电量、网络、蓝牙、音量、亮度、时间 | D-Bus bridge、时钟 |
-| `Popups` | shell | 打开着的弹出层（菜单、控制中心、通知中心、对话框）、各自的打开方式和开合进度、控制中心的当前详情页 | 内置界面 system |
-| `Launchpad` | shell | 是否打开、开合进度、当前页、搜索词 | 内置界面 system |
+| `Popups` | shell | 打开着的弹出层（控制中心、通知中心、窗口列表、对话框）的逻辑开关、打开方式和业务数据（如控制中心当前详情页）；开合过渡进度归实体上的 `UiTransition`（06 R-SHELL-3） | 内置界面 system |
+| `Launchpad` | shell | 逻辑开关、打开方式、当前页、搜索词；开合过渡进度归实体上的 `UiTransition`（06 R-SHELL-3） | 内置界面 system |
 | `Osd` | shell | 当前提示的类型和数值 | 各 system |
 | `PendingOps` | shell | 出站操作队列（见 §5） | 策略 system |
 | `PendingTransaction` | shell | 本轮布局变化要不要合成一个事务；原因；旋转时附带的新输出变换（06 §5） | 布局 system |
-| `StageCmd` / `SystemCmd` / `OskCmd` 的缓冲 | shell | 内部命令 Message（§4.1）；新加命令先在 §4.1 登记 | `PolicySet::Input` 写，`PolicySet::Stage` / `PolicySet::System` 读 |
+| `StageCmd` / `SystemCmd` / `OskCmd` / `UiMotionCmd` 的缓冲 | shell | 内部命令 Message（§4.1）；新加命令先在 §4.1 登记 | `PolicySet::Input` 写，`PolicySet::Stage` / `PolicySet::System` / `PolicySet::Animate` 读 |
 
 - “主要写入方”写着 bridge 或 loader 的，都由 bridge 发 Message，再由 shell 的 `IngestSet` 写进资源，bin 不直接写。
 - loader 找到的字体数据（07 §2.6）只给 egui 用，由 bin 持有，不进 World。
@@ -251,6 +251,14 @@ pub enum OskCmd {
     // 顶栏、控制中心、快捷键对屏幕键盘的操作（08），由键盘 system 处理。
     // 键盘本身上的触点直接走 OwnedTouch，不转成命令。
     Show, Hide, Toggle, SetForm(OskForm), ToggleFormPicker, ScrollCandidates(i32),
+}
+
+pub enum UiMotionCmd {
+    // 手势识别器对可动画界面块的唯一驱动通道（06 R-SHELL-3）。
+    // 手势离开活跃态（Up、Cancel、被打断、输出移除）必须发出 Commit 或 Cancel，禁止直接操作面板内部弹簧。
+    Track { output: Entity, kind: SurfaceKind, progress: f64 },
+    Commit { output: Entity, kind: SurfaceKind, open: bool, velocity: f64 },
+    Cancel { output: Entity, kind: SurfaceKind },
 }
 
 pub enum SystemMsg {

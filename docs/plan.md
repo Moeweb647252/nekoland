@@ -175,6 +175,7 @@
   - 2026-12-11 egui 界面层重构规划（E 阶段）：更新 [`spec/07-ui.md`](spec/07-ui.md) §2.2、§2.5、§2.9、§6（新增 **R-UI-8** 要求使用 egui 布局引擎与同源原子控件、清理 shell 侧纯视觉子模块像素表、扩展内容驱动弹出层的离屏自适应尺寸与 `set_ui_rect` 回写、顶栏锚点改按 `UiAction` 匹配、弹出层阴影暂不做、控制中心两列 1:1 且禁用滑块可见），并新增实施计划 [`plan-egui-refactor.md`](plan-egui-refactor.md)（E-01 到 E-16，按 6 个 Wave 分步落地；不硬做视觉稿细碎特判、不做弹出层阴影、不碰动画状态机与新动效）。按 AGENTS.md §1，spec 修改单独作 `spec:` 提交后再按 E-01 起实施。
   - 2026-12-11 E-16 已通过全量验证并部署到 `yunluo`。Launchpad 和亮度 OSD 已在 DSI-1 上复测，纹理与面板尺寸一致。构建校验值与截图见 [`metrics.md`](metrics.md#egui-重构-e-16--2026-12-11)。
   - 2026-12-11 整屏触控板模式：控制中心新增触摸模式开关，`Mixed` 保留原有“窗口原生、背景触控板”，`Touchpad` 把整屏（OSK、VirtualPad、电源对话框和 overlay 除外；手势区也归触控板）交给触控板，短按在指针位置点击、拖动产生指针移动。spec 05 §3、07 §3 已同步；实现、回归测试、全量门禁和真机复验见 [`metrics.md`](metrics.md#整屏触控板模式--2026-12-11)。整屏模式下控制中心、菜单等内置界面由触控板指针操作，不直接接收面板触摸。
+  - 2026-12-11 动画系统重构规划（A 阶段，排在 E 阶段之后）：更新 [`spec/06-shell.md`](spec/06-shell.md) §9（新增 **R-SHELL-3** 规定纯 `dt` 弹簧区分量纲精度、到站必吸到目标且 `has_work == !is_at_rest`、逻辑与呈现分离、离散零初速与手势带速释放、retarget、配置单一来源、动画不污染布局与焦点）、[`spec/02-ecs.md`](spec/02-ecs.md)（§1 调整 `PolicySet::Animate` 排在 `PolicySet::System` 之后、§2.4 新增 `UiTransition` 组件、§3 剥离业务资源里的进度/弹簧/退场字段、§4.1 登记 `UiMotionCmd` 手势驱动通道）和 [`spec/07-ui.md`](spec/07-ui.md) §10（`WindowList` 遮罩随 `UiOpacity` 同步淡出），并新增实施计划 [`plan-animation-refactor.md`](plan-animation-refactor.md)（A-01 到 A-11）。按 AGENTS.md §1，spec 修改单独作 `spec:` 提交；代码待 E 阶段完成后从 A-01 起实施。
 
 ## 1. 前提
 
