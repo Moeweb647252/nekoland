@@ -174,6 +174,7 @@
   - 2026-12-09 会话/授权链修复：真机 `XDG_SESSION_ID=2` 已是 logind 里不存在的旧会话，电源按钮的 challenge 因此来自 remote session；`nekoland-session` 改成先验证 logind 会话再导入变量，`login_session_path` 在 id 失效时按 UID 和 `seat0`/`Class=user` 找回本地会话，`Logout` 改为传明确的 session id，不再用可能误杀 SSH 的 `auto`。spec 09 §9 已同步，新增失败时回退到本地会话的集成测试和 logout 单元测试；真机仍需先建立 seat0/tty1 的本地 active 会话后复测。
   - 2026-12-11 egui 界面层重构规划（E 阶段）：更新 [`spec/07-ui.md`](spec/07-ui.md) §2.2、§2.5、§2.9、§6（新增 **R-UI-8** 要求使用 egui 布局引擎与同源原子控件、清理 shell 侧纯视觉子模块像素表、扩展内容驱动弹出层的离屏自适应尺寸与 `set_ui_rect` 回写、顶栏锚点改按 `UiAction` 匹配、弹出层阴影暂不做、控制中心两列 1:1 且禁用滑块可见），并新增实施计划 [`plan-egui-refactor.md`](plan-egui-refactor.md)（E-01 到 E-16，按 6 个 Wave 分步落地；不硬做视觉稿细碎特判、不做弹出层阴影、不碰动画状态机与新动效）。按 AGENTS.md §1，spec 修改单独作 `spec:` 提交后再按 E-01 起实施。
   - 2026-12-11 E-16 已通过全量验证并部署到 `yunluo`。Launchpad 和亮度 OSD 已在 DSI-1 上复测，纹理与面板尺寸一致。构建校验值与截图见 [`metrics.md`](metrics.md#egui-重构-e-16--2026-12-11)。
+  - 2026-12-11 整屏触控板模式：控制中心新增触摸模式开关，`Mixed` 保留原有“窗口原生、背景触控板”，`Touchpad` 把整屏（OSK、VirtualPad、电源对话框和 overlay 除外；手势区也归触控板）交给触控板，短按在指针位置点击、拖动产生指针移动。spec 05 §3、07 §3 已同步；实现、回归测试、全量门禁和真机复验见 [`metrics.md`](metrics.md#整屏触控板模式--2026-12-11)。整屏模式下控制中心、菜单等内置界面由触控板指针操作，不直接接收面板触摸。
 
 ## 1. 前提
 

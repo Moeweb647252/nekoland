@@ -138,7 +138,7 @@ pub struct Layer(pub smithay::desktop::LayerSurface);
 | `ActiveOutput` | shell | 最近一次明确操作输入所在的输出（05 §1），以及没有输入时的回退结果（06 §2） | `IngestSet` 的输入跟踪 system、输出增删 |
 | `AppList` | shell | 应用列表和 Launchpad 的排列顺序（07 §9.4） | loader → bridge |
 | `PointerGestures` | shell | 指针和触控板上的手势：触控板模式、拖动、标题栏双击的判定。指针只有一个，所以放在资源里；触摸手势按输出放在 `OutputGesture`（§2.1） | 手势 system |
-| `InputDevices` | shell | 有没有物理键盘、触控板、笔，平板模式开关的状态 | bridge |
+| `InputDevices` | shell | 有没有物理键盘、触控板、笔，平板模式开关的状态，以及触摸模式（`Mixed` / `Touchpad`，见 05 §3） | bridge（设备）；控制中心切换触摸模式 |
 | `Rotation` | shell | 传感器方向、是否锁定、目标方向 | 传感器、控制中心、IPC |
 | `KeyboardFocus` | shell | 策略决定的键盘焦点（`FocusTarget`） | 焦点 system |
 | `Osk` | shell | 屏幕键盘状态（见 08），包括键盘上的拖动和多点触摸 | 键盘 system |
