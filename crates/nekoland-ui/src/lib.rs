@@ -43,7 +43,7 @@ pub use notification_center::{
 pub use osd::{OSD_WIDTH, OsdView, osd_content_size, paint_osd};
 pub use osk::{OskView, paint_osk};
 pub use power_dialog::{PowerDialogView, paint_power_dialog, power_dialog_content_size};
-pub use switcher::{SwitcherCardMetrics, SwitcherEntry, SwitcherView, paint_switcher};
+pub use switcher::{SwitcherEntry, SwitcherSlot, SwitcherView, paint_switcher};
 pub use theme::{
     FontFace, FontSelection, FontSet, Metrics, Theme, accent, is_dark_color, parse_hex_color,
     theme_style, theme_visuals,
@@ -166,6 +166,7 @@ pub struct UiOutput {
     pub actions: Vec<UiAction>,
     pub widgets: Vec<Widget>,
     pub content_rect: Rect,
+    pub slots: Vec<SwitcherSlot>,
 }
 
 impl Default for UiOutput {
@@ -174,6 +175,7 @@ impl Default for UiOutput {
             actions: Vec::new(),
             widgets: Vec::new(),
             content_rect: Rect::NOTHING,
+            slots: Vec::new(),
         }
     }
 }
@@ -183,6 +185,7 @@ impl UiOutput {
         self.actions.clear();
         self.widgets.clear();
         self.content_rect = Rect::NOTHING;
+        self.slots.clear();
     }
 
     pub fn push_action(&mut self, action: UiAction) {

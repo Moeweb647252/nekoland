@@ -65,6 +65,7 @@ pub struct RenderedSurface {
     /// paint and the `ElementId` change are skipped (13 R-PERF-4).
     pub paint_hash: Option<u64>,
     pub widgets: Vec<nekoland_ui::Widget>,
+    pub slots: Vec<nekoland_ui::SwitcherSlot>,
     pub repaints: u64,
     pub paint_us_total: u64,
     pub paint_us_max: u64,
@@ -100,6 +101,7 @@ impl Default for RenderedSurface {
             view_scale: None,
             paint_hash: None,
             widgets: Vec::new(),
+            slots: Vec::new(),
             repaints: 0,
             paint_us_total: 0,
             paint_us_max: 0,

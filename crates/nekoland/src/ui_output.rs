@@ -411,31 +411,6 @@ impl OutputUi {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn launchpad(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::LaunchpadState,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        drag: &mut nekoland_ui::LaunchpadDrag,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_launchpad(ui, view, density, theme, drag, widgets, clicked);
-            },
-        )
-    }
-
     pub fn window_list(
         &mut self,
         key: SurfaceKey,
@@ -456,30 +431,6 @@ impl OutputUi {
             true,
             |ui, density, theme, widgets, clicked, _icons, _track_hover| {
                 nekoland_ui::paint_window_list(ui, view, density, theme, widgets, clicked);
-            },
-        )
-    }
-
-    pub fn switcher(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::SwitcherView,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_switcher(ui, view, theme, widgets, clicked);
             },
         )
     }

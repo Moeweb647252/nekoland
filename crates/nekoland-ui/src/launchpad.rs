@@ -1,17 +1,18 @@
-use std::hash::{Hash, Hasher};
-
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextEdit, Ui, Vec2,
+    TextEdit, Ui, Vec2, vec2,
 };
 use nekoland_shell::{UiAction, apps::AppEntry, ui::Density};
 
-use crate::{Metrics, Theme, Widget};
+use crate::{
+    HashF32, Metrics, Theme, Widget,
+    widgets::{centered_square, equal_grid},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaunchpadState {
-    pub width: f32,
-    pub height: f32,
+    pub width: HashF32,
+    pub height: HashF32,
     pub density: Density,
     pub apps: Vec<AppEntry>,
     /// Changes whenever the shell replaces the application list. The view
@@ -36,31 +37,16 @@ pub struct LaunchpadDrag {
     pub page_offset: f32,
 }
 
-impl Hash for LaunchpadState {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.width.to_bits().hash(state);
-        self.height.to_bits().hash(state);
-        self.density.hash(state);
-        self.apps_revision.hash(state);
-        self.query.hash(state);
-        self.page.hash(state);
-        self.context_app.hash(state);
-        self.focus_search.hash(state);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn paint_launchpad(
     ui: &mut Ui,
     state: &LaunchpadState,
     density: Density,
     theme: Theme,
     drag: &mut LaunchpadDrag,
-    widgets: &mut Vec<Widget>,
-    clicked: &mut Vec<UiAction>,
+    out: &mut crate::UiOutput,
 ) {
     let metrics = Metrics::of(density);
-    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height));
+    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width.0, state.height.0));
     ui.painter().rect_filled(
         panel,
         CornerRadius::ZERO,
@@ -71,6 +57,7 @@ pub fn paint_launchpad(
             238,
         ),
     );
+    out.content_rect = panel;
     let background_id = Id::unique("launchpad-background");
     let background = ui.interact(panel, background_id, Sense::click_and_drag());
     if background.is_pointer_button_down_on()
@@ -80,39 +67,39 @@ pub fn paint_launchpad(
         drag.background_origin = Some(position);
     }
     if background.clicked() && !background.dragged() {
-        clicked.push(UiAction::CloseLaunchpad);
+        out.actions.push(UiAction::CloseLaunchpad);
     }
 
-    let compact = state.width < 700.0;
-    let search_width = (state.width * 0.48)
+    let compact = state.width.0 < 700.0;
+    let search_width = (state.width.0 * 0.48)
         .clamp(240.0, 560.0)
-        .min((state.width - 32.0).max(1.0));
-    let search = Rect::from_min_size(
-        Pos2::new(
-            (state.width - search_width) * 0.5,
-            if compact { 16.0 } else { 26.0 },
-        ),
-        Vec2::new(
-            search_width,
-            if density == Density::Comfortable {
-                48.0
-            } else {
-                40.0
-            },
-        ),
-    );
-    ui.painter().rect_filled(
-        search,
-        CornerRadius::same((search.height() * 0.5) as u8),
-        theme.surface_2,
-    );
-    ui.painter().rect_stroke(
-        search,
-        CornerRadius::same((search.height() * 0.5) as u8),
-        Stroke::new(1.0, theme.outline),
-        StrokeKind::Inside,
-    );
+        .min((state.width.0 - 32.0).max(1.0));
+    let search_height = if density == Density::Comfortable {
+        48.0
+    } else {
+        40.0
+    };
+    let search = ui
+        .vertical_centered(|ui| {
+            ui.add_space(if compact { 16.0 } else { 26.0 });
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(search_width, search_height), Sense::hover());
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same((rect.height() * 0.5) as u8),
+                theme.surface_2,
+            );
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same((rect.height() * 0.5) as u8),
+                Stroke::new(1.0, theme.outline),
+                StrokeKind::Inside,
+            );
+            (rect, response)
+        })
+        .inner;
     let mut query = state.query.clone();
+    let search = search.0;
     let edit_rect = search.shrink2(Vec2::new(14.0, 5.0));
     let edit = ui.put(
         edit_rect,
@@ -129,7 +116,7 @@ pub fn paint_launchpad(
     if state.focus_search && !edit.has_focus() && state.query.is_empty() {
         edit.request_focus();
     }
-    widgets.push(Widget {
+    out.register(Widget {
         action: UiAction::Consume,
         action_label: "launchpad.search",
         text: if query.is_empty() {
@@ -141,10 +128,10 @@ pub fn paint_launchpad(
         icon_rect: None,
     });
     if edit.changed() {
-        clicked.push(UiAction::SetLaunchpadQuery(query.clone()));
+        out.actions.push(UiAction::SetLaunchpadQuery(query.clone()));
     }
     if edit.has_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
-        clicked.push(UiAction::CloseLaunchpad);
+        out.actions.push(UiAction::CloseLaunchpad);
     }
 
     let normalized = query.trim().to_lowercase();
@@ -158,7 +145,7 @@ pub fn paint_launchpad(
 
     if filtered.is_empty() {
         ui.painter().text(
-            Pos2::new(state.width * 0.5, state.height * 0.5),
+            Pos2::new(state.width.0 * 0.5, state.height.0 * 0.5),
             Align2::CENTER_CENTER,
             if normalized.is_empty() {
                 "没有可启动的应用"
@@ -168,10 +155,11 @@ pub fn paint_launchpad(
             FontId::proportional(metrics.bar_font + 2.0),
             theme.text_3,
         );
+        out.content_rect = panel;
         return;
     }
 
-    let landscape = state.width >= state.height;
+    let landscape = state.width.0 >= state.height.0;
     let columns = if landscape { 7 } else { 5 };
     let rows = if landscape { 5 } else { 6 };
     let per_page = (columns * rows).max(1);
@@ -186,7 +174,7 @@ pub fn paint_launchpad(
             ui.input(|input| input.pointer.interact_pos()),
         ) {
             page_offset = position.x - origin.x;
-            page_offset = page_offset.clamp(-state.width, state.width);
+            page_offset = page_offset.clamp(-state.width.0, state.width.0);
             if page == 0 {
                 page_offset = page_offset.min(0.0);
             }
@@ -198,38 +186,77 @@ pub fn paint_launchpad(
         page_offset = 0.0;
     }
     drag.page_offset = page_offset;
+    let grid_gap = Vec2::new(8.0, 8.0);
+    let grid_width = (state.width.0 - if compact { 24.0 } else { 64.0 }).max(1.0);
     let grid_top = search.bottom() + if compact { 14.0 } else { 24.0 };
-    let grid_bottom = state.height - if compact { 28.0 } else { 38.0 };
-    let grid_width = (state.width - if compact { 24.0 } else { 64.0 }).max(1.0);
+    let dot_gap = metrics.control_height;
+    let dot_row_height = (dot_gap + 8.0).min(state.height.0);
+    let grid_bottom = state.height.0
+        - if page_count > 1 {
+            dot_row_height + 4.0
+        } else if compact {
+            28.0
+        } else {
+            38.0
+        };
     let grid_height = (grid_bottom - grid_top).max(1.0);
-    let cell_width = grid_width / columns as f32;
-    let cell_height = grid_height / rows as f32;
+    let cell_width = (grid_width - grid_gap.x * (columns - 1) as f32) / columns as f32;
+    let cell_height = ((grid_height - grid_gap.y * (rows - 1) as f32) / rows as f32).max(1.0);
+    let grid_height = cell_height * rows as f32 + grid_gap.y * (rows - 1) as f32;
     let icon_size = match (landscape, density) {
         (true, Density::Compact) => 72.0,
         (true, Density::Comfortable) => 80.0,
         (false, Density::Compact) => 64.0,
         (false, Density::Comfortable) => 72.0,
     };
-    let grid_left = (state.width - grid_width) * 0.5;
     let mut drag_target = None;
-    for (offset, app) in filtered[start..end].iter().enumerate() {
-        let index = start + offset;
-        let column = offset % columns;
-        let row = offset / columns;
-        let committed_cell = Rect::from_min_size(
-            Pos2::new(
-                grid_left + column as f32 * cell_width,
-                grid_top + row as f32 * cell_height,
-            ),
-            Vec2::new(cell_width, cell_height),
-        );
-        // Hit geometry stays committed so an active drag cannot be lost when
-        // the page moves under the pointer; only the painted grid follows.
+    let page_apps = &filtered[start..end];
+    let mut cells = Vec::new();
+    let page_start = start;
+    let _cell_rects = ui
+        .scope_builder(
+            egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                Pos2::new((state.width.0 - grid_width) * 0.5, grid_top),
+                Vec2::new(grid_width, grid_height),
+            )),
+            |ui| {
+                equal_grid(
+                    ui,
+                    columns,
+                    rows,
+                    grid_gap,
+                    |offset, committed_cell, _ui| {
+                        cells.push((offset, committed_cell));
+                    },
+                )
+                .inner
+            },
+        )
+        .inner;
+    for (offset, committed_cell) in cells {
+        if offset >= page_apps.len() {
+            break;
+        }
+        let app = page_apps[offset];
+        let index = page_start + offset;
+        let committed_cell =
+            Rect::from_min_size(committed_cell.min, Vec2::new(cell_width, cell_height));
         let cell = committed_cell.translate(Vec2::new(page_offset, 0.0));
-        let icon = Rect::from_center_size(
-            Pos2::new(cell.center().x, cell.top() + cell_height * 0.42),
-            Vec2::splat(icon_size),
+        let icon_slot = Rect::from_min_size(
+            Pos2::new(cell.left(), cell.top()),
+            Vec2::new(cell.width(), cell.height() * 0.56),
         );
+        let icon = centered_square(icon_slot, icon_size);
+        let tint = icon_tint(&app.id, theme);
+        ui.painter()
+            .rect_filled(icon, CornerRadius::same((icon_size * 0.18) as u8), tint);
+        let initial = app
+            .name
+            .chars()
+            .next()
+            .unwrap_or('A')
+            .to_uppercase()
+            .to_string();
         let response = ui.interact(
             committed_cell,
             Id::unique(("launchpad-app", app.id.as_str())),
@@ -247,16 +274,20 @@ pub fn paint_launchpad(
                 StrokeKind::Inside,
             );
         }
-        let tint = icon_tint(&app.id, theme);
-        ui.painter()
-            .rect_filled(icon, CornerRadius::same((icon_size * 0.18) as u8), tint);
-        let initial = app
-            .name
-            .chars()
-            .next()
-            .unwrap_or('A')
-            .to_uppercase()
-            .to_string();
+        let label_rect = Rect::from_min_max(
+            Pos2::new(cell.left() + 4.0, icon.bottom() + 7.0),
+            Pos2::new(cell.right() - 4.0, cell.bottom()),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(label_rect), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&app.name)
+                        .font(FontId::proportional(metrics.bar_font - 2.0))
+                        .color(theme.text),
+                )
+                .truncate(),
+            );
+        });
         if response.dragged() {
             let drag_rect =
                 Rect::from_center_size(icon.center() + response.drag_delta(), icon.size());
@@ -273,34 +304,27 @@ pub fn paint_launchpad(
                 Color32::WHITE,
             );
         }
-        ui.painter().text(
-            icon.center(),
-            Align2::CENTER_CENTER,
-            initial,
-            FontId::proportional(icon_size * 0.36),
-            Color32::WHITE,
+        let label_bottom = (committed_cell.bottom() - 8.0)
+            .min(committed_cell.top() + icon.bottom() - icon_slot.top());
+        let debug_rect = Rect::from_min_max(
+            committed_cell.min,
+            Pos2::new(committed_cell.right(), label_bottom),
         );
-        ui.painter().text(
-            Pos2::new(cell.center().x, icon.bottom() + 7.0),
-            Align2::CENTER_TOP,
-            truncate(&app.name, if landscape { 12 } else { 9 }),
-            FontId::proportional(metrics.bar_font - 2.0),
-            theme.text,
-        );
-        widgets.push(Widget {
+        out.register(Widget {
             action: UiAction::LaunchApp(app.id.clone()),
             action_label: "launchpad.app",
             text: app.name.clone(),
             // The dump/test geometry stays on the committed page. Real input
             // uses `committed_cell`; only the overlay icon follows the finger.
-            rect: committed_cell,
+            rect: debug_rect,
             icon_rect: Some(icon),
         });
         if response.clicked() {
-            clicked.push(UiAction::LaunchApp(app.id.clone()));
+            out.actions.push(UiAction::LaunchApp(app.id.clone()));
         }
         if response.secondary_clicked() {
-            clicked.push(UiAction::OpenLaunchpadContext(app.id.clone()));
+            out.actions
+                .push(UiAction::OpenLaunchpadContext(app.id.clone()));
         }
         let edge_id = Id::unique(("launchpad-edge-page", app.id.as_str()));
         if !response.dragged() && !response.drag_stopped() {
@@ -312,7 +336,7 @@ pub fn paint_launchpad(
             let edge_gutter = metrics.edge_gutter();
             let edge_page = if position.x < edge_gutter {
                 (page > 0).then(|| page as u32 - 1)
-            } else if position.x > state.width - edge_gutter {
+            } else if position.x > state.width.0 - edge_gutter {
                 (page + 1 < page_count).then(|| page as u32 + 1)
             } else {
                 None
@@ -324,16 +348,18 @@ pub fn paint_launchpad(
                 .data(|data| data.get_temp::<Option<u32>>(edge_id))
                 .flatten();
             if let Some(target_page) = target_page {
-                clicked.push(UiAction::SetLaunchpadPage(target_page));
+                out.actions.push(UiAction::SetLaunchpadPage(target_page));
             } else if let Some(position) = ui.input(|input| input.pointer.interact_pos())
                 && let Some(target) = grid_index_at(
+                    LaunchpadGrid {
+                        left: (state.width.0 - grid_width) * 0.5,
+                        top: grid_top,
+                        columns,
+                        rows,
+                        cell_width,
+                        cell_height,
+                    },
                     position,
-                    grid_left,
-                    grid_top,
-                    columns,
-                    rows,
-                    cell_width,
-                    cell_height,
                     start,
                     filtered.len(),
                 )
@@ -345,17 +371,19 @@ pub fn paint_launchpad(
         }
     }
     if let Some((id, before)) = drag_target {
-        clicked.push(UiAction::ReorderLaunchpadApp {
+        out.actions.push(UiAction::ReorderLaunchpadApp {
             id,
             before: Some(before),
         });
     }
 
     if ui.input(|input| input.key_pressed(Key::ArrowLeft)) && page > 0 {
-        clicked.push(UiAction::SetLaunchpadPage(page as u32 - 1));
+        out.actions
+            .push(UiAction::SetLaunchpadPage(page as u32 - 1));
     }
     if ui.input(|input| input.key_pressed(Key::ArrowRight)) && page + 1 < page_count {
-        clicked.push(UiAction::SetLaunchpadPage(page as u32 + 1));
+        out.actions
+            .push(UiAction::SetLaunchpadPage(page as u32 + 1));
     }
     let raw_wheel = ui.input(|input| {
         input
@@ -372,7 +400,7 @@ pub fn paint_launchpad(
                     let points = match unit {
                         egui::MouseWheelUnit::Point => *delta,
                         egui::MouseWheelUnit::Line => *delta * 16.0,
-                        egui::MouseWheelUnit::Page => *delta * state.height,
+                        egui::MouseWheelUnit::Page => *delta * state.height.0,
                     };
                     (matches!(
                         source,
@@ -387,19 +415,19 @@ pub fn paint_launchpad(
     let wheel = raw_wheel + ui.input(|input| input.smooth_scroll_delta);
     if wheel.x.abs() > wheel.y.abs() && wheel.x.abs() > 0.1 {
         if wheel.x < 0.0 && page + 1 < page_count {
-            clicked.push(UiAction::NextLaunchpadPage);
+            out.actions.push(UiAction::NextLaunchpadPage);
         } else if wheel.x > 0.0 && page > 0 {
-            clicked.push(UiAction::PreviousLaunchpadPage);
+            out.actions.push(UiAction::PreviousLaunchpadPage);
         }
     }
     if !normalized.is_empty()
         && ui.input(|input| input.key_pressed(Key::Enter))
         && let Some(first) = filtered.first()
     {
-        clicked.push(UiAction::LaunchApp(first.id.clone()));
+        out.actions.push(UiAction::LaunchApp(first.id.clone()));
     }
     if ui.input(|input| input.key_pressed(Key::Escape)) {
-        clicked.push(UiAction::CloseLaunchpad);
+        out.actions.push(UiAction::CloseLaunchpad);
     }
 
     if background.drag_stopped() {
@@ -407,24 +435,39 @@ pub fn paint_launchpad(
         drag.page_offset = 0.0;
         let end = ui.input(|input| input.pointer.interact_pos());
         if let (Some(start), Some(end)) = (start, end) {
-            let dragged_pages = ((start.x - end.x) / state.width).round() as i64;
+            let dragged_pages = ((start.x - end.x) / state.width.0).round() as i64;
             let target_page = (page as i64 + dragged_pages).clamp(0, page_count as i64 - 1);
             if target_page != page as i64 {
-                clicked.push(UiAction::SetLaunchpadPage(target_page as u32));
+                out.actions
+                    .push(UiAction::SetLaunchpadPage(target_page as u32));
             }
         }
     }
 
     if page_count > 1 {
-        let dot_gap = metrics.control_height;
-        let total = (page_count.saturating_sub(1)) as f32 * dot_gap;
-        let y = state.height - (dot_gap * 0.5 + 8.0);
-        for dot_page in 0..page_count {
-            let center = Pos2::new(
-                state.width * 0.5 - total * 0.5 + dot_page as f32 * dot_gap,
-                y,
-            );
-            let rect = Rect::from_center_size(center, Vec2::splat(dot_gap));
+        let row_height = dot_row_height;
+        let dot_row = Rect::from_min_size(
+            Pos2::new(0.0, (state.height.0 - row_height).max(0.0)),
+            Vec2::new(state.width.0, row_height),
+        );
+        let mut dot_rects = Vec::new();
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(dot_row)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+            |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for dot_page in 0..page_count {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(dot_gap), Sense::hover());
+                        dot_rects.push((dot_page, rect));
+                    }
+                });
+            },
+        );
+        for (dot_page, rect) in dot_rects {
+            let center = rect.center();
             let dot = ui.interact(
                 rect,
                 Id::unique(("launchpad-dot", dot_page)),
@@ -440,9 +483,10 @@ pub fn paint_launchpad(
                 },
             );
             if dot.clicked() {
-                clicked.push(UiAction::SetLaunchpadPage(dot_page as u32));
+                out.actions
+                    .push(UiAction::SetLaunchpadPage(dot_page as u32));
             }
-            widgets.push(Widget {
+            out.register(Widget {
                 action: UiAction::SetLaunchpadPage(dot_page as u32),
                 action_label: "launchpad.page",
                 text: format!("第 {} 页", dot_page + 1),
@@ -455,40 +499,26 @@ pub fn paint_launchpad(
     if let Some(id) = &state.context_app
         && let Some(app) = state.apps.iter().find(|app| &app.id == id)
     {
-        paint_context_menu(ui, state, app, theme, metrics.bar_font, widgets, clicked);
+        paint_context_menu(ui, state, app, theme, metrics.bar_font, out);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_context_menu(
     ui: &mut Ui,
     state: &LaunchpadState,
     app: &AppEntry,
     theme: Theme,
     font: f32,
-    widgets: &mut Vec<Widget>,
-    clicked: &mut Vec<UiAction>,
+    out: &mut crate::UiOutput,
 ) {
-    let width = 286.0_f32.min(state.width - 32.0);
-    let height = 96.0;
-    let menu = Rect::from_min_size(
-        Pos2::new((state.width - width) * 0.5, (state.height - height) * 0.55),
-        Vec2::new(width, height),
-    );
-    ui.painter().rect_filled(
-        menu.expand(1.0),
-        CornerRadius::same(12),
-        Color32::from_black_alpha(80),
-    );
-    ui.painter()
-        .rect_filled(menu, CornerRadius::same(12), theme.surface_2);
+    let width = 286.0_f32.min(state.width.0 - 32.0);
     let background = ui.interact(
-        Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width, state.height)),
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width.0, state.height.0)),
         Id::unique("launchpad-context-background"),
         Sense::click(),
     );
     if background.clicked() {
-        clicked.push(UiAction::CloseLaunchpadContext);
+        out.actions.push(UiAction::CloseLaunchpadContext);
     }
     let rows = [
         (
@@ -502,73 +532,74 @@ fn paint_context_menu(
             "launchpad.context.hide",
         ),
     ];
-    for (index, (label, action, action_label)) in rows.into_iter().enumerate() {
-        let rect = Rect::from_min_size(
-            Pos2::new(menu.left() + 6.0, menu.top() + 6.0 + index as f32 * 42.0),
-            Vec2::new(menu.width() - 12.0, 38.0),
+    ui.vertical_centered(|ui| {
+        ui.add_space((state.height.0 - 96.0) * 0.55);
+        ui.set_width(width);
+        let menu = Rect::from_min_size(
+            Pos2::new((state.width.0 - width) * 0.5, ui.cursor().top()),
+            Vec2::new(width, 96.0),
         );
-        let response = ui.interact(
-            rect,
-            Id::unique(("launchpad-context", index)),
-            Sense::click(),
+        ui.painter().rect_filled(
+            menu.expand(1.0),
+            CornerRadius::same(12),
+            Color32::from_black_alpha(80),
         );
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(7), theme.surface_3);
+        ui.painter()
+            .rect_filled(menu, CornerRadius::same(12), theme.surface_2);
+        ui.add_space(6.0);
+        for (index, (label, action, action_label)) in rows.into_iter().enumerate() {
+            let (rect, response) = ui
+                .allocate_exact_size(Vec2::new(ui.available_width() - 12.0, 38.0), Sense::click());
+            if response.hovered() {
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(7), theme.surface_3);
+            }
+            ui.painter().text(
+                Pos2::new(rect.left() + 12.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(font),
+                theme.text,
+            );
+            out.register(Widget {
+                action: action.clone(),
+                action_label,
+                text: label.to_owned(),
+                rect,
+                icon_rect: None,
+            });
+            if response.clicked() {
+                out.actions.push(action);
+            }
+            if index == 0 {
+                ui.add_space(4.0);
+            }
         }
-        ui.painter().text(
-            Pos2::new(rect.left() + 12.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(font),
-            theme.text,
-        );
-        widgets.push(Widget {
-            action: action.clone(),
-            action_label,
-            text: label.to_owned(),
-            rect,
-            icon_rect: None,
-        });
-        if response.clicked() {
-            clicked.push(action);
-        }
-    }
+    });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn grid_index_at(
-    position: Pos2,
+#[derive(Clone, Copy)]
+struct LaunchpadGrid {
     left: f32,
     top: f32,
     columns: usize,
     rows: usize,
     cell_width: f32,
     cell_height: f32,
-    start: usize,
-    total: usize,
-) -> Option<usize> {
-    if position.x < left
-        || position.y < top
-        || position.x >= left + columns as f32 * cell_width
-        || position.y >= top + rows as f32 * cell_height
+}
+
+fn grid_index_at(grid: LaunchpadGrid, position: Pos2, start: usize, total: usize) -> Option<usize> {
+    if position.x < grid.left
+        || position.y < grid.top
+        || position.x >= grid.left + grid.columns as f32 * grid.cell_width
+        || position.y >= grid.top + grid.rows as f32 * grid.cell_height
     {
         return None;
     }
-    let column = ((position.x - left) / cell_width).floor() as usize;
-    let row = ((position.y - top) / cell_height).floor() as usize;
-    let index = start + row * columns + column;
+    let column = ((position.x - grid.left) / grid.cell_width).floor() as usize;
+    let row = ((position.y - grid.top) / grid.cell_height).floor() as usize;
+    let index = start + row * grid.columns + column;
     (index < total).then_some(index)
-}
-
-fn truncate(input: &str, limit: usize) -> String {
-    let mut chars = input.chars();
-    let prefix: String = chars.by_ref().take(limit).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
 }
 
 fn icon_tint(id: &str, theme: Theme) -> Color32 {
@@ -611,8 +642,8 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: vec![app("neko.one"), app("neko.two")],
             apps_revision: 0,
@@ -621,13 +652,12 @@ mod tests {
             context_app: None,
             focus_search: false,
         };
-        let mut widgets = Vec::new();
-        let mut clicked = Vec::new();
+        let mut ui_out = crate::UiOutput::default();
         let mut drag = LaunchpadDrag::default();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                Vec2::new(state.width, state.height),
+                Vec2::new(state.width.0, state.height.0),
             )),
             ..Default::default()
         };
@@ -638,10 +668,10 @@ mod tests {
                 state.density,
                 Theme::resolve(&Default::default(), true),
                 &mut drag,
-                &mut widgets,
-                &mut clicked,
+                &mut ui_out,
             );
         });
+        let widgets = ui_out.widgets.clone();
         output.drop_without_applying_deltas();
 
         let cells: Vec<_> = widgets
@@ -649,12 +679,17 @@ mod tests {
             .filter(|widget| matches!(&widget.action, UiAction::LaunchApp(_)))
             .collect();
         assert_eq!(cells.len(), 2);
+        let first_icon = cells[0]
+            .icon_rect
+            .expect("Launchpad app widgets must register their icon rect");
         for widget in &cells {
             let icon = widget
                 .icon_rect
                 .expect("Launchpad app widgets must register their icon rect");
-            assert!((icon.width() - 80.0).abs() < 0.01);
-            assert!((icon.height() - 80.0).abs() < 0.01);
+            assert!(icon.width() <= 80.0 + 0.01);
+            assert!(icon.height() <= 80.0 + 0.01);
+            assert!((icon.width() - icon.height()).abs() < 0.01);
+            assert!((icon.width() - first_icon.width()).abs() < 0.01);
             assert!(
                 widget.rect.width() > icon.width(),
                 "the interactive cell must stay larger than the icon rect"
@@ -665,13 +700,12 @@ mod tests {
             );
         }
         drag.page_offset = -25.0;
-        let mut moved_widgets = Vec::new();
-        let mut moved_clicked = Vec::new();
+        let mut moved_out = crate::UiOutput::default();
         let output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(state.width, state.height),
+                    Vec2::new(state.width.0, state.height.0),
                 )),
                 ..Default::default()
             },
@@ -682,13 +716,13 @@ mod tests {
                     state.density,
                     Theme::resolve(&Default::default(), true),
                     &mut drag,
-                    &mut moved_widgets,
-                    &mut moved_clicked,
+                    &mut moved_out,
                 );
             },
         );
         output.drop_without_applying_deltas();
-        let mut moved_cells = moved_widgets
+        let mut moved_cells = moved_out
+            .widgets
             .iter()
             .filter(|widget| matches!(&widget.action, UiAction::LaunchApp(_)))
             .map(|widget| widget.icon_rect.unwrap_or(widget.rect));
@@ -699,11 +733,171 @@ mod tests {
     }
 
     #[test]
+    fn launchpad_icons_do_not_overlap() {
+        let state = LaunchpadState {
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
+            density: Density::Comfortable,
+            apps: (0..35).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
+            query: String::new(),
+            page: 0,
+            context_app: None,
+            focus_search: false,
+        };
+        let theme = Theme::resolve(&Default::default(), true);
+        let (out, _) = crate::test_util::run_ui_frame_full(
+            Vec2::new(state.width.0, state.height.0),
+            state.density,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| {
+                let mut drag = LaunchpadDrag::default();
+                paint_launchpad(ui, &state, state.density, theme, &mut drag, out);
+            },
+        );
+        let icons: Vec<Rect> = out
+            .widgets
+            .iter()
+            .filter(|widget| matches!(&widget.action, UiAction::LaunchApp(_)))
+            .filter_map(|widget| widget.icon_rect)
+            .collect();
+        assert_eq!(icons.len(), 35);
+        for (index, icon) in icons.iter().enumerate() {
+            assert!(
+                icon.width() > 0.0 && icon.height() > 0.0,
+                "icon {index} has empty geometry: {icon:?}"
+            );
+            for other in &icons[index + 1..] {
+                assert!(
+                    !icon.intersects(*other),
+                    "Launchpad icon slots overlap: {icon:?} and {other:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn launchpad_content_rect_is_the_full_panel_and_covers_widgets() {
+        let state = LaunchpadState {
+            width: HashF32(2000.0),
+            height: HashF32(1200.0),
+            density: Density::Comfortable,
+            apps: (0..14).map(|index| app(&format!("neko.{index}"))).collect(),
+            apps_revision: 0,
+            query: String::new(),
+            page: 0,
+            context_app: None,
+            focus_search: false,
+        };
+        let theme = Theme::resolve(&Default::default(), true);
+        let (out, _) = crate::test_util::run_ui_frame_full(
+            Vec2::new(state.width.0, state.height.0),
+            state.density,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| {
+                let mut drag = LaunchpadDrag::default();
+                paint_launchpad(ui, &state, state.density, theme, &mut drag, out);
+            },
+        );
+        let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(state.width.0, state.height.0));
+        assert_eq!(out.content_rect, panel);
+        assert!(
+            out.widgets
+                .iter()
+                .all(|widget| panel.contains_rect(widget.rect))
+        );
+    }
+
+    #[test]
+    fn launchpad_right_click_opens_the_context_menu() {
+        let state = LaunchpadState {
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
+            density: Density::Comfortable,
+            apps: vec![app("neko.one")],
+            apps_revision: 0,
+            query: String::new(),
+            page: 0,
+            context_app: None,
+            focus_search: false,
+        };
+        let theme = Theme::resolve(&Default::default(), true);
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("launchpad-context-test");
+        let mut drag = LaunchpadDrag::default();
+        let mut actions = Vec::new();
+        let mut icon: Option<Rect> = None;
+        for frame in 0..4 {
+            let events = match frame {
+                0 | 1 => Vec::new(),
+                2 => {
+                    let center = icon.expect("app icon registered on the idle pass").center();
+                    vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Secondary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                    ]
+                }
+                _ => {
+                    let center = icon.expect("app icon").center();
+                    vec![egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Secondary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::default(),
+                    }]
+                }
+            };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(state.width.0, state.height.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(
+                viewport,
+                egui::ViewportInfo {
+                    native_pixels_per_point: Some(1.0),
+                    inner_rect: input.screen_rect,
+                    ..Default::default()
+                },
+            );
+            let mut out = crate::UiOutput::default();
+            let output = ctx.run_ui(input, |ui| {
+                paint_launchpad(ui, &state, state.density, theme, &mut drag, &mut out);
+            });
+            icon = out
+                .widgets
+                .iter()
+                .find(|widget| matches!(&widget.action, UiAction::LaunchApp(_)))
+                .and_then(|widget| widget.icon_rect)
+                .or(icon);
+            actions.extend(out.actions);
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UiAction::OpenLaunchpadContext(_))),
+            "right click did not open the context menu: {actions:?}"
+        );
+    }
+
+    #[test]
     fn a_single_wheel_notch_turns_the_page_once() {
         let ctx = egui::Context::default();
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
             apps_revision: 0,
@@ -731,7 +925,7 @@ mod tests {
                 viewport_id: viewport,
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(state.width, state.height),
+                    Vec2::new(state.width.0, state.height.0),
                 )),
                 max_texture_side: Some(2048),
                 events,
@@ -744,7 +938,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let mut widgets = Vec::new();
+            let mut ui_out = crate::UiOutput::default();
             let output = ctx.run_ui(input, |ui| {
                 paint_launchpad(
                     ui,
@@ -752,10 +946,10 @@ mod tests {
                     state.density,
                     Theme::resolve(&Default::default(), true),
                     &mut drag,
-                    &mut widgets,
-                    &mut clicked,
+                    &mut ui_out,
                 );
             });
+            clicked.extend(ui_out.actions.clone());
             output.drop_without_applying_deltas();
             clicked.retain(|action| !matches!(action, UiAction::CloseLaunchpad));
         }
@@ -769,8 +963,8 @@ mod tests {
     fn a_background_horizontal_drag_turns_the_page_without_closing_the_launchpad() {
         let ctx = egui::Context::default();
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
             apps_revision: 0,
@@ -808,7 +1002,7 @@ mod tests {
                 viewport_id: viewport,
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(state.width, state.height),
+                    Vec2::new(state.width.0, state.height.0),
                 )),
                 events,
                 ..Default::default()
@@ -820,7 +1014,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let mut widgets = Vec::new();
+            let mut ui_out = crate::UiOutput::default();
             let output = ctx.run_ui(input, |ui| {
                 paint_launchpad(
                     ui,
@@ -828,10 +1022,10 @@ mod tests {
                     state.density,
                     Theme::resolve(&Default::default(), true),
                     &mut drag,
-                    &mut widgets,
-                    &mut clicked,
+                    &mut ui_out,
                 );
             });
+            clicked.extend(ui_out.actions.clone());
             output.drop_without_applying_deltas();
         }
         assert!(
@@ -848,8 +1042,8 @@ mod tests {
     fn a_background_drag_under_half_a_page_snaps_back_without_turning() {
         let ctx = egui::Context::default();
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
             apps_revision: 0,
@@ -886,7 +1080,7 @@ mod tests {
                 viewport_id: viewport,
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(state.width, state.height),
+                    Vec2::new(state.width.0, state.height.0),
                 )),
                 events,
                 ..Default::default()
@@ -898,7 +1092,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let mut widgets = Vec::new();
+            let mut ui_out = crate::UiOutput::default();
             let output = ctx.run_ui(input, |ui| {
                 paint_launchpad(
                     ui,
@@ -906,10 +1100,10 @@ mod tests {
                     state.density,
                     Theme::resolve(&Default::default(), true),
                     &mut drag,
-                    &mut widgets,
-                    &mut clicked,
+                    &mut ui_out,
                 );
             });
+            clicked.extend(ui_out.actions.clone());
             output.drop_without_applying_deltas();
         }
         assert!(
@@ -928,8 +1122,8 @@ mod tests {
     fn a_background_drag_tracks_the_finger_and_clears_the_offset_on_release() {
         let ctx = egui::Context::default();
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
             apps_revision: 0,
@@ -971,7 +1165,7 @@ mod tests {
                 viewport_id: viewport,
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(state.width, state.height),
+                    Vec2::new(state.width.0, state.height.0),
                 )),
                 events,
                 ..Default::default()
@@ -983,7 +1177,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let mut widgets = Vec::new();
+            let mut ui_out = crate::UiOutput::default();
             let output = ctx.run_ui(input, |ui| {
                 paint_launchpad(
                     ui,
@@ -991,11 +1185,12 @@ mod tests {
                     state.density,
                     Theme::resolve(&Default::default(), true),
                     &mut drag,
-                    &mut widgets,
-                    &mut clicked,
+                    &mut ui_out,
                 );
             });
+            clicked.extend(ui_out.actions.clone());
             output.drop_without_applying_deltas();
+            let widgets = &ui_out.widgets;
             let cells = widgets
                 .iter()
                 .filter(|widget| matches!(&widget.action, UiAction::LaunchApp(_)))
@@ -1050,8 +1245,8 @@ mod tests {
     fn dragging_an_icon_to_the_right_edge_turns_the_page_instead_of_reordering() {
         let ctx = egui::Context::default();
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
             apps_revision: 0,
@@ -1088,7 +1283,7 @@ mod tests {
                 viewport_id: viewport,
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(state.width, state.height),
+                    Vec2::new(state.width.0, state.height.0),
                 )),
                 events,
                 ..Default::default()
@@ -1100,7 +1295,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let mut widgets = Vec::new();
+            let mut ui_out = crate::UiOutput::default();
             let output = ctx.run_ui(input, |ui| {
                 paint_launchpad(
                     ui,
@@ -1108,10 +1303,10 @@ mod tests {
                     state.density,
                     Theme::resolve(&Default::default(), true),
                     &mut drag,
-                    &mut widgets,
-                    &mut clicked,
+                    &mut ui_out,
                 );
             });
+            clicked.extend(ui_out.actions.clone());
             output.drop_without_applying_deltas();
         }
         assert!(
@@ -1133,8 +1328,8 @@ mod tests {
     #[test]
     fn page_dots_have_full_touch_targets_without_overlap() {
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
             apps_revision: 0,
@@ -1145,15 +1340,17 @@ mod tests {
         };
         let mut drag = LaunchpadDrag::default();
         let (widgets, _) = crate::run_ui_frame(1333.0, 800.0, |ui, widgets, clicked| {
+            let mut ui_out = crate::UiOutput::default();
             paint_launchpad(
                 ui,
                 &state,
                 state.density,
                 Theme::resolve(&Default::default(), true),
                 &mut drag,
-                widgets,
-                clicked,
+                &mut ui_out,
             );
+            widgets.extend(ui_out.widgets);
+            clicked.extend(ui_out.actions);
         });
         let mut hits = widgets
             .iter()
@@ -1179,10 +1376,61 @@ mod tests {
     }
 
     #[test]
+    fn multi_page_dots_sit_below_the_grid_without_covering_app_labels() {
+        let state = LaunchpadState {
+            width: HashF32(640.0),
+            height: HashF32(480.0),
+            density: Density::Comfortable,
+            apps: (0..40).map(|index| app(&format!("app.{index}"))).collect(),
+            apps_revision: 0,
+            query: String::new(),
+            page: 0,
+            context_app: None,
+            focus_search: false,
+        };
+        let theme = Theme::resolve(&Default::default(), true);
+        let constraint = Vec2::new(state.width.0, state.height.0);
+        let (out, _) = crate::test_util::run_ui_frame_full(
+            constraint,
+            state.density,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| {
+                let mut drag = LaunchpadDrag::default();
+                paint_launchpad(ui, &state, state.density, theme, &mut drag, out);
+            },
+        );
+        crate::test_util::assert_layout_invariants(&out, constraint);
+        let apps = out
+            .widgets
+            .iter()
+            .filter(|widget| matches!(widget.action, UiAction::LaunchApp(_)))
+            .collect::<Vec<_>>();
+        let dots = out
+            .widgets
+            .iter()
+            .filter(|widget| widget.action_label == "launchpad.page")
+            .collect::<Vec<_>>();
+        assert!(dots.len() > 1, "expected a second page");
+        let labels_bottom = apps
+            .iter()
+            .map(|widget| widget.rect.bottom())
+            .fold(0.0, f32::max);
+        let dots_top = dots
+            .iter()
+            .map(|widget| widget.rect.top())
+            .fold(f32::MAX, f32::min);
+        assert!(
+            labels_bottom <= dots_top,
+            "app labels end at {labels_bottom}, dots start at {dots_top}"
+        );
+    }
+
+    #[test]
     fn page_dots_do_not_register_a_second_overlay_rect() {
         let state = LaunchpadState {
-            width: 1333.0,
-            height: 800.0,
+            width: HashF32(1333.0),
+            height: HashF32(800.0),
             density: Density::Comfortable,
             apps: (0..40).map(|index| app(&format!("neko.{index}"))).collect(),
             apps_revision: 0,
@@ -1193,15 +1441,17 @@ mod tests {
         };
         let mut drag = LaunchpadDrag::default();
         let (widgets, _) = crate::run_ui_frame(1333.0, 800.0, |ui, widgets, clicked| {
+            let mut ui_out = crate::UiOutput::default();
             paint_launchpad(
                 ui,
                 &state,
                 state.density,
                 Theme::resolve(&Default::default(), true),
                 &mut drag,
-                widgets,
-                clicked,
+                &mut ui_out,
             );
+            widgets.extend(ui_out.widgets);
+            clicked.extend(ui_out.actions);
         });
         assert!(
             widgets

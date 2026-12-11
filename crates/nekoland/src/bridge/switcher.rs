@@ -1,6 +1,5 @@
 use super::*;
-use nekoland_ui::{SwitcherCardMetrics, SwitcherEntry, SwitcherView};
-use std::hash::{Hash, Hasher};
+use nekoland_ui::{SwitcherEntry, SwitcherView};
 
 pub(super) struct SwitcherFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -46,9 +45,6 @@ pub(super) fn build_switcher(
                 })
                 .map(|(_, surface)| surface.clone())
         })?;
-    let width = surface.rect.width as f32;
-    let view_height = surface.rect.height as f32;
-    let layout = SwitcherCardMetrics::for_size(width, view_height, windows.len());
     let mut entries = Vec::with_capacity(windows.len());
     for window in windows {
         let info = state
@@ -65,27 +61,29 @@ pub(super) fn build_switcher(
                 info.title
             },
             app_id: info.app_id,
-            thumbnail: Some(egui::Rect::from_min_size(
-                egui::pos2(10.0, 10.0),
-                egui::vec2(
-                    (layout.card_width - 20.0).max(1.0),
-                    ((view_height - 16.0) * 0.62 - 20.0).max(1.0),
-                ),
-            )),
             icon: info.icon,
             icon_path: super::icon::window_icon_path(state, window),
         });
     }
     let view = SwitcherView {
-        width: surface.rect.width as f32,
-        height: surface.rect.height as f32,
+        width: nekoland_ui::HashF32(surface.rect.width as f32),
+        height: nekoland_ui::HashF32(surface.rect.height as f32),
         density: surface.density,
         selected: switcher.selected,
         entries,
     };
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    let hash = hasher.finish();
+    let ui = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.clone())
+        .unwrap_or_default();
+    let hash = super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view: &view,
+        scale_bits: scale.to_bits(),
+        dark_bar: true,
+        style: super::ui_pipeline::UiStyleKey::new(&ui),
+    });
     let entity = {
         let Nekoland {
             shell,
@@ -111,22 +109,21 @@ pub(super) fn build_switcher(
         surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
     });
     if needs_ui {
-        let theme = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ShellConfig>()
-            .map(|config| nekoland_ui::Theme::resolve_ui(&config.0.ui, true))
-            .unwrap_or_else(|| nekoland_ui::Theme::resolve(&Default::default(), true));
+        let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
         refresh_switcher(state, output, entity, &view, theme, hash, scale);
     }
-    Some(switcher_frame(state, output, entity, &view, scale))
+    let slots = state
+        .ui
+        .surface(entity)
+        .map_or_else(Vec::new, |surface| surface.rendered.slots.clone());
+    Some(switcher_frame(state, output, entity, &slots, scale))
 }
 
 fn switcher_frame(
     state: &mut Nekoland,
     output: Entity,
     entity: Entity,
-    view: &SwitcherView,
+    slots: &[nekoland_ui::SwitcherSlot],
     scale: f64,
 ) -> SwitcherFrame {
     let Some(main) = switcher_elements(state, entity, scale) else {
@@ -134,8 +131,8 @@ fn switcher_frame(
             elements: Vec::new(),
         };
     };
-    let mut elements = switcher_previews(state, output, view, scale);
-    elements.extend(switcher_icons(state, output, view, scale));
+    let mut elements = switcher_previews(state, output, slots, scale);
+    elements.extend(switcher_icons(state, output, slots, scale));
     elements.extend(main.elements);
     SwitcherFrame { elements }
 }
@@ -143,7 +140,7 @@ fn switcher_frame(
 fn switcher_icons(
     state: &mut Nekoland,
     output: Entity,
-    view: &SwitcherView,
+    slots: &[nekoland_ui::SwitcherSlot],
     scale: f64,
 ) -> Vec<NekoElement> {
     let Some((entity, surface)) = state
@@ -165,10 +162,9 @@ fn switcher_icons(
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let origin = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
     let composite_scale = f64::from(composite.scale.0).max(1e-4);
-    let layout = SwitcherCardMetrics::of(view);
     let mut elements = Vec::new();
-    for (index, entry) in view.entries.iter().enumerate() {
-        let icon = layout.icon(index);
+    for slot in slots {
+        let icon = slot.icon;
         let target_size = ShellSize::new(f64::from(icon.width()), f64::from(icon.height()));
         let dest = ShellRect::new(
             origin.x + f64::from(icon.min.x) * composite_scale,
@@ -176,28 +172,28 @@ fn switcher_icons(
             target_size.width * composite_scale,
             target_size.height * composite_scale,
         );
-        if let Some(window_icon) = super::icon::window_icon(state, entry.window) {
+        if let Some(window_icon) = super::icon::window_icon(state, slot.window) {
             elements.push(super::icon::texture_element(
                 state,
                 &window_icon,
-                Some((entry.window, crate::ui_runtime::InstanceSlot::SwitcherIcon)),
+                Some((slot.window, crate::ui_runtime::InstanceSlot::SwitcherIcon)),
                 dest,
                 scale,
                 composite.opacity.0,
             ));
             continue;
         }
-        let Some(path) = &entry.icon_path else {
+        let Some(path) = super::icon::window_icon_path(state, slot.window) else {
             continue;
         };
         if let Some(element) = super::icon_element(
             state,
-            path,
+            &path,
             target_size,
             dest,
             scale,
             composite.opacity.0,
-            Some((entry.window, crate::ui_runtime::InstanceSlot::SwitcherIcon)),
+            Some((slot.window, crate::ui_runtime::InstanceSlot::SwitcherIcon)),
         ) {
             elements.push(element);
         }
@@ -214,71 +210,27 @@ fn refresh_switcher(
     hash: u64,
     scale: f64,
 ) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
     let density = view.density;
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(theme, density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::Switcher,
     };
-    let (mut layout, actions) =
-        ui_output.switcher(key, view, density, theme, scale as f32, &mut events);
-    let repaint_delay = layout.repaint_delay;
-    let paint_us = {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        match runtime.ui.paint_surface(
-            backend.renderer(),
+    let result = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "switcher render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        }
-    };
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
+            key,
+            constraint: view.size(),
+            density,
+            theme,
+            scale,
+            hash,
+            label: "switcher",
+        },
+        |ui, _icons, out| nekoland_ui::paint_switcher(ui, view, theme, out),
+    );
+    let _ = result;
 }
 
 fn switcher_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<SwitcherFrame> {
@@ -304,7 +256,7 @@ fn switcher_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option
 fn switcher_previews(
     state: &mut Nekoland,
     output: Entity,
-    view: &SwitcherView,
+    slots: &[nekoland_ui::SwitcherSlot],
     scale: f64,
 ) -> Vec<NekoElement> {
     let mut elements = Vec::new();
@@ -332,16 +284,15 @@ fn switcher_previews(
     };
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), surface_entity);
     let origin = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
-    for (index, entry) in view.entries.iter().enumerate() {
-        let Some(handle) = state.handles.windows.get(&entry.window).cloned() else {
+    for slot in slots {
+        let Some(handle) = state.handles.windows.get(&slot.window).cloned() else {
             continue;
         };
         let geometry = handle.geometry();
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             continue;
         }
-        let layout = SwitcherCardMetrics::of(view);
-        let preview = entry.thumbnail_rect(layout, index);
+        let preview = slot.thumbnail;
         let preview = ShellRect::new(
             origin.x + f64::from(preview.min.x),
             origin.y + f64::from(preview.min.y),
