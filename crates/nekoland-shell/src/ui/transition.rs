@@ -235,19 +235,16 @@ pub fn advance_ui_transitions(
 ) {
     for (surface, mut transition, mut offset, mut opacity, mut scale) in &mut surfaces {
         let mut queue = false;
-        if transition.driver.is_animating() {
-            let sample = clock.next_present(surface.output).max(clock.now);
-            let dt = sample.saturating_sub(transition.last_sample).as_secs_f64();
-            let mut next = *transition;
-            let delta = if next.kind == TransitionKind::Fade {
-                dt
-            } else {
-                dt.min(0.1)
-            };
-            queue = next.driver.step(delta) && dt > 0.0;
-            next.last_sample = next.last_sample.max(sample);
-            transition.set_if_neq(next);
+        let sample = clock.next_present(surface.output).max(clock.now);
+        let dt = sample.saturating_sub(transition.last_sample).as_secs_f64();
+        let mut next = *transition;
+        if next.kind == TransitionKind::Fade {
+            queue = next.driver.step(dt) && dt > 0.0;
+        } else if dt > 0.0 {
+            queue = next.driver.step(dt.min(0.1));
         }
+        next.last_sample = next.last_sample.max(sample);
+        transition.set_if_neq(next);
         let pose = transition
             .kind
             .compose(surface, transition.driver.position());
@@ -326,5 +323,84 @@ pub fn animate_thumbnails(
         } else {
             commands.entity(window).insert(next);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::system::RunSystemOnce;
+
+    #[test]
+    fn each_output_advances_only_its_own_transition_and_redraw() {
+        let mut world = World::new();
+        world.init_resource::<RedrawRequest>();
+        world.init_resource::<FrameClock>();
+        let first = world.spawn_empty().id();
+        let second = world.spawn_empty().id();
+        let now = Duration::from_secs(1);
+        world.resource_mut::<FrameClock>().now = now;
+        let mut transition = UiTransition::new(
+            TransitionKind::SlideDown,
+            false,
+            now,
+            SpringConfig::default(),
+        );
+        transition.last_sample = now;
+        transition.driver = MotionDriver::spring(0.0, SpringConfig::default());
+        transition
+            .driver
+            .release_discrete(1.0, SpringConfig::default());
+        let first_entity = world
+            .spawn((
+                UiSurface {
+                    output: first,
+                    kind: SurfaceKind::ControlCenter,
+                    rect: crate::geometry::Rect::new(0.0, 0.0, 320.0, 200.0),
+                    density: Density::Compact,
+                    opened_by: InputKind::Touch,
+                },
+                transition,
+                UiOffset::default(),
+                UiOpacity::default(),
+                UiScale::default(),
+            ))
+            .id();
+        let second_entity = world
+            .spawn((
+                UiSurface {
+                    output: second,
+                    kind: SurfaceKind::ControlCenter,
+                    rect: crate::geometry::Rect::new(0.0, 0.0, 320.0, 200.0),
+                    density: Density::Compact,
+                    opened_by: InputKind::Touch,
+                },
+                transition,
+                UiOffset::default(),
+                UiOpacity::default(),
+                UiScale::default(),
+            ))
+            .id();
+        world
+            .resource_mut::<FrameClock>()
+            .set_next_present(first, now + Duration::from_millis(16));
+        world
+            .resource_mut::<FrameClock>()
+            .set_next_present(second, now + Duration::from_millis(8));
+        world.run_system_once(advance_ui_transitions).unwrap();
+        let first_position = world
+            .get::<UiTransition>(first_entity)
+            .unwrap()
+            .driver
+            .position();
+        let second_position = world
+            .get::<UiTransition>(second_entity)
+            .unwrap()
+            .driver
+            .position();
+        assert!(first_position > second_position);
+        let redraw = world.resource::<RedrawRequest>();
+        assert!(redraw.0.contains(&first));
+        assert!(redraw.0.contains(&second));
     }
 }
