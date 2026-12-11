@@ -116,6 +116,77 @@ impl OutputUi {
         &self.ctx
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_surface(
+        &mut self,
+        key: SurfaceKey,
+        constraint: Vec2,
+        density: Density,
+        theme: nekoland_ui::Theme,
+        scale: f32,
+        events: &mut Vec<egui::Event>,
+        mut paint: impl FnMut(&mut egui::Ui, &mut nekoland_ui::IconCache, &mut nekoland_ui::UiOutput),
+    ) -> (PaintResult, nekoland_ui::UiOutput) {
+        self.set_theme(theme, density);
+        let viewport = self.viewport_id_for(key);
+        let mut raw = RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, constraint)),
+            time: Some(self.time),
+            predicted_dt: 1.0 / 60.0,
+            focused: true,
+            events: std::mem::take(events),
+            max_texture_side: Some(self.max_texture_side),
+            ..Default::default()
+        };
+        raw.viewports.insert(
+            viewport,
+            ViewportInfo {
+                native_pixels_per_point: Some(scale.max(0.1)),
+                inner_rect: Some(Rect::from_min_size(Pos2::ZERO, constraint)),
+                ..Default::default()
+            },
+        );
+        let mut icons = std::mem::take(&mut self.icons);
+        let mut out = nekoland_ui::UiOutput::default();
+        let full = self.ctx.run_ui(raw, |ui| {
+            out.clear();
+            paint(ui, &mut icons, &mut out);
+        });
+        self.icons = icons;
+        #[cfg(test)]
+        {
+            self.last_viewport_count = full.viewport_output.len();
+        }
+        let repaint_delay = full
+            .viewport_output
+            .get(&viewport)
+            .map_or(Duration::MAX, |output| output.repaint_delay);
+        let actual_size = if out.content_rect.is_positive()
+            && out.content_rect.width() > 0.0
+            && out.content_rect.height() > 0.0
+        {
+            out.content_rect.size()
+        } else {
+            constraint
+        };
+        let pixels = (
+            (actual_size.x * full.pixels_per_point).ceil().max(1.0) as u32,
+            (actual_size.y * full.pixels_per_point).ceil().max(1.0) as u32,
+        );
+        let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
+        let paint = PaintResult {
+            rect: Rect::from_min_size(Pos2::ZERO, actual_size),
+            pixels,
+            pixels_per_point: full.pixels_per_point,
+            primitives,
+            textures_delta: full.textures_delta,
+            repaint_delay,
+            widgets: out.widgets.clone(),
+        };
+        (paint, out)
+    }
+
     pub fn painter_mut(&mut self) -> &mut UiPainter {
         self.painter.as_mut().expect("output has an egui painter")
     }
@@ -224,7 +295,7 @@ impl OutputUi {
         scale: f32,
         events: &mut Vec<egui::Event>,
         track_hover: bool,
-        paint: impl FnMut(
+        mut paint: impl FnMut(
             &mut egui::Ui,
             Density,
             nekoland_ui::Theme,
@@ -234,17 +305,26 @@ impl OutputUi {
             bool,
         ),
     ) -> (PaintResult, Vec<UiAction>) {
-        let viewport = self.viewport_id_for(key);
-        self.run_at(
-            viewport,
+        let (layout, out) = self.run_surface(
+            key,
             size,
             density,
             theme,
             scale,
             events,
-            track_hover,
-            paint,
-        )
+            |ui, icons, out| {
+                paint(
+                    ui,
+                    density,
+                    theme,
+                    &mut out.widgets,
+                    &mut out.actions,
+                    icons,
+                    track_hover,
+                );
+            },
+        );
+        (layout, out.actions)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -663,6 +743,7 @@ impl OutputUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nekoland_shell::UiAction;
     use nekoland_shell::ui::SurfaceKind;
 
     #[test]
@@ -675,16 +756,17 @@ mod tests {
         let mut first_rect = None;
         for scale in [1.0, 1.5] {
             let mut events = Vec::new();
-            let (mut paint, _) = output.run_at(
-                ViewportId::from_hash_of(key),
+            let (mut paint, _) = output.run_surface(
+                key,
                 Vec2::new(320.0, 28.0),
                 Density::Comfortable,
                 nekoland_ui::Theme::resolve(&Default::default(), true),
                 scale,
                 &mut events,
-                false,
-                |ui, _, _, _, _, _, _| {
+                |ui, _icons, out| {
                     first_rect = Some(ui.available_rect_before_wrap());
+                    out.content_rect =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(320.0, 28.0));
                 },
             );
             paint.textures_delta.clear();
@@ -712,15 +794,14 @@ mod tests {
             kind: SurfaceKind::TopBar,
         };
         let mut events = Vec::new();
-        let (paint, actions) = output.run_at(
-            ViewportId::from_hash_of(key),
+        let (paint, ui_out) = output.run_surface(
+            key,
             Vec2::new(320.0, 28.0),
             Density::Comfortable,
             nekoland_ui::Theme::resolve(&Default::default(), true),
             1.0,
             &mut events,
-            false,
-            |ui, _, _, widgets, clicked, _, _| {
+            |ui, _icons, out| {
                 let rect =
                     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 28.0));
                 ui.interact(
@@ -728,14 +809,14 @@ mod tests {
                     egui::Id::unique("discard-widget"),
                     egui::Sense::click(),
                 );
-                widgets.push(nekoland_ui::Widget {
+                out.register(nekoland_ui::Widget {
                     action: UiAction::ToggleWifi,
                     action_label: "discard",
                     text: "discard".to_owned(),
                     rect,
                     icon_rect: None,
                 });
-                clicked.push(UiAction::ToggleWifi);
+                out.actions.push(UiAction::ToggleWifi);
                 ui.ctx().request_discard("multi-pass regression");
             },
         );
@@ -747,7 +828,7 @@ mod tests {
             "widget registry was duplicated across passes"
         );
         assert_eq!(
-            actions,
+            ui_out.actions,
             vec![UiAction::ToggleWifi],
             "actions were duplicated across passes"
         );
@@ -761,8 +842,8 @@ mod tests {
             output: nekoland_shell::bevy_ecs::prelude::Entity::PLACEHOLDER,
             kind: SurfaceKind::TopBar,
         };
-        let (mut paint, _) = output.run_at(
-            ViewportId::from_hash_of(key),
+        let (mut paint, _) = output.run_surface(
+            key,
             Vec2::new(320.0, 28.0),
             Density::Comfortable,
             nekoland_ui::Theme::resolve(
@@ -777,8 +858,10 @@ mod tests {
             ),
             1.0,
             &mut events,
-            false,
-            |_, _, _, _, _, _, _| {},
+            |_, _, out| {
+                out.content_rect =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(320.0, 28.0));
+            },
         );
         paint.textures_delta.clear();
         assert_eq!(output.ctx.theme(), egui::Theme::Light);
