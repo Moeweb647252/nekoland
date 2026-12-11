@@ -116,7 +116,10 @@ pub(crate) use debug_runtime::DebugRuntime;
 use frame::{visible_layers, visible_windows, window_content_offset, window_intersects_output};
 use gesture::note_window_interaction;
 pub(crate) use gesture::{focus_under, tablet_focus_under};
-pub(crate) use gesture::{pointer_click_from_touchpad, pointer_motion_from_touchpad};
+pub(crate) use gesture::{
+    pointer_axis_from_touchpad, pointer_button_from_touchpad, pointer_click_from_touchpad,
+    pointer_motion_from_touchpad,
+};
 use icon::icon_element;
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{

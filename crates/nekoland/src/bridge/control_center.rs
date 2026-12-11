@@ -38,6 +38,7 @@ struct ControlCenterHashKey<'a> {
     rotation_locked: bool,
     touchscreen: bool,
     osk_mode: nekoland_shell::config::OskMode,
+    touch_mode: nekoland_shell::components::TouchMode,
     virtual_pad_enabled: bool,
     password: &'a str,
     focus: usize,
@@ -64,6 +65,7 @@ impl Hash for ControlCenterHashKey<'_> {
         self.rotation_locked.hash(state);
         self.touchscreen.hash(state);
         self.osk_mode.hash(state);
+        self.touch_mode.hash(state);
         self.virtual_pad_enabled.hash(state);
         self.password.hash(state);
         self.focus.hash(state);
@@ -202,6 +204,7 @@ fn control_center_hash(
             rotation_locked: view.rotation_locked,
             touchscreen: view.touchscreen,
             osk_mode: view.osk_mode,
+            touch_mode: view.touch_mode,
             virtual_pad_enabled: view.virtual_pad_enabled,
             password: &view.password,
             focus: view.focus,
@@ -291,6 +294,9 @@ fn control_center_view(
     let virtual_pad_enabled = world
         .get_resource::<nekoland_shell::virtual_pad::VirtualPad>()
         .is_some_and(|pad| pad.enabled);
+    let touch_mode = world
+        .get_resource::<InputDevices>()
+        .map_or(TouchMode::default(), |devices| devices.touch_mode);
     let (password_ssid, password) = network_password_field(world);
     let draft = world
         .get_resource::<nekoland_shell::ui::UiPasswordDraft>()
@@ -308,6 +314,7 @@ fn control_center_view(
         rotation_locked: rotation.locked,
         touchscreen,
         osk_mode,
+        touch_mode,
         virtual_pad_enabled,
         password_ssid,
         password: draft.unwrap_or(password),

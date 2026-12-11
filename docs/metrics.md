@@ -1118,6 +1118,98 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+- 首版部署：aarch64 `dist` `14,438,624` bytes，sha256
+  `97cf3a85404579da896d9170941dfa26db728f0cd8cfceb86b8f5d6413790e5a`，
+  当时真机 `MainPID=5607`。该版在整屏模式下仍会因触控板点击使用旧
+  指针位置而出现“改模式的那次触摸顺带点击面板”的歧义，已在最终版
+  修正为先初始化指针、再按当前指针位置点击。
+- 整屏模式的归属语义按实现收口：除电源对话框、overlay、OSK 和
+  VirtualPad 外，控制中心、菜单、通知中心等内置界面也不直接接收触摸；
+  它们由触控板指针操作。按住触摸不会关闭面板，松手后的触控板点击
+  按当前指针位置生效。spec 05 §3 已同步。
+- 手势区归属修正：整屏模式下顶边、底边和右边缘也归触控板，不再触发
+  控制中心/Launchpad/通知中心的边缘手势；这与“除 VP/OSK 外整屏触控板”
+  的字面要求一致。`touchpad_mode_owns_window_touches_but_keeps_osk_and_pad`
+  同时断言顶部和底部手势条都返回 `Stage`。
+- 最终源码（含指针初始化和测试补强）重新交叉编译，aarch64 `dist`
+  `14,438,624` bytes，sha256
+  `20a93e0356cb918cfc034195e2d99a96dec6b3de5e0c49e000f6bd88e6b528e7`；
+  已安装到 `yunluo` 的 `/usr/bin/nekoland`，服务重启后
+  `MainPID=6319`，`/proc/6319/exe` 与安装文件哈希一致，服务
+  `active (running)`。
+- 部署后真机复验（PID `6319`）：控制中心点“触控 窗口原生”后
+  `touch_mode=touchpad`、指针输出仍为 `DSI-1`；整屏模式下按住面板内
+  触摸时面板保持打开；背景拖动后指针仍在 `DSI-1`；用触控板指针点回后
+  恢复 `mixed` 并关闭面板。截图 `/tmp/neko-cc-touchpad.png`。
+- 内置界面与背景触控板的指针归属统一：`touch_owner` 与 `pointer_owner`
+  共用 `touch_on_stage_content`，控制中心、通知中心等正在关闭的弹出层
+  不再吞掉面板外的指针。整屏模式下 `touch_on_popup(..., true)` 只认
+  `open`，不把退场进度当成仍可交互。
+- 回归：`closing_control_center_does_not_own_pointer_outside_its_panel`
+  覆盖点击立刻透传给下方。
+
+### VirtualPad 与背景触控板的菜单操作 — 2026-12-12
+
+- 现象：用背景模拟触控板点开左上角系统菜单，松手后再次落指，菜单和
+  光标一起消失。
+- 根因：触摸命中先于背景触控板；弹出层外的新触点被判为 `Dismiss`，
+  bridge 又按“非背景触摸”隐藏光标。菜单由指针打开时，空白画布的
+  下一次落指应继续归触控板，而不是直接关闭弹出层。
+- 修复：`touch_owner` 在弹出层外命中时，只有 `opened_by == Pointer`、
+  且落点没有命中舞台内容（Launchpad、顶栏、窗口列表、layer、窗口等）
+  才把触点继续交给 `Stage`；落在面板外窗口或顶栏上仍按原规则关闭。
+- 回归：`background_touchpad_operates_the_system_menu_after_lifting`
+  先由背景触控板点开系统菜单，松手后再落指、移动选中 Launchpad 并轻点。
+  修复前第二次 `Down` 即失败；修复后通过，截图
+  `target/test-artifacts/touchpad-system-menu.png`。
+- 复测：`cargo clippy --workspace --all-targets -- -D warnings` 和串行
+  `cargo test --workspace -- --test-threads=1` 通过（621 项）；两个修复文件
+  的 `rustfmt --check` 和 `git diff --check` 通过。
+- 部署：沿用原 TTY 后端的 aarch64 `dist` 临时源码树构建，产物
+  `14,438,624` bytes，sha256
+  `51114e871286f62d524e4e28fd9361f7659c749a69905c3e2a23ee8af8cc8286`；
+  已原子替换 `yunluo` 的 `/usr/bin/nekoland`，服务重启后
+  `MainPID=1622`，`/proc/1622/exe` 哈希一致，DSI-1 IPC 正常。
+- 真机复验（PID `1622`）：背景触控板点开系统菜单后，第二次落指菜单
+  仍在、光标可见，移动后选中 Launchpad，轻点打开；截图
+  `target/test-artifacts/tablet-touchpad-system-menu.png`。
+  同时复测整屏触控板的长按右键、双指轻点右键、双指滚动、双击拖拽，
+  以及控制中心切到整屏再切回窗口原生；切回后窗口收到原生 `wl_touch`。
+
+## 整屏触控板模式 — 2026-12-11
+
+- 控制中心新增“触控 窗口原生 / 触控 整屏触控板”模块；切换状态放在
+  `InputDevices.touch_mode`（`Mixed` 默认、`Touchpad` 整屏）。有触摸屏时显示。
+- 门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets --
+  -D warnings`、`cargo test --workspace` 全绿。
+- 定向测试：`touchpad_mode_owns_window_touches_but_keeps_osk_and_pad`、
+  `screen_touchpad_long_press_fires_once_at_450_ms`、
+  `screen_touchpad_two_finger_tap_consumes_the_remaining_contact`、
+  `screen_touchpad_scroll_respects_contact_order_within_an_update`、
+  `screen_touchpad_double_tap_drag_releases_on_up_or_cancel`、
+  `closing_control_center_does_not_own_pointer_outside_its_panel`、
+  `control_center_switches_whole_screen_touchpad_mode`、
+  `compositor_background_keeps_cursor_and_acts_as_touchpad` 通过。
+- 截图：`target/test-artifacts/control-center-touch-mode.png`，控制中心主页面
+  只有一个触摸模式模块，开关状态与 `dump.input.touch_mode` 一致。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+### 部署尝试 — 2026-12-11
+
+- aarch64 `dist` 重新构建通过：
+  `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+  PKG_CONFIG_ALLOW_CROSS=1
+  PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig
+  cargo build -p nekoland --profile dist --target aarch64-unknown-linux-gnu`。
+  产物 `14,373,040` bytes，sha256
+  `239d9a30aac107cfbdb07254fa9c827a4f017e6cb071123b78ecd81ab9f59229`。
+- 当时真机停在 Android 16（ADB `10.2.0.6:5555`，`ro.product.device=corot`，
+  槽位 `_a`，`sys.boot_completed=1`）。Debian 的 `10.2.0.9:22` ping 和
+  SSH 均超时，这次产物当时未部署。设备切回 Debian 后重建并部署了包含
+  Launchpad 和 OSD 拉伸修复的版本，见本文「egui 重构 E-16」。
+
 
 ## 性能 P-21 — 2026-12-10
 

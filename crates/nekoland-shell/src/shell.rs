@@ -620,20 +620,24 @@ impl Shell {
         let Some(mode) = world.get::<OutputMode>(output) else {
             return TouchOwner::Client;
         };
-        let osk_pressed = world
-            .get_resource::<crate::osk::Osk>()
-            .map(|osk| {
-                osk.touches
-                    .values()
-                    .filter(|touch| touch.output == output)
-                    .count()
-            })
-            .unwrap_or(0);
-        let pad_pressed = world
-            .get_resource::<crate::virtual_pad::VirtualPad>()
-            .map(|pad| pad.active_touch_count(output))
-            .unwrap_or(0);
-        let pressed = pressed.saturating_sub(osk_pressed + pad_pressed);
+        let whole_screen_touchpad = world
+            .get_resource::<InputDevices>()
+            .is_some_and(|devices| devices.touch_mode == TouchMode::Touchpad);
+        let pressed = pressed.saturating_sub(
+            world
+                .get_resource::<crate::osk::Osk>()
+                .map(|osk| {
+                    osk.touches
+                        .values()
+                        .filter(|touch| touch.output == output)
+                        .count()
+                })
+                .unwrap_or(0)
+                + world
+                    .get_resource::<crate::virtual_pad::VirtualPad>()
+                    .map(|pad| pad.active_touch_count(output))
+                    .unwrap_or(0),
+        );
         let display = mode.logical_size();
         if point.x < 0.0 || point.y < 0.0 || point.x >= display.width || point.y >= display.height {
             return TouchOwner::Client;
@@ -653,6 +657,15 @@ impl Shell {
         if touch_on_virtual_pad(world, output, display, point) {
             return TouchOwner::VirtualPad;
         }
+        if whole_screen_touchpad {
+            if touch_on_layer(world, output, point, LayerLevel::Overlay) {
+                return TouchOwner::Client;
+            }
+            if touch_on_osk(world, display, point) {
+                return TouchOwner::Osk;
+            }
+            return TouchOwner::Stage;
+        }
         if touch_is_shell_busy(world, output) {
             return TouchOwner::Gesture;
         }
@@ -668,39 +681,18 @@ impl Shell {
         if pressed >= 2 {
             return TouchOwner::TakeOver;
         }
-        if let Some(entity) = touch_on_popup(world, output, point) {
-            return entity;
+        match touch_on_popup(world, output, point, false) {
+            Some(TouchOwner::Dismiss(entity))
+                if world
+                    .get::<crate::ui::UiSurface>(entity)
+                    .is_some_and(|surface| surface.opened_by == crate::ui::InputKind::Pointer)
+                    && touch_on_stage_content(world, output, point).is_none() =>
+            {
+                TouchOwner::Stage
+            }
+            Some(owner) => owner,
+            None => touch_on_stage_content(world, output, point).unwrap_or(TouchOwner::Stage),
         }
-        if let Some(entity) = touch_on_launchpad(world, output, point) {
-            return entity;
-        }
-        if let Some(entity) = touch_on_top_band(world, output, point) {
-            return TouchOwner::Ui(entity);
-        }
-        if let Some(entity) = touch_on_window_list(world, output, point) {
-            return entity;
-        }
-        if touch_on_layer(world, output, point, LayerLevel::Top) {
-            return TouchOwner::Client;
-        }
-        if stage_is_overview(world, output) {
-            return TouchOwner::Stage;
-        }
-        if let Some(entity) = touch_on_ui_surface(world, output, point) {
-            return TouchOwner::Ui(entity);
-        }
-        if touch_on_divider(world, output, point) {
-            return TouchOwner::Stage;
-        }
-        if let Some(owner) = touch_on_window(world, output, point) {
-            return owner;
-        }
-        if touch_on_layer(world, output, point, LayerLevel::Bottom)
-            || touch_on_layer(world, output, point, LayerLevel::Background)
-        {
-            return TouchOwner::Client;
-        }
-        TouchOwner::Stage
     }
 
     /// Mapped windows on one output in paint order: roots first by
@@ -750,39 +742,10 @@ impl Shell {
         if touch_on_osk(world, display, point) {
             return TouchOwner::Osk;
         }
-        if let Some(entity) = touch_on_popup(world, output, point) {
+        if let Some(entity) = touch_on_popup(world, output, point, true) {
             return entity;
         }
-        if let Some(entity) = touch_on_launchpad(world, output, point) {
-            return entity;
-        }
-        if let Some(entity) = touch_on_top_band(world, output, point) {
-            return TouchOwner::Ui(entity);
-        }
-        if let Some(entity) = touch_on_window_list(world, output, point) {
-            return entity;
-        }
-        if touch_on_layer(world, output, point, LayerLevel::Top) {
-            return TouchOwner::Client;
-        }
-        if stage_is_overview(world, output) {
-            return TouchOwner::Stage;
-        }
-        if let Some(entity) = touch_on_ui_surface(world, output, point) {
-            return TouchOwner::Ui(entity);
-        }
-        if touch_on_divider(world, output, point) {
-            return TouchOwner::Stage;
-        }
-        if let Some(owner) = touch_on_window(world, output, point) {
-            return owner;
-        }
-        if touch_on_layer(world, output, point, LayerLevel::Bottom)
-            || touch_on_layer(world, output, point, LayerLevel::Background)
-        {
-            return TouchOwner::Client;
-        }
-        TouchOwner::Stage
+        touch_on_stage_content(world, output, point).unwrap_or(TouchOwner::Stage)
     }
 
     pub fn key_owner(&self, keysym: u32, mods: KeyModifiers) -> KeyOwner {
@@ -959,7 +922,7 @@ fn touch_on_virtual_pad(world: &World, output: Entity, display: Size, point: Poi
         return false;
     }
     if matches!(
-        touch_on_popup(world, output, point),
+        touch_on_popup(world, output, point, false),
         Some(TouchOwner::Ui(_))
     ) {
         return false;
@@ -1050,7 +1013,12 @@ fn touch_on_power_dialog(
     }
 }
 
-fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+fn touch_on_popup(
+    world: &World,
+    output: Entity,
+    point: Point,
+    pointer: bool,
+) -> Option<TouchOwner> {
     let mut candidates: Vec<(u32, Entity)> = Vec::new();
     if let Some(kind) = world
         .get_resource::<crate::ui::TopBarMenu>()
@@ -1062,7 +1030,7 @@ fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOw
     }
     if world
         .get_resource::<crate::ControlCenter>()
-        .is_some_and(|panel| panel.open || panel.progress > 0.0)
+        .is_some_and(|panel| panel.open || (!pointer && panel.progress > 0.0))
         && let Some(entity) =
             ui_surface_on_output(world, output, crate::ui::SurfaceKind::ControlCenter)
     {
@@ -1070,7 +1038,7 @@ fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOw
     }
     if world
         .get_resource::<crate::system::NotificationPanel>()
-        .is_some_and(|panel| panel.open || panel.progress > 0.0)
+        .is_some_and(|panel| panel.open || (!pointer && panel.progress > 0.0))
         && let Some(entity) =
             ui_surface_on_output(world, output, crate::ui::SurfaceKind::NotificationCenter)
     {
@@ -1100,6 +1068,36 @@ fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOw
     } else {
         Some(TouchOwner::Dismiss(entity))
     }
+}
+
+fn touch_on_stage_content(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
+    if let Some(owner) = touch_on_launchpad(world, output, point) {
+        return Some(owner);
+    }
+    if let Some(entity) = touch_on_top_band(world, output, point) {
+        return Some(TouchOwner::Ui(entity));
+    }
+    if let Some(owner) = touch_on_window_list(world, output, point) {
+        return Some(owner);
+    }
+    if touch_on_layer(world, output, point, LayerLevel::Top) {
+        return Some(TouchOwner::Client);
+    }
+    if stage_is_overview(world, output) {
+        return Some(TouchOwner::Stage);
+    }
+    if let Some(entity) = touch_on_ui_surface(world, output, point) {
+        return Some(TouchOwner::Ui(entity));
+    }
+    if touch_on_divider(world, output, point) {
+        return Some(TouchOwner::Stage);
+    }
+    if let Some(owner) = touch_on_window(world, output, point) {
+        return Some(owner);
+    }
+    (touch_on_layer(world, output, point, LayerLevel::Bottom)
+        || touch_on_layer(world, output, point, LayerLevel::Background))
+    .then_some(TouchOwner::Client)
 }
 
 fn touch_on_launchpad(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
@@ -1964,6 +1962,98 @@ mod tests {
         assert_eq!(
             shell.touch_owner(output, Point::new(700.0, 500.0), 0),
             TouchOwner::Stage
+        );
+    }
+
+    #[test]
+    fn touchpad_mode_owns_window_touches_but_keeps_osk_and_pad() {
+        let (mut shell, output) = output_shell();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<InputDevices>()
+            .touch_mode = TouchMode::Touchpad;
+        canvas_window(&mut shell, output, Rect::new(100.0, 100.0, 200.0, 200.0));
+        assert_eq!(
+            shell.touch_owner(output, Point::new(200.0, 200.0), 0),
+            TouchOwner::Stage
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(150.0, 101.0), 0),
+            TouchOwner::Stage
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(290.0, 101.0), 0),
+            TouchOwner::Stage
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 4.0), 0),
+            TouchOwner::Stage,
+            "the top gesture strip must also be touchpad input in whole-screen mode"
+        );
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 590.0), 0),
+            TouchOwner::Stage,
+            "the bottom gesture strip must also be touchpad input in whole-screen mode"
+        );
+
+        let mut osk = shell.app.world_mut().resource_mut::<crate::osk::Osk>();
+        osk.visible = true;
+        assert_eq!(
+            shell.touch_owner(output, Point::new(400.0, 560.0), 0),
+            TouchOwner::Osk
+        );
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::osk::Osk>()
+            .visible = false;
+
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::virtual_pad::VirtualPad>()
+            .set_enabled(true);
+        assert_eq!(
+            shell.touch_owner(output, Point::new(76.0, 492.0), 0),
+            TouchOwner::VirtualPad
+        );
+    }
+
+    #[test]
+    fn closing_control_center_does_not_own_pointer_outside_its_panel() {
+        let (mut shell, output, _entity) = with_ui_surface(crate::ui::SurfaceKind::ControlCenter);
+        shell
+            .app
+            .world_mut()
+            .entity_mut(_entity)
+            .insert(crate::ui::UiSurface {
+                output,
+                kind: crate::ui::SurfaceKind::ControlCenter,
+                rect: Rect::new(500.0, 40.0, 320.0, 300.0),
+                density: crate::ui::Density::Comfortable,
+                opened_by: InputKind::Keyboard,
+            });
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ControlCenter>()
+            .open = true;
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell.pointer_owner(output, Point::new(100.0, 300.0)),
+            TouchOwner::Dismiss(_entity),
+            "an open popup must dismiss on an outside pointer press"
+        );
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::ControlCenter>()
+            .open = false;
+        assert_eq!(
+            shell.pointer_owner(output, Point::new(100.0, 300.0)),
+            TouchOwner::Stage,
+            "a closing popup must not consume pointer input after it is dismissed"
         );
     }
 

@@ -54,6 +54,13 @@ impl ActiveOutput {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TouchMode {
+    #[default]
+    Mixed,
+    Touchpad,
+}
+
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputDevices {
     pub touchscreens: BTreeMap<String, Entity>,
@@ -62,6 +69,7 @@ pub struct InputDevices {
     pub tablet_tools: BTreeSet<String>,
     pub tablet_mode: bool,
     pub lid_closed: bool,
+    pub touch_mode: TouchMode,
 }
 
 impl InputDevices {

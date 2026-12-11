@@ -1,3 +1,5 @@
+use nekoland_shell::ops::Op::{PointerAxis, PointerButton, PointerClick, PointerMotion};
+
 use super::*;
 
 pub(crate) fn apply_update(state: &mut Nekoland) {
@@ -193,12 +195,14 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::GestureFinished(_) => {}
             nekoland_shell::ops::Op::GestureProgress(_progress) => {}
             nekoland_shell::ops::Op::ControlCenterProgress(_progress) => {}
-            nekoland_shell::ops::Op::PointerMotion { output, dx, dy } => {
-                crate::bridge::pointer_motion_from_touchpad(state, output, dx, dy);
-            }
-            nekoland_shell::ops::Op::PointerClick { output, x, y } => {
-                crate::bridge::pointer_click_from_touchpad(state, output, x, y);
-            }
+            PointerMotion { output, dx, dy } => pointer_motion_from_touchpad(state, output, dx, dy),
+            PointerClick { output, x, y } => pointer_click_from_touchpad(state, output, x, y),
+            PointerButton {
+                output,
+                button,
+                pressed,
+            } => pointer_button_from_touchpad(state, output, button, pressed),
+            PointerAxis { output, dx, dy } => pointer_axis_from_touchpad(state, output, dx, dy),
             _ => {}
         }
     }

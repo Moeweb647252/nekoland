@@ -433,6 +433,7 @@ pub enum UiAction {
     ToggleMute,
     ToggleDoNotDisturb,
     CycleOsk,
+    ToggleTouchMode,
     ToggleVirtualPad,
     NetworkPage,
     BluetoothPage,
@@ -1346,7 +1347,8 @@ fn apply_surface_diff(
     for (output, kind, rect, density, opened_by) in desired {
         if let Some(entity) = existing.remove(&(*output, *kind)) {
             if let Ok((_, mut surface, offset, opacity, scale)) = surfaces.get_mut(entity) {
-                let next_rect = if matches!(kind, SurfaceKind::Menu(_)) {
+                let next_rect = if matches!(kind, SurfaceKind::ControlCenter | SurfaceKind::Menu(_))
+                {
                     surface.rect
                 } else {
                     *rect

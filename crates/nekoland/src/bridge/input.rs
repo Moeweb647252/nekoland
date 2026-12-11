@@ -1,3 +1,5 @@
+use smithay::input::pointer::RelativeMotionEvent;
+
 use super::*;
 
 pub(crate) fn parse_bindings(config: &nekoland_config::Config) -> Vec<ParsedBinding> {
@@ -572,25 +574,31 @@ pub(crate) fn inject_pointer_motion(
     x: f64,
     y: f64,
 ) {
-    state.pointer_location = ShellPoint::new(x, y);
+    route_pointer_motion(state, pointer, output, ShellPoint::new(x, y), None);
+}
+
+pub(super) fn route_pointer_motion(
+    state: &mut Nekoland,
+    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
+    output: Entity,
+    point: ShellPoint,
+    relative: Option<(f64, f64)>,
+) {
+    state.pointer_location = point;
     state.pointer_output = Some(output);
-    state.shell.send(nekoland_shell::policy::PointerAt {
-        output,
-        pos: ShellPoint::new(x, y),
-    });
-    let point = ShellPoint::new(x, y);
+    state
+        .shell
+        .send(nekoland_shell::policy::PointerAt { output, pos: point });
     let owner = state
         .pointer_owner_down
         .unwrap_or_else(|| state.shell.pointer_owner(output, point));
     match owner {
         nekoland_shell::TouchOwner::Ui(entity) => {
-            let _ = ui_pointer_moved(state, entity, x, y);
+            let _ = ui_pointer_moved(state, entity, point.x, point.y);
         }
-        nekoland_shell::TouchOwner::Client => {
-            pointer_client_motion(state, pointer, output, point);
-        }
-        nekoland_shell::TouchOwner::LockSurface => {
-            pointer_client_motion(state, pointer, output, point);
+        nekoland_shell::TouchOwner::Client | nekoland_shell::TouchOwner::LockSurface => {
+            let focus = focus_under(state, output, point.x, point.y);
+            pointer_client_motion(state, pointer, point, focus, relative);
         }
         nekoland_shell::TouchOwner::Stage
         | nekoland_shell::TouchOwner::Gesture
@@ -606,34 +614,60 @@ pub(crate) fn inject_pointer_motion(
     }
 }
 
+pub(super) fn refresh_touchpad_focus(
+    state: &mut Nekoland,
+    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
+    output: Entity,
+) {
+    let point = state.pointer_location;
+    if pointer.is_grabbed()
+        || state.pointer_owner_down.is_some()
+        || state.shell.pointer_owner(output, point) != nekoland_shell::TouchOwner::Client
+    {
+        return;
+    }
+    let focus = focus_under(state, output, point.x, point.y);
+    if pointer.current_focus().as_ref() != focus.as_ref().map(|(surface, _)| surface)
+        || pointer.current_location() != Point::from((point.x, point.y))
+    {
+        pointer_client_motion(state, pointer, point, focus, None);
+    }
+}
+
 fn pointer_client_motion(
     state: &mut Nekoland,
     pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
-    output: Entity,
     point: ShellPoint,
+    focus: Option<(WlSurface, Point<f64, Logical>)>,
+    relative: Option<(f64, f64)>,
 ) {
-    pointer_motion_without_frame(state, pointer, output, point);
-    pointer.frame(state);
-}
-
-pub(crate) fn pointer_motion_without_frame(
-    state: &mut Nekoland,
-    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
-    output: Entity,
-    point: ShellPoint,
-) {
-    let focus = focus_under(state, output, point.x, point.y);
+    let relative = relative.and_then(|delta| focus.clone().map(|focus| (delta, focus)));
+    let time = InputTime::from_millis(millis_u32(state.clock_now()));
+    let serial = Serial::from(state.next_serial);
     pointer.motion(
         state,
         focus,
         &MotionEvent {
             location: Point::<f64, Logical>::from((point.x, point.y)),
-            serial: Serial::from(state.next_serial),
-            time: InputTime::from_millis(millis_u32(state.clock_now())),
+            serial,
+            time,
         },
     );
-    state.last_input_serial = Some(Serial::from(state.next_serial));
+    state.last_input_serial = Some(serial);
     state.next_serial += 1;
+    if let Some((delta, focus)) = relative {
+        let delta = Point::from(delta);
+        pointer.relative_motion(
+            state,
+            Some(focus),
+            &RelativeMotionEvent {
+                delta,
+                delta_unaccel: delta,
+                time,
+            },
+        );
+    }
+    pointer.frame(state);
 }
 
 fn send_owned_pointer(state: &mut Nekoland, pointer: nekoland_shell::policy::OwnedPointer) {

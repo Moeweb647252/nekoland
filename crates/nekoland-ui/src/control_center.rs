@@ -3,6 +3,7 @@
 use egui::{CornerRadius, Sense, Ui};
 use nekoland_shell::{
     UiAction,
+    components::TouchMode,
     config::OskMode,
     system::{QuickPage, SystemStatus},
     ui::Density,
@@ -27,6 +28,7 @@ pub struct ControlCenterState {
     pub rotation_locked: bool,
     pub touchscreen: bool,
     pub osk_mode: OskMode,
+    pub touch_mode: TouchMode,
     pub virtual_pad_enabled: bool,
     pub password_ssid: Option<String>,
     pub password: String,
@@ -49,7 +51,7 @@ pub fn control_center_content_size(state: &ControlCenterState) -> egui::Vec2 {
                 + slider_module * 2.0
                 + module_gap * 3.0
                 + if state.touchscreen {
-                    controls + module_gap
+                    controls * 2.0 + module_gap * 2.0
                 } else {
                     0.0
                 }
@@ -275,12 +277,11 @@ fn paint_main(
                         OskMode::Never => "键盘 关闭",
                     };
                     small_tiles.push((
-                        "键盘",
+                        label,
                         view.osk_mode != OskMode::Never,
                         UiAction::CycleOsk,
                         "keyboard",
                     ));
-                    let _ = label;
                 }
                 match small_tiles.as_slice() {
                     [] => {}
@@ -409,6 +410,23 @@ fn paint_main(
                     available: true,
                     action: UiAction::ToggleVirtualPad,
                     icon: "keyboard",
+                },
+                theme,
+                out,
+            );
+        });
+        module(ui, theme, |ui| {
+            tile(
+                ui,
+                TileSpec {
+                    label: match view.touch_mode {
+                        TouchMode::Mixed => "触控 窗口原生",
+                        TouchMode::Touchpad => "触控 整屏触控板",
+                    },
+                    enabled: view.touch_mode == TouchMode::Touchpad,
+                    available: true,
+                    action: UiAction::ToggleTouchMode,
+                    icon: "grip",
                 },
                 theme,
                 out,
@@ -831,6 +849,7 @@ mod tests {
             rotation_locked: false,
             touchscreen: true,
             osk_mode: OskMode::Auto,
+            touch_mode: TouchMode::Mixed,
             virtual_pad_enabled: false,
             password_ssid: None,
             password: String::new(),
@@ -902,6 +921,93 @@ mod tests {
             "columns differ: {:?} vs {:?}",
             pages[0].rect,
             pages[1].rect
+        );
+    }
+
+    #[test]
+    fn touch_mode_tile_is_the_sixth_focus_target_on_touchscreens() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let state = state(QuickPage::Main);
+        let constraint = control_center_content_size(&state);
+        let (out, _) = run_ui_frame_full(
+            constraint,
+            state.density,
+            theme,
+            Vec::new(),
+            |ui, icons, out| paint_control_center(ui, &state, icons, theme, out),
+        );
+        let mode = out
+            .widgets
+            .iter()
+            .find(|widget| widget.action == UiAction::ToggleTouchMode)
+            .expect("touch mode tile");
+        assert!(focusable_label(mode.action_label));
+        assert_eq!(focusable_action_count(&state), 6);
+    }
+
+    #[test]
+    fn touch_mode_tile_fields_reflect_the_shell_mode() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let mut state = state(QuickPage::Main);
+        state.touch_mode = TouchMode::Touchpad;
+        let constraint = control_center_content_size(&state);
+        let (out, _) = run_ui_frame_full(
+            constraint,
+            state.density,
+            theme,
+            Vec::new(),
+            |ui, icons, out| paint_control_center(ui, &state, icons, theme, out),
+        );
+        assert_eq!(
+            out.widgets
+                .iter()
+                .filter(|widget| widget.action == UiAction::ToggleTouchMode)
+                .count(),
+            1,
+            "the mode tile must be registered"
+        );
+        assert!(
+            out.widgets
+                .iter()
+                .any(|widget| widget.text == "触控 整屏触控板")
+        );
+    }
+
+    #[test]
+    fn touch_mode_press_alone_does_not_emit_an_action() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let state = state(QuickPage::Main);
+        let constraint = control_center_content_size(&state);
+        let (out, _) = run_ui_frame_full(
+            constraint,
+            state.density,
+            theme,
+            Vec::new(),
+            |ui, icons, out| paint_control_center(ui, &state, icons, theme, out),
+        );
+        let mode = out
+            .widgets
+            .iter()
+            .find(|widget| widget.action == UiAction::ToggleTouchMode)
+            .expect("touch mode tile")
+            .rect;
+        let press = egui::Event::PointerButton {
+            pos: mode.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let (out, _) = run_ui_frame_full(
+            constraint,
+            state.density,
+            theme,
+            vec![press],
+            |ui, icons, out| paint_control_center(ui, &state, icons, theme, out),
+        );
+        assert!(
+            !out.actions.contains(&UiAction::ToggleTouchMode),
+            "a press must not toggle the mode before release: {:?}",
+            out.actions
         );
     }
 

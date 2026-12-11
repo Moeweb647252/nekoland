@@ -8,6 +8,7 @@ mod key;
 mod layout;
 mod osk_touch;
 mod recognizer;
+mod screen_touchpad;
 mod stage;
 mod system;
 mod top_edge;
@@ -22,6 +23,7 @@ pub use key::*;
 pub use layout::*;
 pub use osk_touch::*;
 pub use recognizer::*;
+pub use screen_touchpad::update_screen_touchpad;
 pub use stage::*;
 pub use system::*;
 pub use top_edge::*;
@@ -291,6 +293,7 @@ pub struct PointerGestures {
     pub last_title_click: Option<(Entity, ShellPoint, Duration)>,
     pub pointer: Option<(Entity, ShellPoint)>,
     pub touchpad: Option<TouchpadState>,
+    pub(crate) screen_touchpad: Option<(Entity, crate::virtual_pad::TouchpadState)>,
     pub touchpad_fingers: u32,
     pub swipe: Option<crate::gesture::FourFingerGesture>,
     pub swipe_pos: ShellPoint,

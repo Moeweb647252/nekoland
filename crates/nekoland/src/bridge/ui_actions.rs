@@ -13,6 +13,9 @@ pub(crate) fn perform_ui_action(
     surface: Entity,
     action: ui::UiAction,
 ) {
+    if action == ui::UiAction::ToggleTouchMode {
+        state.ui.release_pointer_buttons();
+    }
     let opened_by = state.ui.last_input_of(surface, output);
     state.shell.send(nekoland_shell::policy::UiActionMsg {
         output,

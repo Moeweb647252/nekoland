@@ -4,34 +4,20 @@ pub(crate) fn pointer_motion_from_touchpad(state: &mut Nekoland, output: Entity,
     let Some(pointer) = state.seat.get_pointer() else {
         return;
     };
-    let screen = state
-        .shell
-        .world()
-        .get::<OutputMode>(output)
-        .map(|mode| mode.logical_size())
-        .unwrap_or_else(|| ShellSize::new(1280.0, 800.0));
+    let screen = touchpad_screen_size(state, output);
     if state.pointer_output.is_none() && state.pointer_location == ShellPoint::ZERO {
         state.pointer_location = ShellPoint::new(screen.width * 0.5, screen.height * 0.5);
     }
     state.pointer_visible = true;
     let next_x = (state.pointer_location.x + dx).clamp(0.0, (screen.width - 1.0).max(0.0));
     let next_y = (state.pointer_location.y + dy).clamp(0.0, (screen.height - 1.0).max(0.0));
-    super::input::inject_pointer_motion(state, &pointer, output, next_x, next_y);
-
-    let focus = focus_under(state, output, next_x, next_y);
-    if focus.is_some() {
-        let time = smithay::backend::input::InputTime::from_millis(millis_u32(state.clock_now()));
-        pointer.relative_motion(
-            state,
-            focus,
-            &smithay::input::pointer::RelativeMotionEvent {
-                delta: Point::<f64, Logical>::from((dx, dy)),
-                delta_unaccel: Point::<f64, Logical>::from((dx, dy)),
-                time,
-            },
-        );
-        pointer.frame(state);
-    }
+    super::input::route_pointer_motion(
+        state,
+        &pointer,
+        output,
+        ShellPoint::new(next_x, next_y),
+        Some((dx, dy)),
+    );
 }
 
 pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity, x: f64, y: f64) {
@@ -49,6 +35,72 @@ pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity, 
         "left",
         nekoland_ipc::ButtonAction::Tap,
     );
+}
+
+pub(crate) fn pointer_button_from_touchpad(
+    state: &mut Nekoland,
+    output: Entity,
+    button: nekoland_shell::ui::PointerButton,
+    pressed: bool,
+) {
+    let Some(pointer) = state.seat.get_pointer() else {
+        return;
+    };
+    let output = if pressed {
+        prepare_touchpad_pointer(state, &pointer, output)
+    } else {
+        state.pointer_output.unwrap_or(output)
+    };
+    let action = if pressed {
+        nekoland_ipc::ButtonAction::Press
+    } else {
+        nekoland_ipc::ButtonAction::Release
+    };
+    let named = match button {
+        nekoland_shell::ui::PointerButton::Primary => "left",
+        nekoland_shell::ui::PointerButton::Secondary => "right",
+        nekoland_shell::ui::PointerButton::Middle => "middle",
+    };
+    let _ = super::input::inject_pointer_button(state, &pointer, output, named, action);
+}
+
+pub(crate) fn pointer_axis_from_touchpad(state: &mut Nekoland, output: Entity, dx: f64, dy: f64) {
+    let Some(pointer) = state.seat.get_pointer() else {
+        return;
+    };
+    let output = prepare_touchpad_pointer(state, &pointer, output);
+    super::input::inject_pointer_axis(state, &pointer, output, dx, dy);
+}
+
+fn prepare_touchpad_pointer(
+    state: &mut Nekoland,
+    pointer: &smithay::input::pointer::PointerHandle<Nekoland>,
+    touch_output: Entity,
+) -> Entity {
+    let cursor_output = state
+        .pointer_output
+        .filter(|output| state.shell.world().get::<OutputMode>(*output).is_some());
+    let output = cursor_output.unwrap_or(touch_output);
+    if cursor_output.is_none() {
+        let screen = touchpad_screen_size(state, output);
+        state.pointer_location = ShellPoint::new(screen.width * 0.5, screen.height * 0.5);
+    }
+    if cursor_output.is_none() || !state.pointer_visible {
+        state.pointer_visible = true;
+        super::input::route_pointer_motion(state, pointer, output, state.pointer_location, None);
+    } else {
+        super::input::refresh_touchpad_focus(state, pointer, output);
+    }
+    output
+}
+
+fn touchpad_screen_size(state: &Nekoland, output: Entity) -> ShellSize {
+    state
+        .shell
+        .world()
+        .get::<nekoland_shell::components::OutputMode>(output)
+        .map(|mode| mode.logical_size())
+        .unwrap_or_else(|| ShellSize::new(1280.0, 800.0))
 }
 
 pub(super) fn note_window_interaction(

@@ -273,8 +273,9 @@ fn add_input_update_systems(app: &mut App) {
                 .run_if(on_message::<policy::OwnedTouch>),
             policy::end_thumbnail_gestures.run_if(on_message::<policy::OwnedTouch>),
             (
-                policy::record_touch_contacts,
-                policy::begin_touch_gestures,
+                policy::record_touch_contacts.before(policy::translate_ui_actions),
+                policy::begin_touch_gestures.before(policy::translate_ui_actions),
+                policy::update_screen_touchpad.before(policy::translate_ui_actions),
                 policy::update_window_drag_touch,
                 policy::update_divider_touch,
                 policy::update_bottom_edge,

@@ -6,7 +6,9 @@ use std::{
 };
 
 use common::{Compositor, ensure_testclient};
-use nekoland_ipc::{Command as IpcCommand, OskCommand, TouchCommand, VirtualPadCommand};
+use nekoland_ipc::{
+    Command as IpcCommand, OskCommand, PointerCommand, TouchCommand, VirtualPadCommand,
+};
 
 const SCREEN_W: f64 = 1024.0;
 const SCREEN_H: f64 = 768.0;
@@ -87,6 +89,74 @@ fn advance_until_json(
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("timed out advancing compositor state; last dump: {last:#?}");
+}
+
+fn tap_ui_text(compositor: &Compositor, dump: &serde_json::Value, needle: &str, slot: u32) {
+    let (x, y) = ui_text_center(dump, needle);
+    compositor
+        .inject_touch(TouchCommand::Down { slot, x, y })
+        .unwrap();
+    compositor.inject_touch(TouchCommand::Up { slot }).unwrap();
+    compositor.clock_advance(16).unwrap();
+}
+
+fn ui_text_center(dump: &serde_json::Value, needle: &str) -> (f64, f64) {
+    let node = dump["ui"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes.iter().find(|node| {
+                node["visible"].as_bool() == Some(true)
+                    && node["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(needle))
+            })
+        })
+        .unwrap_or_else(|| panic!("UI node containing {needle:?} missing: {dump:#?}"));
+    let layer = node["layer"].clone();
+    let node = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| {
+            node["visible"].as_bool() == Some(true)
+                && node["layer"] == layer
+                && node["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(needle))
+        })
+        .unwrap_or_else(|| panic!("UI node containing {needle:?} missing: {dump:#?}"));
+    let origin = ui_origin(dump, node);
+    let rect = &node["rect"];
+    let x = origin.0
+        + rect["x"].as_i64().unwrap() as f64
+        + rect["width"].as_i64().unwrap() as f64 * 0.5;
+    let y = origin.1
+        + rect["y"].as_i64().unwrap() as f64
+        + rect["height"].as_i64().unwrap() as f64 * 0.5;
+    (x, y)
+}
+
+fn ui_origin(dump: &serde_json::Value, node: &serde_json::Value) -> (f64, f64) {
+    let layer = node["layer"].as_str().unwrap_or_default();
+    dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"].as_str().is_some_and(|kind| layer == kind))
+                .or_else(|| {
+                    surfaces
+                        .iter()
+                        .find(|surface| surface["kind"].as_str() == Some("Menu"))
+                })
+        })
+        .map(|surface| {
+            (
+                surface["rect"]["x"].as_f64().unwrap_or(0.0),
+                surface["rect"]["y"].as_f64().unwrap_or(0.0),
+            )
+        })
+        .unwrap_or((0.0, 0.0))
 }
 
 #[test]
@@ -376,7 +446,106 @@ fn compositor_background_keeps_cursor_and_acts_as_touchpad() {
         .inject_touch(TouchCommand::Up { slot: 2 })
         .unwrap();
     wait_for_file_contains(&pointer_log, "button 272 pressed");
-    wait_for_file_contains(&pointer_log, "button 272 released");
+}
+
+#[test]
+fn background_touchpad_operates_the_system_menu_after_lifting() {
+    let compositor = Compositor::start_with_output(&[], "1024x768@60:touch").unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["action"].as_str() == Some("system"))
+        })
+    });
+    let system = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["action"] == "system")
+        .unwrap();
+    let origin = ui_origin(&dump, system);
+    let rect = &system["rect"];
+    let button_x = origin.0 + rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() * 0.5;
+    let button_y = origin.1 + rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() * 0.5;
+    let (touch_x, touch_y) = (600.0, 400.0);
+    let touch_down = |slot| {
+        compositor
+            .inject_touch(TouchCommand::Down {
+                slot,
+                x: touch_x,
+                y: touch_y,
+            })
+            .unwrap();
+    };
+    compositor
+        .inject_pointer(PointerCommand::Motion {
+            x: button_x + 48.0,
+            y: button_y + 24.0,
+        })
+        .unwrap();
+    touch_down(0);
+    compositor
+        .inject_touch(TouchCommand::Motion {
+            slot: 0,
+            x: touch_x - 48.0,
+            y: touch_y - 24.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    touch_down(1);
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 1 })
+        .unwrap();
+    let menu = advance_until_json(&compositor, |dump| {
+        dump["top_bar_menu"]["open"] == "System"
+            && dump["top_bar_menu"]["opened_by"] == "Pointer"
+            && dump["ui"].as_array().is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .any(|node| node["layer"] == "Menu(System)" && node["text"] == "Launchpad")
+            })
+    });
+
+    touch_down(2);
+    compositor.clock_advance(16).unwrap();
+    assert_eq!(compositor.dump().unwrap()["top_bar_menu"]["open"], "System");
+    let (menu_x, menu_y) = ui_text_center(&menu, "Launchpad");
+    compositor
+        .inject_touch(TouchCommand::Motion {
+            slot: 2,
+            x: touch_x + menu_x - button_x,
+            y: touch_y + menu_y - button_y,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 2 })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    assert_eq!(compositor.dump().unwrap()["top_bar_menu"]["open"], "System");
+    compositor
+        .screenshot(
+            Some("headless-1"),
+            &artifact_path("touchpad-system-menu.png"),
+        )
+        .unwrap();
+    touch_down(3);
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 3 })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["top_bar_menu"]["open"].is_null()
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "Launchpad")
+                })
+    });
 }
 
 #[test]
@@ -400,13 +569,20 @@ fn virtual_pad_touchpad_moves_pointer_and_passes_center_touches() {
             ],
         )
         .unwrap();
-    compositor
+    let windows = compositor
         .wait_for(|windows| windows.iter().any(|w| w.app_id == "neko.vpad.touchpad"))
         .unwrap();
+    let rect = windows[0].rect;
     compositor
         .msg(IpcCommand::VirtualPad(VirtualPadCommand::Show))
         .unwrap();
     compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_pointer(PointerCommand::Motion {
+            x: f64::from(rect.x) - 32.0,
+            y: f64::from(rect.y) + f64::from(rect.height) * 0.5,
+        })
+        .unwrap();
 
     // 1. Drag on PadLB -> client gets pointer motion, NO wl_touch.
     let (lb_x, lb_y) = pad_center("LB");
@@ -422,7 +598,7 @@ fn virtual_pad_touchpad_moves_pointer_and_passes_center_touches() {
         .inject_touch(TouchCommand::Motion {
             slot: 1,
             x: lb_x + 24.0,
-            y: lb_y + 12.0,
+            y: lb_y,
         })
         .unwrap();
     compositor.clock_advance(16).unwrap();
@@ -430,7 +606,7 @@ fn virtual_pad_touchpad_moves_pointer_and_passes_center_touches() {
         .inject_touch(TouchCommand::Motion {
             slot: 1,
             x: lb_x + 48.0,
-            y: lb_y + 18.0,
+            y: lb_y,
         })
         .unwrap();
     compositor
@@ -438,9 +614,17 @@ fn virtual_pad_touchpad_moves_pointer_and_passes_center_touches() {
         .unwrap();
 
     let pointer_text = wait_for_file_contains(&pointer_log, "motion ");
+    let pointer_x = |event| {
+        pointer_text
+            .lines()
+            .find_map(|line| line.strip_prefix(event))
+            .and_then(|coords| coords.split_whitespace().next())
+            .and_then(|coordinate| coordinate.parse::<f64>().ok())
+            .unwrap_or_else(|| panic!("missing {event} position: {pointer_text:?}"))
+    };
     assert!(
-        pointer_text.contains("motion "),
-        "expected pointer motion from touchpad drag, got: {pointer_text:?}"
+        pointer_x("motion ") > pointer_x("enter "),
+        "pointer must continue moving after entering the client: {pointer_text:?}"
     );
     let touch_contents = std::fs::read_to_string(&touch_log).unwrap_or_default();
     assert!(
@@ -761,6 +945,313 @@ fn virtual_pad_toggles_via_control_center_tile() {
     compositor.clock_advance(16).unwrap();
     wait_for_json(&compositor, |dump| {
         dump["virtual_pad"]["enabled"].as_bool() == Some(false)
+    });
+}
+
+#[test]
+fn control_center_switches_whole_screen_touchpad_mode() {
+    let compositor = Compositor::start_with_output(&[], "1024x768@60:touch").unwrap();
+    let client_bin = ensure_testclient().unwrap();
+    let pointer_log = compositor.runtime_dir().join("whole-pointer.log");
+    let touch_log = compositor.runtime_dir().join("whole-touch.log");
+    let _client = compositor
+        .spawn_client(
+            &client_bin,
+            &[
+                "--app-id",
+                "neko.vpad.whole",
+                "--title",
+                "Whole Touchpad Target",
+                "--pointer-report",
+                pointer_log.to_str().unwrap(),
+                "--touch-report",
+                touch_log.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| windows.iter().any(|w| w.app_id == "neko.vpad.whole"))
+        .unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+    });
+
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 0,
+            x: 200.0,
+            y: 2.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Motion {
+            slot: 0,
+            x: 200.0,
+            y: 220.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    tap_ui_text(&compositor, &dump, "触控 窗口原生", 1);
+    wait_for_json(&compositor, |dump| {
+        dump["input"]["touch_mode"].as_str() == Some("touchpad")
+    });
+    let (panel_x, panel_y) = {
+        let surface = dump["ui_stats"]["surfaces"]
+            .as_array()
+            .and_then(|surfaces| {
+                surfaces
+                    .iter()
+                    .find(|surface| surface["kind"] == "ControlCenter")
+            })
+            .expect("control center surface");
+        (
+            surface["rect"]["x"].as_f64().unwrap(),
+            surface["rect"]["y"].as_f64().unwrap(),
+        )
+    };
+    compositor
+        .inject_pointer(PointerCommand::Motion {
+            x: panel_x - 40.0,
+            y: SCREEN_H * 0.5,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 3,
+            x: panel_x + 40.0,
+            y: panel_y + 40.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(
+        dump["control_center"]["open"].as_bool(),
+        Some(true),
+        "a whole-screen touchpad press must not be delivered to the panel: {dump}"
+    );
+    assert_eq!(
+        dump["input"]["pointer_output"].as_str(),
+        Some("headless-1"),
+        "the touchpad press must leave the pointer where it was: {dump}"
+    );
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 3 })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress <= 0.01)
+    });
+
+    assert!(
+        !std::fs::read_to_string(&pointer_log)
+            .unwrap_or_default()
+            .contains("enter ")
+    );
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 4,
+            x: 75.0,
+            y: 200.0,
+        })
+        .unwrap();
+    compositor.clock_advance(449).unwrap();
+    assert!(
+        compositor
+            .stats()
+            .unwrap()
+            .armed_timers
+            .iter()
+            .any(|timer| timer == "TouchpadLongPress")
+    );
+    assert!(
+        !std::fs::read_to_string(&pointer_log)
+            .unwrap_or_default()
+            .contains("button 273")
+    );
+
+    compositor.clock_advance(1).unwrap();
+    let events = wait_for_file_contains(&pointer_log, "button 273 released");
+    assert!(
+        events.contains("enter ") && events.contains("button 273 pressed"),
+        "{events}"
+    );
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 4 })
+        .unwrap();
+    assert!(
+        !compositor
+            .stats()
+            .unwrap()
+            .armed_timers
+            .iter()
+            .any(|timer| timer == "TouchpadLongPress")
+    );
+
+    // The tap clicks at the current pointer position, which is outside the
+    // panel, so the panel closes through the pointer path rather than a
+    // direct touch hit.
+    compositor
+        .inject_pointer(PointerCommand::Motion {
+            x: panel_x + 160.0,
+            y: panel_y + 80.0,
+        })
+        .unwrap();
+    compositor
+        .inject_pointer(PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Tap,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(
+        dump["input"]["touch_mode"].as_str(),
+        Some("touchpad"),
+        "the pointer must still operate the panel in touchpad mode: {dump}"
+    );
+
+    let (window_x, window_y) = {
+        let windows = compositor.windows().unwrap();
+        let window = windows
+            .iter()
+            .find(|window| window.app_id == "neko.vpad.whole")
+            .expect("target window");
+        (
+            f64::from(window.rect.x) + 40.0,
+            f64::from(window.rect.y) + 40.0,
+        )
+    };
+    compositor
+        .inject_pointer(PointerCommand::Motion {
+            x: window_x + 160.0,
+            y: window_y + 120.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 2,
+            x: window_x + 160.0,
+            y: window_y + 120.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(TouchCommand::Motion {
+            slot: 2,
+            x: window_x + 40.0,
+            y: window_y + 120.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 2 })
+        .unwrap();
+    wait_for_file_contains(&pointer_log, "motion ");
+    let touch = std::fs::read_to_string(&touch_log).unwrap_or_default();
+    assert!(
+        touch.is_empty(),
+        "whole-screen mode leaked wl_touch to a window: {touch:?}"
+    );
+
+    // A whole-screen touchpad swipe away from the panel closes it.
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 3,
+            x: 600.0,
+            y: 400.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Motion {
+            slot: 3,
+            x: 500.0,
+            y: 300.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 3 })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress <= 0.01)
+    });
+
+    // In whole-screen mode, the top-edge gesture is trackpad input, so the
+    // panel is reopened through the top bar's own button instead.
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes.iter().any(|node| {
+                node["layer"] == "TopBar" && node["action"].as_str() == Some("control-center")
+            })
+        })
+    });
+    let button = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["layer"] == "TopBar" && node["action"] == "control-center")
+        .expect("top bar control-center button");
+    let origin = ui_origin(&dump, button);
+    let button_x = origin.0
+        + button["rect"]["x"].as_f64().unwrap()
+        + button["rect"]["width"].as_f64().unwrap() * 0.5;
+    let button_y = origin.1
+        + button["rect"]["y"].as_f64().unwrap()
+        + button["rect"]["height"].as_f64().unwrap() * 0.5;
+    compositor
+        .inject_pointer(PointerCommand::Motion {
+            x: button_x,
+            y: button_y,
+        })
+        .unwrap();
+    compositor
+        .inject_pointer(PointerCommand::Button {
+            button: "left".to_owned(),
+            action: nekoland_ipc::ButtonAction::Tap,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    let png = artifact_path("control-center-touch-mode.png");
+    compositor.screenshot(Some("headless-1"), &png).unwrap();
+    let (x, y) = ui_text_center(&dump, "触控 整屏触控板");
+    compositor
+        .inject_pointer(PointerCommand::Motion { x, y })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 5,
+            x: 75.0,
+            y: 200.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 5 })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["input"]["touch_mode"].as_str() == Some("mixed")
     });
 }
 

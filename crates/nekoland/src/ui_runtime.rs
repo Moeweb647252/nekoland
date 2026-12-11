@@ -813,6 +813,22 @@ impl UiRuntime {
         self.ui_touches.clear();
     }
 
+    pub fn release_pointer_buttons(&mut self) {
+        for surface in self.surfaces.values_mut() {
+            if surface.pointer_pressed {
+                surface.pointer_pressed = false;
+                surface.rendered.dirty = true;
+                surface.pending_redraw = true;
+                surface.events.push(egui::Event::PointerButton {
+                    pos: egui::Pos2::ZERO,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+        }
+    }
+
     pub fn ui_touches(&self) -> impl Iterator<Item = (TouchSlot, Entity, UiTouch)> + '_ {
         self.ui_touches.iter().flat_map(|(entity, touches)| {
             touches

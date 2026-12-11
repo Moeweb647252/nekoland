@@ -1,6 +1,8 @@
 //! Input policies: recognisers feed internal commands; they do not mutate stage
 //! or layout directly (02 R-ECS-7 – R-ECS-10).
 
+use std::time::Duration;
+
 use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::prelude::*;
 use bevy_ecs::system::SystemParam;
@@ -8,7 +10,7 @@ use bevy_ecs::system::SystemParam;
 use crate::{
     components::{
         InputDevices, LayoutRect, OnOutput, OutputMode, OutputStage, SizeHints, SnapPreview,
-        Stacking, TargetStates, WorkArea,
+        Stacking, TargetStates, TouchMode, WorkArea,
     },
     geometry::{Point, Rect},
     gesture::{TouchPhase, TouchSample, TouchSlot},
@@ -120,6 +122,7 @@ pub struct TouchParams<'w, 's> {
 pub fn record_touch_contacts(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: Query<&mut OutputGesture>,
+    devices: Res<InputDevices>,
     osk: Res<crate::osk::Osk>,
 ) {
     for touch in touches.read() {
@@ -130,6 +133,7 @@ pub fn record_touch_contacts(
             continue;
         };
         match touch.phase {
+            TouchPhase::Down if is_screen_touchpad(touch, devices.touch_mode) => {}
             TouchPhase::Down => {
                 gesture.active.retain(|entry| entry.slot != touch.slot);
                 gesture.active.push(touch.clone());
@@ -149,6 +153,10 @@ pub fn record_touch_contacts(
             }
         }
     }
+}
+
+fn is_screen_touchpad(touch: &OwnedTouch, mode: TouchMode) -> bool {
+    mode == TouchMode::Touchpad && touch.owner == crate::TouchOwner::Stage
 }
 
 pub fn begin_touch_gestures(params: TouchParams) {
@@ -233,6 +241,7 @@ fn begin_touch(
     if touch.phase != TouchPhase::Down
         || touch.owner == crate::TouchOwner::VirtualPad
         || osk.touch_active(touch.slot.0)
+        || is_screen_touchpad(touch, devices.touch_mode)
     {
         return;
     }
@@ -926,12 +935,11 @@ pub fn update_touchpad_contacts(
         if pad.slot != touch.slot {
             continue;
         }
-        let total =
-            ((touch.pos.x - pad.start.x).powi(2) + (touch.pos.y - pad.start.y).powi(2)).sqrt();
+        let total = (touch.pos.x - pad.start.x).hypot(touch.pos.y - pad.start.y);
         if total > 8.0 {
             pad.moved = true;
         }
-        if pad.moved && (touch.pos.x - pad.last.x).abs() + (touch.pos.y - pad.last.y).abs() > 0.0 {
+        if pad.moved && touch.pos != pad.last {
             input_cmds.write(InputCmd::Op(Op::PointerMotion {
                 output: touch.output,
                 dx: touch.pos.x - pad.last.x,
@@ -1057,10 +1065,9 @@ fn end_touch(
         stage_cmds,
         layout_cmds,
     );
-    if let Some(pad) = pointer.touchpad.take()
-        && pad.slot == touch.slot
+    if let Some(pad) = pointer.touchpad.take_if(|pad| pad.slot == touch.slot)
         && !pad.moved
-        && clock.now.saturating_sub(pad.started) <= std::time::Duration::from_millis(450)
+        && clock.now.saturating_sub(pad.started) <= Duration::from_millis(450)
     {
         input_cmds.write(InputCmd::Op(Op::PointerClick {
             output: touch.output,
@@ -1122,13 +1129,7 @@ fn cancel_touch(
         }
         _ => {}
     }
-    if pointer
-        .touchpad
-        .as_ref()
-        .is_some_and(|pad| pad.slot == touch.slot)
-    {
-        pointer.touchpad = None;
-    }
+    pointer.touchpad.take_if(|pad| pad.slot == touch.slot);
     input_cmds.write(InputCmd::DisarmTimer(TimerKey::GesturePause(
         touch.slot.0 as u64,
     )));
@@ -2159,6 +2160,7 @@ mod tests {
         geometry::Size,
         shell_app,
         stage::Stage,
+        ui::PointerButton,
     };
 
     fn app() -> bevy_app::App {
@@ -2226,6 +2228,68 @@ mod tests {
             time: std::time::Duration::from_millis(10),
             owner: crate::TouchOwner::Stage,
         }
+    }
+
+    fn touch_at(
+        output: Entity,
+        slot: u32,
+        phase: TouchPhase,
+        pos: Point,
+        millis: u64,
+    ) -> OwnedTouch {
+        OwnedTouch {
+            slot: TouchSlot(slot),
+            phase,
+            pos,
+            output,
+            time: Duration::from_millis(millis),
+            owner: crate::TouchOwner::Stage,
+        }
+    }
+
+    fn touchpad_ops(
+        app: &mut bevy_app::App,
+        millis: u64,
+        contacts: impl IntoIterator<Item = OwnedTouch>,
+    ) -> Vec<Op> {
+        app.world_mut()
+            .resource_mut::<crate::time::FrameClock>()
+            .now = Duration::from_millis(millis);
+        for contact in contacts {
+            app.world_mut().write_message(contact);
+        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<crate::ops::PendingOps>()
+            .take()
+            .into_iter()
+            .filter(|op| {
+                matches!(
+                    op,
+                    Op::PointerMotion { .. }
+                        | Op::PointerClick { .. }
+                        | Op::PointerButton { .. }
+                        | Op::PointerAxis { .. }
+                        | Op::ArmTimerAt(TimerKey::TouchpadLongPress, _)
+                        | Op::DisarmTimer(TimerKey::TouchpadLongPress)
+                )
+            })
+            .collect()
+    }
+
+    fn screen_touchpad_app() -> (bevy_app::App, Entity) {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        app.world_mut().resource_mut::<InputDevices>().touch_mode = TouchMode::Touchpad;
+        (app, output)
+    }
+
+    fn clicks(output: Entity, button: PointerButton) -> [Op; 2] {
+        [true, false].map(|pressed| Op::PointerButton {
+            output,
+            button,
+            pressed,
+        })
     }
 
     fn pointer_button(
@@ -2640,6 +2704,221 @@ mod tests {
             })
             .expect("a stage tap must synthesize a pointer click");
         assert_eq!(click, (output, pos.x, pos.y));
+    }
+
+    #[test]
+    fn mixed_background_drag_keeps_raw_relative_motion() {
+        let mut app = app();
+        let output = spawn_output(&mut app, 800.0, 600.0);
+        let pos = Point::new(210.0, 130.0);
+        let moved = Point::new(230.0, 126.0);
+        assert_eq!(
+            touchpad_ops(
+                &mut app,
+                30,
+                [
+                    touch_at(output, 0, TouchPhase::Down, pos, 10),
+                    touch_at(output, 0, TouchPhase::Motion, moved, 20),
+                    touch_at(output, 0, TouchPhase::Up, moved, 30),
+                ]
+            ),
+            [Op::PointerMotion {
+                output,
+                dx: 20.0,
+                dy: -4.0
+            }]
+        );
+    }
+
+    #[test]
+    fn screen_touchpad_long_press_fires_once_at_450_ms() {
+        let (mut app, output) = screen_touchpad_app();
+        let pos = Point::new(300.0, 200.0);
+        assert_eq!(
+            touchpad_ops(
+                &mut app,
+                10,
+                [touch_at(output, 0, TouchPhase::Down, pos, 10)]
+            ),
+            [Op::ArmTimerAt(
+                TimerKey::TouchpadLongPress,
+                Duration::from_millis(460)
+            )]
+        );
+        assert!(touchpad_ops(&mut app, 459, []).is_empty());
+        let [press, release] = clicks(output, PointerButton::Secondary);
+        assert_eq!(
+            touchpad_ops(&mut app, 460, []),
+            [press, release, Op::DisarmTimer(TimerKey::TouchpadLongPress)]
+        );
+        assert!(
+            touchpad_ops(
+                &mut app,
+                600,
+                [touch_at(output, 0, TouchPhase::Up, pos, 600)]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn screen_touchpad_two_finger_tap_consumes_the_remaining_contact() {
+        let (mut app, output) = screen_touchpad_app();
+        let first = Point::new(300.0, 200.0);
+        let second = Point::new(325.0, 212.0);
+        touchpad_ops(
+            &mut app,
+            10,
+            [touch_at(output, 0, TouchPhase::Down, first, 10)],
+        );
+        assert_eq!(
+            touchpad_ops(
+                &mut app,
+                40,
+                [touch_at(output, 1, TouchPhase::Down, second, 40)]
+            ),
+            [Op::DisarmTimer(TimerKey::TouchpadLongPress)]
+        );
+        assert_eq!(
+            touchpad_ops(
+                &mut app,
+                80,
+                [touch_at(output, 1, TouchPhase::Up, second, 80)]
+            ),
+            clicks(output, PointerButton::Secondary)
+        );
+        assert!(touchpad_ops(&mut app, 500, []).is_empty());
+        assert!(
+            touchpad_ops(
+                &mut app,
+                550,
+                [
+                    touch_at(output, 0, TouchPhase::Motion, Point::new(342.0, 200.0), 520),
+                    touch_at(output, 0, TouchPhase::Up, first, 550),
+                ]
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            touchpad_ops(
+                &mut app,
+                630,
+                [
+                    touch_at(output, 0, TouchPhase::Down, first, 590),
+                    touch_at(output, 0, TouchPhase::Up, first, 630),
+                ]
+            ),
+            clicks(output, PointerButton::Primary)
+        );
+    }
+
+    #[test]
+    fn screen_touchpad_scroll_respects_contact_order_within_an_update() {
+        let (mut app, output) = screen_touchpad_app();
+        let first = Point::new(300.0, 200.0);
+        let second = Point::new(320.0, 200.0);
+        assert_eq!(
+            touchpad_ops(
+                &mut app,
+                90,
+                [
+                    touch_at(output, 0, TouchPhase::Down, first, 10),
+                    touch_at(output, 1, TouchPhase::Down, second, 20),
+                    touch_at(output, 0, TouchPhase::Motion, Point::new(300.0, 220.0), 30),
+                    touch_at(output, 1, TouchPhase::Motion, Point::new(320.0, 216.0), 40),
+                    touch_at(output, 0, TouchPhase::Up, first, 50),
+                    touch_at(output, 1, TouchPhase::Motion, Point::new(320.0, 235.0), 60),
+                    touch_at(output, 1, TouchPhase::Up, second, 90),
+                ]
+            ),
+            [
+                Op::PointerAxis {
+                    output,
+                    dx: 0.0,
+                    dy: 10.0
+                },
+                Op::PointerAxis {
+                    output,
+                    dx: 0.0,
+                    dy: 8.0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn screen_touchpad_double_tap_drag_releases_on_up_or_cancel() {
+        for end in [TouchPhase::Up, TouchPhase::Cancel] {
+            let (mut app, output) = screen_touchpad_app();
+            let pos = Point::new(300.0, 200.0);
+            let moved = Point::new(330.0, 218.0);
+            assert_eq!(
+                touchpad_ops(
+                    &mut app,
+                    60,
+                    [
+                        touch_at(output, 0, TouchPhase::Down, pos, 10),
+                        touch_at(output, 0, TouchPhase::Up, pos, 60),
+                    ]
+                ),
+                clicks(output, PointerButton::Primary)
+            );
+            assert_eq!(
+                touchpad_ops(
+                    &mut app,
+                    90,
+                    [touch_at(output, 1, TouchPhase::Down, pos, 90)]
+                ),
+                [Op::ArmTimerAt(
+                    TimerKey::TouchpadLongPress,
+                    Duration::from_millis(540)
+                )]
+            );
+            let [press, release] = clicks(output, PointerButton::Primary);
+            let ops = touchpad_ops(
+                &mut app,
+                100,
+                [touch_at(output, 1, TouchPhase::Motion, moved, 100)],
+            );
+            assert!(
+                matches!(ops.as_slice(), [button, Op::PointerMotion { dx, dy, .. }, Op::DisarmTimer(TimerKey::TouchpadLongPress)]
+                if *button == press && *dx > 30.0 && *dy > 18.0),
+                "{ops:?}"
+            );
+            assert_eq!(
+                touchpad_ops(&mut app, 110, [touch_at(output, 1, end, moved, 110)]),
+                [release]
+            );
+            assert!(touchpad_ops(&mut app, 600, []).is_empty());
+        }
+    }
+
+    #[test]
+    fn screen_touchpad_contacts_from_other_outputs_do_not_form_a_pair() {
+        let (mut app, output) = screen_touchpad_app();
+        let other = spawn_output(&mut app, 1024.0, 768.0);
+        let pos = Point::new(300.0, 200.0);
+        touchpad_ops(
+            &mut app,
+            10,
+            [touch_at(output, 0, TouchPhase::Down, pos, 10)],
+        );
+        assert!(
+            touchpad_ops(
+                &mut app,
+                50,
+                [
+                    touch_at(other, 1, TouchPhase::Down, pos, 30),
+                    touch_at(other, 1, TouchPhase::Up, pos, 50),
+                ]
+            )
+            .is_empty()
+        );
+        let [press, release] = clicks(output, PointerButton::Secondary);
+        assert_eq!(
+            touchpad_ops(&mut app, 460, []),
+            [press, release, Op::DisarmTimer(TimerKey::TouchpadLongPress)]
+        );
     }
 
     #[test]

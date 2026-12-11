@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::Entity;
 use nekoland_shell::{
     ShellConfig,
-    components::{InputDevices, OutputMode},
+    components::InputDevices,
     geometry::{Point as ShellPoint, Size as ShellSize},
     osk::Osk,
     system::{Power, PowerState},
@@ -20,12 +20,12 @@ use smithay::{
     },
     input::{
         keyboard::{FilterResult, xkb::Keycode},
-        pointer::{AxisFrame, ButtonEvent, RelativeMotionEvent},
+        pointer::{AxisFrame, ButtonEvent},
     },
-    utils::{Logical, Physical, Point, Serial, Transform},
+    utils::{Physical, Point, Serial, Transform},
 };
 
-use super::{NekoElement, focus_under, handle_key_binding, millis_u32};
+use super::{NekoElement, handle_key_binding, millis_u32, pointer_motion_from_touchpad};
 use crate::{
     state::Nekoland,
     ui_output::OutputUi,
@@ -306,55 +306,14 @@ fn ensure_idle_atlas_baked(
 
 pub(crate) fn inject_event(state: &mut Nekoland, output: Entity, event: VirtualPadEvent) {
     match event {
-        VirtualPadEvent::PointerMotion { dx, dy } => inject_motion(state, output, dx, dy),
+        VirtualPadEvent::PointerMotion { dx, dy } => {
+            pointer_motion_from_touchpad(state, output, dx, dy);
+        }
         VirtualPadEvent::PointerButton { button, pressed } => {
             inject_button(state, output, button, pressed);
         }
         VirtualPadEvent::PointerAxis { dx, dy } => inject_axis(state, output, dx, dy),
         VirtualPadEvent::Key { keycode, pressed } => inject_key(state, keycode, pressed),
-    }
-}
-
-fn inject_motion(state: &mut Nekoland, output: Entity, dx: f64, dy: f64) {
-    let Some(pointer) = state.seat.get_pointer() else {
-        return;
-    };
-    let screen = state
-        .shell
-        .world()
-        .get::<OutputMode>(output)
-        .map(|mode| mode.logical_size())
-        .unwrap_or_else(|| ShellSize::new(1280.0, 800.0));
-    if state.pointer_output.is_none() && state.pointer_location == ShellPoint::ZERO {
-        state.pointer_location = ShellPoint::new(screen.width * 0.5, screen.height * 0.5);
-    }
-    state.pointer_visible = true;
-    let next_x = (state.pointer_location.x + dx).clamp(0.0, (screen.width - 1.0).max(0.0));
-    let next_y = (state.pointer_location.y + dy).clamp(0.0, (screen.height - 1.0).max(0.0));
-    let point = ShellPoint::new(next_x, next_y);
-    let owner = state
-        .pointer_owner_down
-        .unwrap_or_else(|| state.shell.pointer_owner(output, point));
-    let client = matches!(owner, nekoland_shell::TouchOwner::Client);
-    let focus = if client {
-        super::input::pointer_motion_without_frame(state, &pointer, output, point);
-        focus_under(state, output, next_x, next_y)
-    } else {
-        super::input::inject_pointer_motion(state, &pointer, output, next_x, next_y);
-        None
-    };
-    if focus.is_some() {
-        let time = InputTime::from_millis(millis_u32(state.clock_now()));
-        pointer.relative_motion(
-            state,
-            focus,
-            &RelativeMotionEvent {
-                delta: Point::<f64, Logical>::from((dx, dy)),
-                delta_unaccel: Point::<f64, Logical>::from((dx, dy)),
-                time,
-            },
-        );
-        pointer.frame(state);
     }
 }
 

@@ -11,8 +11,8 @@ use crate::{
     ControlCenter,
     apps::{AppList, Launchpad},
     components::{
-        OnOutput, OutputStage, ParentWindow, Rotation, Stacking, TargetStates, Unmapped, Window,
-        WindowListState,
+        InputDevices, OnOutput, OutputStage, ParentWindow, Rotation, Stacking, TargetStates,
+        TouchMode, Unmapped, Window, WindowListState,
     },
     ops::{DbusRequest, FcitxOp, Op, PendingOps, TimerKey},
     system::{
@@ -65,6 +65,7 @@ pub struct UiActionParams<'w, 's> {
     stage: MessageWriter<'w, StageCmd>,
     system: MessageWriter<'w, SystemCmd>,
     osk_cmd: MessageWriter<'w, OskCmd>,
+    devices: ResMut<'w, InputDevices>,
     virtual_pad_cmd: MessageWriter<'w, super::VirtualPadCmd>,
     input: MessageWriter<'w, InputCmd>,
     control: ResMut<'w, ControlCenter>,
@@ -191,6 +192,7 @@ impl UiActionParams<'_, '_> {
             &mut self.osk,
             &mut self.ops,
             &mut self.system,
+            &mut self.devices,
             &mut self.virtual_pad_cmd,
         ) {
             return true;
@@ -897,6 +899,7 @@ fn handle_system_actions(
     osk: &mut ResMut<crate::osk::Osk>,
     ops: &mut ResMut<PendingOps>,
     system: &mut MessageWriter<SystemCmd>,
+    devices: &mut ResMut<InputDevices>,
     virtual_pad_cmd: &mut MessageWriter<super::VirtualPadCmd>,
 ) -> bool {
     match message.action.clone() {
@@ -948,6 +951,14 @@ fn handle_system_actions(
                 TimerKey::OsdHide,
                 std::time::Duration::from_millis(1500),
             ));
+            true
+        }
+        UiAction::ToggleTouchMode => {
+            let touch_mode = match devices.touch_mode {
+                TouchMode::Mixed => TouchMode::Touchpad,
+                TouchMode::Touchpad => TouchMode::Mixed,
+            };
+            devices.touch_mode = touch_mode;
             true
         }
         UiAction::ToggleVirtualPad => {

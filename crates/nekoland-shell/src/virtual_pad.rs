@@ -706,32 +706,43 @@ impl TouchpadState {
         self.mode = TouchpadMode::Idle;
     }
 
+    pub(crate) fn has_active_touch(&self) -> bool {
+        !self.contacts.is_empty()
+    }
+
+    pub(crate) fn long_press_deadline(&self) -> Option<Duration> {
+        self.pending_long_press()
+            .map(|contact| contact.down_time + LONG_PRESS_TRIGGER)
+    }
+
+    fn pending_long_press(&self) -> Option<&TouchpadContact> {
+        self.contacts.first().filter(|contact| {
+            self.contacts.len() == 1
+                && contact.max_disp <= TOUCHPAD_MOVE_THRESHOLD_DP
+                && matches!(
+                    self.mode,
+                    TouchpadMode::SinglePending { .. } | TouchpadMode::LongPressCharging
+                )
+        })
+    }
+
     pub fn tick(&mut self, now: Duration, events: &mut Vec<VirtualPadEvent>) {
         self.expire_last_tap(now);
-        let Some(contact) = self.contacts.first().copied() else {
+        let Some(contact) = self.pending_long_press().copied() else {
             return;
         };
-        if self.contacts.len() != 1 || contact.max_disp > TOUCHPAD_MOVE_THRESHOLD_DP {
-            return;
-        }
         let elapsed = now.saturating_sub(contact.down_time);
-        match self.mode {
-            TouchpadMode::SinglePending { .. } | TouchpadMode::LongPressCharging => {
-                if elapsed >= LONG_PRESS_TRIGGER {
-                    self.ring_progress = 0.0;
-                    self.ring_side = None;
-                    self.last_tap = None;
-                    self.mode = TouchpadMode::Consumed;
-                    emit_click(events, BTN_RIGHT);
-                } else if elapsed >= LONG_PRESS_CHARGE_START {
-                    let charge_span = (LONG_PRESS_TRIGGER - LONG_PRESS_CHARGE_START).as_secs_f32();
-                    let progress = (elapsed - LONG_PRESS_CHARGE_START).as_secs_f32() / charge_span;
-                    self.mode = TouchpadMode::LongPressCharging;
-                    self.ring_progress = progress.clamp(0.0, 1.0);
-                    self.ring_side = Some(contact.side);
-                }
-            }
-            _ => {}
+        if elapsed >= LONG_PRESS_TRIGGER {
+            self.clear_ring();
+            self.last_tap = None;
+            self.mode = TouchpadMode::Consumed;
+            emit_click(events, BTN_RIGHT);
+        } else if elapsed >= LONG_PRESS_CHARGE_START {
+            let charge_span = (LONG_PRESS_TRIGGER - LONG_PRESS_CHARGE_START).as_secs_f32();
+            let progress = (elapsed - LONG_PRESS_CHARGE_START).as_secs_f32() / charge_span;
+            self.mode = TouchpadMode::LongPressCharging;
+            self.ring_progress = progress.clamp(0.0, 1.0);
+            self.ring_side = Some(contact.side);
         }
     }
 
@@ -741,19 +752,13 @@ impl TouchpadState {
             let expire = tap.up_time + DOUBLE_TAP_GAP.max(TWO_SIDE_TAP_GAP);
             earliest = min_opt(earliest, Some(expire));
         }
-        if let Some(contact) = self.contacts.first()
-            && self.contacts.len() == 1
-            && contact.max_disp <= TOUCHPAD_MOVE_THRESHOLD_DP
-        {
-            match self.mode {
-                TouchpadMode::SinglePending { .. } => {
-                    earliest = min_opt(earliest, Some(contact.down_time + LONG_PRESS_CHARGE_START));
-                }
-                TouchpadMode::LongPressCharging => {
-                    earliest = min_opt(earliest, Some(contact.down_time + LONG_PRESS_TRIGGER));
-                }
-                _ => {}
-            }
+        if let Some(contact) = self.pending_long_press() {
+            let delay = if self.mode == TouchpadMode::LongPressCharging {
+                LONG_PRESS_TRIGGER
+            } else {
+                LONG_PRESS_CHARGE_START
+            };
+            earliest = min_opt(earliest, Some(contact.down_time + delay));
         }
         earliest
     }

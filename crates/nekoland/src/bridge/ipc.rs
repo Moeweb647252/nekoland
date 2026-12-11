@@ -1285,6 +1285,10 @@ fn dump_input(
         }).collect::<Vec<_>>(),
         "pointer": devices.pointer,
         "tablet_tools": devices.tablet_tools.len(),
+        "touch_mode": match devices.touch_mode {
+            nekoland_shell::components::TouchMode::Mixed => "mixed",
+            nekoland_shell::components::TouchMode::Touchpad => "touchpad",
+        },
     })
 }
 
