@@ -38,7 +38,7 @@ pub use menu::paint_menu;
 pub use notification_center::{
     CalendarView, NOTIFICATION_CENTER_WIDTH, NotificationCenterState, paint_notification_center,
 };
-pub use osd::{OsdView, paint_osd};
+pub use osd::{OSD_WIDTH, OsdView, osd_content_size, paint_osd};
 pub use osk::{OskView, paint_osk};
 pub use power_dialog::{PowerDialogView, paint_power_dialog};
 pub use switcher::{SwitcherCardMetrics, SwitcherEntry, SwitcherView, paint_switcher};

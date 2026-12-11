@@ -1,6 +1,6 @@
 use super::*;
 use nekoland_ui::OsdView;
-use std::hash::{Hash, Hasher};
+use smithay::backend::renderer::Texture;
 
 pub(super) struct OsdFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -64,13 +64,10 @@ pub(super) fn build_osd(
                 .any(|mapped| *mapped == output)
         });
     let density = nekoland_shell::ui::Density::resolve_popup_size(ui.size, touchscreen);
-    let height = nekoland_shell::ui::osd_height(&osd, density);
     let view = OsdView {
-        width: nekoland_shell::ui::OsdMetrics::of(osd.value.is_some(), density).width,
-        height: height as f32,
         density,
         text: osd.text,
-        value: osd.value,
+        value: osd.value.map(nekoland_ui::HashF32),
         kind: osd.kind,
     };
     let color = nekoland_ui::parse_hex_color(&ui.wallpaper_color)
@@ -81,8 +78,9 @@ pub(super) fn build_osd(
         .wallpaper_luma(&ui.wallpaper)
         .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140);
     let theme = nekoland_ui::Theme::resolve_ui(&ui, dark_bar);
+    let content_size = nekoland_ui::osd_content_size(&view);
     let input = OsdInput {
-        hash: osd_hash(&ui, &view, scale),
+        hash: osd_hash(&ui, &view, scale, dark_bar),
         view,
         density,
         scale,
@@ -114,116 +112,79 @@ pub(super) fn build_osd(
         .rect(output)
         .map(|rect| rect.height)
         .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
-    let width = nekoland_shell::ui::OsdMetrics::of(osd.value.is_some(), density).width as f64;
+    let width = nekoland_ui::OSD_WIDTH as f64;
     let rect = ShellRect::new(
         (display_size.width - width - 8.0).max(0.0),
         (bar_height + 8.0).min(display_size.height),
         width,
-        height.min(display_size.height),
+        content_size.y.min(display_size.height as f32) as f64,
     );
     crate::bridge::set_ui_rect(state, entity, rect);
     refresh_osd_texture(state, output, entity, &input);
-    osd_elements(state, entity, rect, scale)
+    osd_elements(state, entity, scale)
 }
 
-fn osd_hash(config: &nekoland_shell::config::UiConfig, view: &OsdView, scale: f64) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    config.theme.hash(&mut hasher);
-    config.size.hash(&mut hasher);
-    config.accent.hash(&mut hasher);
-    config.wallpaper.hash(&mut hasher);
-    config.wallpaper_color.hash(&mut hasher);
-    hasher.finish()
+fn osd_hash(
+    config: &nekoland_shell::config::UiConfig,
+    view: &OsdView,
+    scale: f64,
+    dark_bar: bool,
+) -> u64 {
+    super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view,
+        scale_bits: scale.to_bits(),
+        dark_bar,
+        style: super::ui_pipeline::UiStyleKey::new(config),
+    })
 }
 
+/// Paint the OSD and sync the shell rect with the texture dimensions.
 fn refresh_osd_texture(state: &mut Nekoland, output: Entity, entity: Entity, input: &OsdInput) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(input.theme, input.density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::Osd,
     };
-    let (mut layout, actions) = ui_output.osd(
-        key,
-        &input.view,
-        input.density,
-        input.theme,
-        input.scale as f32,
-        &mut events,
-    );
-    let repaint_delay = layout.repaint_delay;
-    {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        let backend = backend.renderer();
-        let paint_us = match runtime.ui.paint_surface(
-            backend,
+    let Some(result) = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "OSD render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        };
-        let Some(surface) = runtime.ui.surface_mut(entity) else {
-            return;
-        };
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
+            key,
+            constraint: nekoland_ui::osd_content_size(&input.view),
+            density: input.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.hash,
+            label: "OSD",
+        },
+        |ui, icons, out| {
+            nekoland_ui::paint_osd(ui, &input.view, icons, input.theme, out);
+        },
+    ) else {
+        sync_osd_rect_with_texture(state, entity, input.scale);
+        return;
+    };
+    let content = result.content;
+    let painted_width = content.width().max(1.0) as f64;
+    let painted_height = content.height().max(1.0) as f64;
+    let current = state
+        .ui
+        .surface(entity)
+        .map_or_else(ShellRect::default, |surface| surface.rect);
+    let actual = ShellRect::new(current.x, current.y, painted_width, painted_height);
+    crate::bridge::set_ui_rect(state, entity, actual);
+    let _ = result.actions;
 }
 
-fn osd_elements(
-    state: &mut Nekoland,
-    entity: Entity,
-    rect: ShellRect,
-    scale: f64,
-) -> Option<OsdFrame> {
+fn osd_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<OsdFrame> {
     let context_id = state.backend.renderer_ref().context_id();
     let surface = state.ui.surface(entity)?;
     let texture = surface.texture()?.clone();
+    // The shell's desired rect can be taller than the panel egui actually
+    // painted (the estimate reserves rows that a compact OSD may not use).
+    // Derive the composition size from the rastered texture so the last row
+    // is never stretched; the origin stays shell-owned for anchoring.
+    let rect = composited_rect_from_texture(surface.rect, texture.size(), scale);
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let rect = nekoland_shell::ui::UiSurface::composited_rect(rect, composite);
     let element = super::ui_texture::ui_surface_element(
@@ -238,4 +199,34 @@ fn osd_elements(
     Some(OsdFrame {
         elements: vec![NekoElement::UiTexture(element)],
     })
+}
+
+fn sync_osd_rect_with_texture(state: &mut Nekoland, entity: Entity, scale: f64) {
+    let Some(size) = state
+        .ui
+        .surface(entity)
+        .and_then(|surface| surface.texture().map(Texture::size))
+    else {
+        return;
+    };
+    let Some(surface) = state.ui.surface_mut(entity) else {
+        return;
+    };
+    let rect = surface.rect;
+    let actual = composited_rect_from_texture(rect, size, scale);
+    surface.rect = actual;
+    state.shell.set_ui_rect(entity, actual);
+}
+
+fn composited_rect_from_texture(
+    current: ShellRect,
+    size: smithay::utils::Size<i32, smithay::utils::Buffer>,
+    scale: f64,
+) -> ShellRect {
+    ShellRect::new(
+        current.x,
+        current.y,
+        f64::from(size.w.max(1)) / scale.max(0.1),
+        f64::from(size.h.max(1)) / scale.max(0.1),
+    )
 }

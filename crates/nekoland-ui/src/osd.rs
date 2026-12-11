@@ -1,217 +1,230 @@
-use std::hash::{Hash, Hasher};
+//! OSD: volume, brightness, information and errors (07 §8, R-UI-8).
 
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, Layout, Ui};
 use nekoland_shell::{
     UiAction,
     ui::{Density, OsdKind},
 };
 
-use crate::{Metrics, Theme, Widget};
+use crate::{
+    HashF32, IconCache, Theme, UiOutput,
+    widgets::{SliderSpec, paint_icon, panel_frame, pill_slider, sides_row},
+};
 
-#[derive(Debug, Clone, PartialEq)]
+pub const OSD_WIDTH: f32 = 280.0;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OsdView {
-    pub width: f32,
-    pub height: f32,
     pub density: Density,
     pub text: String,
-    pub value: Option<f32>,
+    pub value: Option<HashF32>,
     pub kind: OsdKind,
 }
 
-impl Hash for OsdView {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.width.to_bits().hash(state);
-        self.height.to_bits().hash(state);
-        self.density.hash(state);
-        self.text.hash(state);
-        self.value.map(f32::to_bits).hash(state);
-        (match self.kind {
-            OsdKind::Info => 0u8,
-            OsdKind::Volume => 1,
-            OsdKind::Brightness => 2,
-            OsdKind::Error => 3,
-        })
-        .hash(state);
+impl OsdView {
+    pub fn content_size(&self, density: Density) -> egui::Vec2 {
+        let metrics = crate::Metrics::of(density);
+        let padding = metrics.panel_padding;
+        let rows = if self.value.is_some() { 2.0 } else { 1.0 };
+        egui::vec2(
+            OSD_WIDTH,
+            padding * 2.0 + metrics.control_height * rows + metrics.bar_font + 4.0,
+        )
     }
 }
 
 pub fn paint_osd(
     ui: &mut Ui,
     view: &OsdView,
+    icons: &mut IconCache,
     theme: Theme,
-    widgets: &mut Vec<Widget>,
-    clicked: &mut Vec<UiAction>,
+    out: &mut UiOutput,
 ) {
-    let metrics = Metrics::of(view.density);
-    let layout = nekoland_shell::ui::OsdMetrics::of(view.value.is_some(), view.density);
-    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
-    let painter = ui.painter().clone();
-    painter.rect_filled(panel, CornerRadius::same(14), theme.surface_1);
-    painter.rect_stroke(
-        panel,
-        CornerRadius::same(14),
-        Stroke::new(1.0, theme.outline),
-        StrokeKind::Inside,
-    );
-
-    let icon = Rect::from_min_size(
-        Pos2::new(layout.padding, layout.padding),
-        Vec2::splat(layout.icon_size),
-    );
-    match view.kind {
-        OsdKind::Volume | OsdKind::Brightness => {
-            painter.circle_filled(icon.center(), layout.icon_center_radius, theme.surface_2);
-            painter.text(
-                icon.center(),
-                Align2::CENTER_CENTER,
-                if view.kind == OsdKind::Volume {
-                    "声"
+    let padding = crate::Metrics::of(view.density).panel_padding;
+    let panel = panel_frame(ui, theme, 14, padding, |ui| {
+        let icon_name = match view.kind {
+            OsdKind::Volume => {
+                if view.value.is_some_and(|value| value.0 <= 0.001) {
+                    "volume_off"
                 } else {
-                    "亮"
-                },
-                FontId::proportional(13.0),
-                theme.text,
-            );
-        }
-        OsdKind::Error => {
-            painter.circle_filled(icon.center(), layout.icon_center_radius, theme.surface_2);
-            painter.text(
-                icon.center(),
-                Align2::CENTER_CENTER,
-                "!",
-                FontId::proportional(14.0),
-                theme.text,
-            );
-        }
-        OsdKind::Info => {}
-    }
-
-    painter.text(
-        Pos2::new(layout.text_left, layout.value_top),
-        Align2::LEFT_CENTER,
-        &view.text,
-        FontId::proportional(metrics.bar_font),
-        theme.text,
-    );
-    if let Some(value) = view.value {
-        painter.text(
-            Pos2::new(layout.value_right, layout.value_top),
-            Align2::RIGHT_CENTER,
-            format!("{}%", (value.clamp(0.0, 1.0) * 100.0).round() as u8),
-            FontId::proportional(metrics.bar_font - 1.0),
-            theme.text_2,
-        );
-        let Some(slider_layout) = layout.slider else {
-            return;
+                    "volume_up"
+                }
+            }
+            OsdKind::Brightness => "light_mode",
+            OsdKind::Error => "escape",
+            OsdKind::Info => "more_horiz",
         };
-        let slider = Rect::from_min_size(
-            Pos2::new(slider_layout.rect.x as f32, slider_layout.rect.y as f32),
-            Vec2::new(
-                slider_layout.rect.width as f32,
-                slider_layout.rect.height as f32,
-            ),
-        );
-        let track = Rect::from_center_size(
-            slider.center(),
-            Vec2::new(slider.width(), slider_layout.track_height),
-        );
-        painter.rect_filled(track, CornerRadius::same(3), theme.surface_3);
-        painter.rect_filled(
-            Rect::from_min_size(
-                track.min,
-                Vec2::new(track.width() * value.clamp(0.0, 1.0), track.height()),
-            ),
-            CornerRadius::same(3),
-            theme.accent,
-        );
-        let response = ui.interact(
-            slider,
-            Id::unique(("osd-slider", view.text.as_str())),
-            Sense::click_and_drag(),
-        );
-        if (response.clicked() || response.dragged())
-            && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
-        {
-            let value = ((pointer.x - slider.left()) / slider.width().max(1.0)).clamp(0.0, 1.0);
-            clicked.push(match view.kind {
-                OsdKind::Brightness => UiAction::SetBrightness((value * 100.0) as u8),
-                _ => UiAction::SetVolume((value * 100.0) as u8),
-            });
-        }
-        widgets.push(Widget {
-            action: match view.kind {
-                OsdKind::Brightness => UiAction::SetBrightness((value * 100.0) as u8),
-                _ => UiAction::SetVolume((value * 100.0) as u8),
+        let label = view.text.clone();
+        sides_row(
+            ui,
+            ui.spacing().interact_size.y,
+            ui.spacing().item_spacing.x,
+            |ui| {
+                let icon_rect = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(24.0, ui.spacing().interact_size.y),
+                );
+                paint_icon(ui, icons, icon_name, icon_rect, theme.text);
+                ui.add_space(32.0);
+                ui.add(egui::Label::new(egui::RichText::new(&label).color(theme.text)).truncate());
+                icon_rect
             },
-            action_label: "osd.slider",
-            text: view.text.clone(),
-            rect: track,
-            icon_rect: None,
-        });
-    }
+            |ui| {
+                if let Some(value) = view.value {
+                    let text = format!("{}%", (value.0.clamp(0.0, 1.0) * 100.0).round() as u8);
+                    ui.label(egui::RichText::new(text).color(theme.text_2));
+                }
+                egui::Rect::NOTHING
+            },
+        );
+        if let Some(value) = view.value {
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    let action = match view.kind {
+                        OsdKind::Brightness => UiAction::SetBrightness(0),
+                        _ => UiAction::SetVolume(0),
+                    };
+                    pill_slider(
+                        ui,
+                        out,
+                        theme,
+                        SliderSpec {
+                            label: &view.text,
+                            value: value.0,
+                            available: true,
+                            action,
+                            action_label: "osd.slider",
+                        },
+                    );
+                },
+            );
+        }
+    });
+    out.content_rect = panel.response.rect;
+}
+
+pub fn osd_content_size(view: &OsdView) -> egui::Vec2 {
+    view.content_size(view.density)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{
+        assert_idle_no_repaint, assert_layout_invariants, assert_no_overlap, click_widget,
+        run_ui_frame_full, test_viewport,
+    };
 
-    #[test]
-    fn volume_osd_registers_a_slider_inside_the_panel() {
-        let view = OsdView {
-            width: 280.0,
-            height: 78.0,
-            density: Density::Comfortable,
-            text: "音量".to_owned(),
-            value: Some(0.42),
-            kind: OsdKind::Volume,
-        };
-        let (widgets, _) = crate::run_ui_frame(280.0, 78.0, |ui, widgets, clicked| {
-            paint_osd(
-                ui,
-                &view,
-                Theme::resolve(&Default::default(), true),
-                widgets,
-                clicked,
-            );
-        });
-        assert!(widgets.iter().any(|widget| {
-            widget.action == UiAction::SetVolume(42) && widget.action_label == "osd.slider"
-        }));
-        assert!(
-            widgets
-                .iter()
-                .all(|widget| widget.rect.max.x <= 280.0 && widget.rect.max.y <= view.height),
-            "OSD controls escaped the panel: {widgets:?}"
-        );
+    fn view(kind: OsdKind, value: Option<f32>, density: Density) -> OsdView {
+        OsdView {
+            density,
+            text: match kind {
+                OsdKind::Volume => "音量",
+                OsdKind::Brightness => "亮度",
+                OsdKind::Info => "已连接",
+                OsdKind::Error => "连接失败",
+            }
+            .to_owned(),
+            value: value.map(HashF32),
+            kind,
+        }
     }
 
     #[test]
-    fn compact_osd_uses_its_own_geometry() {
-        let layout = nekoland_shell::ui::OsdMetrics::of(true, Density::Compact);
-        let view = OsdView {
-            width: layout.width,
-            height: layout.height,
-            density: Density::Compact,
-            text: "音量".to_owned(),
-            value: Some(0.42),
-            kind: OsdKind::Volume,
-        };
-        let (widgets, _) = crate::run_ui_frame(view.width, view.height, |ui, widgets, clicked| {
-            paint_osd(
-                ui,
-                &view,
-                Theme::resolve(&Default::default(), true),
-                widgets,
-                clicked,
+    fn all_osd_kinds_fit_and_idle_without_repainting() {
+        let theme = Theme::resolve(&Default::default(), true);
+        for density in [Density::Compact, Density::Comfortable] {
+            for (kind, value) in [
+                (OsdKind::Volume, Some(0.42)),
+                (OsdKind::Brightness, Some(0.7)),
+                (OsdKind::Info, None),
+                (OsdKind::Error, None),
+            ] {
+                let view = view(kind, value, density);
+                let constraint = view.content_size(density);
+                let (out, full) =
+                    run_ui_frame_full(constraint, density, theme, Vec::new(), |ui, icons, out| {
+                        paint_osd(ui, &view, icons, theme, out)
+                    });
+                assert_layout_invariants(&out, constraint);
+                let widgets = out.widgets.iter().collect::<Vec<_>>();
+                assert_no_overlap(&widgets);
+                assert_idle_no_repaint(&full, test_viewport());
+            }
+        }
+    }
+
+    #[test]
+    fn slider_clicks_emit_volume_or_brightness() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let density = Density::Comfortable;
+        for (kind, expected) in [
+            (OsdKind::Volume, "SetVolume"),
+            (OsdKind::Brightness, "SetBrightness"),
+        ] {
+            let view = view(kind, Some(0.4), density);
+            let constraint = view.content_size(density);
+            let (out, _) =
+                run_ui_frame_full(constraint, density, theme, Vec::new(), |ui, icons, out| {
+                    paint_osd(ui, &view, icons, theme, out)
+                });
+            let slider = out
+                .widgets
+                .iter()
+                .find(|widget| widget.action_label == "osd.slider")
+                .expect("OSD slider");
+            let ctx = egui::Context::default();
+            let clicked = click_widget(
+                &ctx,
+                test_viewport(),
+                constraint,
+                density,
+                theme,
+                slider,
+                |ui, icons, out| paint_osd(ui, &view, icons, theme, out),
             );
-        });
-        let slider = widgets
-            .iter()
-            .find(|widget| widget.action_label == "osd.slider")
-            .expect("compact OSD slider");
-        assert!(
-            slider.rect.max.y <= view.height,
-            "compact slider escaped its panel: {slider:?}"
-        );
+            let emitted = clicked.actions.iter().any(|action| match expected {
+                "SetVolume" => matches!(action, UiAction::SetVolume(_)),
+                "SetBrightness" => matches!(action, UiAction::SetBrightness(_)),
+                _ => unreachable!(),
+            });
+            assert!(
+                emitted,
+                "slider did not emit {expected}: {:?}",
+                clicked.actions
+            );
+        }
+    }
+
+    #[test]
+    fn osd_content_rect_is_the_painted_panel_and_fits_the_constraint() {
+        let theme = Theme::resolve(&Default::default(), true);
+        for density in [Density::Compact, Density::Comfortable] {
+            for (kind, value) in [
+                (OsdKind::Volume, Some(0.42)),
+                (OsdKind::Brightness, Some(0.7)),
+                (OsdKind::Info, None),
+                (OsdKind::Error, None),
+            ] {
+                let view = view(kind, value, density);
+                let constraint = view.content_size(density);
+                let (out, _) =
+                    run_ui_frame_full(constraint, density, theme, Vec::new(), |ui, icons, out| {
+                        paint_osd(ui, &view, icons, theme, out)
+                    });
+                assert!((out.content_rect.width() - constraint.x).abs() <= 0.5);
+                assert!(out.content_rect.height() > 0.0);
+                assert!(out.content_rect.height() <= constraint.y + 0.5);
+                assert!(
+                    out.widgets
+                        .iter()
+                        .all(|widget| out.content_rect.expand(0.5).contains_rect(widget.rect)),
+                    "{kind:?}/{density:?}: painted panel does not cover its widgets: {:?}",
+                    out.content_rect
+                );
+            }
+        }
     }
 }

@@ -493,30 +493,6 @@ impl OutputUi {
         )
     }
 
-    pub fn osd(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::OsdView,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_osd(ui, view, theme, widgets, clicked);
-            },
-        )
-    }
-
     pub fn banner(
         &mut self,
         key: SurfaceKey,

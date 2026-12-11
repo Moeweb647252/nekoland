@@ -659,7 +659,7 @@ pub struct PowerMenu {
     pub output: Option<Entity>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OsdKind {
     #[default]
     Info,
@@ -1225,15 +1225,15 @@ fn push_osd(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &Out
         return;
     }
     let density = Density::resolve_popup(ctx.config, ctx.touchscreen);
-    let layout = crate::ui::OsdMetrics::of(osd.value.is_some(), density);
+    let width = 280.0_f64.min((ctx.logical.width - 16.0).max(1.0));
     desired.push((
         ctx.output,
         SurfaceKind::Osd,
         Rect::new(
-            (ctx.logical.width - layout.width as f64 - 8.0).max(0.0),
+            (ctx.logical.width - width - 8.0).max(0.0),
             (ctx.bar_height + 8.0).min(ctx.logical.height),
-            layout.width as f64,
-            layout.height.min(ctx.logical.height as f32) as f64,
+            width,
+            (ctx.logical.height - ctx.bar_height - 16.0).max(1.0),
         ),
         density,
         if ctx.touchscreen {
@@ -1244,96 +1244,9 @@ fn push_osd(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &Out
     ));
 }
 
-pub fn osd_height(osd: &Osd, density: Density) -> f64 {
-    f64::from(OsdMetrics::of(osd.value.is_some(), density).height)
-}
-
-/// OSD layout geometry shared by the shell surface and the UI painter.
-/// Icon and slider rectangles affect the panel boundary and hit testing;
-/// colors, radii and font sizes stay in `nekoland-ui`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OsdMetrics {
-    pub width: f32,
-    pub height: f32,
-    pub padding: f32,
-    pub icon_size: f32,
-    pub icon_center_radius: f32,
-    pub text_left: f32,
-    pub value_right: f32,
-    pub value_top: f32,
-    pub slider: Option<OsdSliderMetrics>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OsdSliderMetrics {
-    pub rect: Rect,
-    pub track_height: f32,
-}
-
-impl OsdMetrics {
-    pub fn of(has_value: bool, density: Density) -> Self {
-        let metrics = UiMetrics::of(density);
-        let width = 280.0;
-        let padding = metrics.popup_padding * 0.875;
-        let icon_size = metrics.control_height * 0.64;
-        let text_top = padding + metrics.bar_font * 0.47;
-        let height = if has_value {
-            padding + metrics.control_height + padding
-        } else {
-            (metrics.bar_font + padding * 2.0).max(44.0)
-        };
-        let slider = has_value.then(|| {
-            let top = (height - padding - metrics.control_height).max(text_top);
-            OsdSliderMetrics {
-                rect: Rect::new(
-                    padding as f64,
-                    top as f64,
-                    (width - padding * 2.0) as f64,
-                    (height - padding - top).max(0.0) as f64,
-                ),
-                track_height: 6.0,
-            }
-        });
-        Self {
-            width,
-            height,
-            padding,
-            icon_size,
-            icon_center_radius: icon_size * 0.464_285_7,
-            text_left: padding + icon_size + 12.0,
-            value_right: width - 16.0,
-            value_top: text_top,
-            slider,
-        }
-    }
-}
-
 #[cfg(test)]
 mod metrics_tests {
     use super::*;
-
-    #[test]
-    fn osd_geometry_changes_with_density_and_contains_its_controls() {
-        for density in [Density::Compact, Density::Comfortable] {
-            let info = OsdMetrics::of(false, density);
-            let volume = OsdMetrics::of(true, density);
-            assert!(volume.height > info.height);
-            assert!(volume.padding + volume.icon_size < volume.height);
-            if let Some(slider) = volume.slider {
-                assert!(slider.rect.y >= 0.0);
-                assert!(
-                    slider.rect.y + slider.rect.height <= f64::from(volume.height),
-                    "{density:?}: slider escaped the OSD panel"
-                );
-                assert!(slider.rect.x >= 0.0);
-                assert!(slider.rect.x + slider.rect.width <= f64::from(volume.width));
-            }
-        }
-        assert!(
-            OsdMetrics::of(true, Density::Comfortable).height
-                > OsdMetrics::of(true, Density::Compact).height
-        );
-    }
 
     #[test]
     fn title_bar_hit_slots_and_icon_stay_inside_the_surface() {
