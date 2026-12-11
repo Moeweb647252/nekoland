@@ -3,6 +3,8 @@
 > 对应规格：[`spec/13-performance.md`](spec/13-performance.md)（R-PERF-1 到 R-PERF-12），并遵循 `AGENTS.md` 与 [`plan.md`](plan.md) §5 工作约定。
 >
 > 本文把 2026-12-09 性能审计查出的 **21 项优化（P-01 到 P-21）** 及 **构建/体积收尾（P-22）** 拆成可执行、可单独提交与逐项验证的任务清单。
+>
+> 版本 v1.0，2026-12-10：P-01 到 P-22 均已实现；自动化门禁通过，真机验收项见 §0.1。
 
 ---
 
@@ -35,7 +37,53 @@
 | | P-21 | `.desktop` 扫描迁入 `loader`、图标目录预索引、修复 `pixmaps` 36× 循环、搜索预归一化与内置 SVG 预热 | R-PERF-11 | 消除启动/装包上万次主线程 `stat()` 阻塞 |
 | | P-22 | 构建产物 `strip` / `lto` / 精简依赖特性 / 评估分配器与 `malloc_trim` | R-PERF-12 | 压低体积与多 arena 稳态 RSS |
 
-> **前置步骤**：在开始 Wave 3 的 `P-06` 与 Wave 1 的 `P-10` 之前，先把 [`spec/13-performance.md`](spec/13-performance.md)（及 §8 对应的 `02-ecs.md`、`07-ui.md`、`09-system.md` 小幅同步）由用户确认并单独以 `spec:` 提交。
+### 0.1 完成状态（2026-12-10）
+
+**代码任务 22/22 已完成，剩余 0 项。** 实现提交：
+
+| 批次 | 任务与提交 |
+|---|---|
+| Wave 1 | P-09 `3e7c8b4`、P-10 `f9022c6`、P-13 `827de5a`、P-14 `82b15f6`、P-15 `a29f590`、P-11 `ee0343e` |
+| Wave 2 | P-01 `f393217`、P-02 `51aba60`、P-03 `df722ea`、P-04 `d994aa1`、P-16 `14c6a9b` + `b45f775`、P-17 `9c741cc`、P-05 `4af7342` |
+| Wave 3 | P-06 `01b2e41`、P-07 `050e45b`、P-08 `8b169ea`、P-18 `af22a78`、P-19 `7e68141`、P-20 `7542704` |
+| Wave 4 | P-12 `5322dcf` + `b9358d2`、P-21 `2527f49` + `845ed2c`、P-22 `9c67a5f` |
+
+自动化门禁（2026-12-10，含 P-01/P-05/P-06 补审补丁）：
+
+- `cargo fmt --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace -- --test-threads=1`：**586 项通过，0 失败**
+- aarch64 user-mode：`qemu-aarch64` 跑 `nekoland-config`/`nekoland-ipc`/`nekoland-shell`/`nekoland-ui`/`nekoland`，**429 项通过，0 失败**
+- `cargo bench -p nekoland-shell --bench update -- --quick`：90Hz `UserActivity` 40 窗口 **10.535–10.759 µs**（≤ 20 µs）
+- `cargo build -p nekoland --profile dist --target aarch64-unknown-linux-gnu`：通过，产物 `14,242,184` bytes，sha256 `2379a58770cc96819faad8359e826c5e55e853115657dee9a04311f1b00c39c9`
+- 结构计数：`shell_write_api = 13`、`relayout()/dispatch() = 0`、`queue_redraw/queue_all_outputs() = 33`、`UiActionMsg` 构造 1 处、shell `fn(&mut World)` 2 处（均为测试辅助）
+
+真机验收（`yunluo` / `10.2.0.9`，2026-12-10）：
+
+- **P-01：已验证。** `/sys/kernel/debug/dri/0/state` 中 cursor plane 55
+  为 `fb=65`、`AR24`、`512x512`、`crtc-pos=512x512+765+342`；primary
+  plane 37 保持 `fb=64`（`XR24 1200x2000`）。手动移动光标只更新 cursor
+  plane 位置，主平面不换 buffer。
+- **总体预算：未达成。** VirtualPad 关闭、无触摸的干净空闲状态 RSS
+  `108,368 KiB`（`VmRSS`；`RssAnon` 32,784 + `RssFile` 75,584），
+  高于 ≤95 MiB 预算约 13.2 MiB。预算未达成，记录为遗留项，不虚报为通过。
+- P-01 实现细节：默认箭头改为 `MemoryRenderBuffer` + `Argb8888`
+  （字节序与 DRM cursor BO 一致），`Kind::Cursor` 走
+  `NekoElement::Cursor`；`renderer_pixman` 必须保留，因为这块屏是
+  90° 旋转，smithay 的 `copy_element_to_cursor_bo` 在
+  `output_transform != Normal` 时拒绝快拷贝，只有 pixman 回退能继续
+  命中 cursor plane。不旋转的输出走快拷贝，不进入 pixman。
+  `bridge/ui_texture.rs::cursor_memory_element` 用缓冲原生逻辑尺寸，
+  不再把 `output_scale` 叠进元素目标尺寸，避免快拷贝因
+  `src * size` 比例不一致而提前失败。
+- P-02：真机重画耗时对比；
+- P-05：全屏 `Xrgb8888` 直出与 overlay 命中（补审已补 `Kind::ScanoutCandidate`，待真机确认）；
+- P-09：真机字形图集与 RSS；
+- P-11：真机 RSS 与 `.rodata` 缩减；
+- P-17：tty `ext-image-copy-capture` 的 dmabuf 路径；
+- P-22：`dist` 产物真机 RSS 与 `malloc_trim(0)` 收益；
+
+> **前置步骤（已完成）**：[`spec/13-performance.md`](spec/13-performance.md)（及 §8 对应的 `02-ecs.md`、`07-ui.md`、`09-system.md` 小幅同步）已由用户确认并单独以 `spec:` 提交，`P-06` 与 `P-10` 均按该版本实现。
 
 ---
 

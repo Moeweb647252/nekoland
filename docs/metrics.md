@@ -1369,6 +1369,66 @@ accept/read/flush 轮次不算空闲唤醒。
   `cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo test --workspace -- --test-threads=1` 全绿；`m5` 35 项通过。
 
+## 性能 P 阶段完成审计 — 2026-12-10
+
+- P-01 到 P-22 共 22 项均已实现，提交映射和逐项状态见
+  `plan-performance.md` §0.1；P-05 的 `ScanoutCandidate` 与
+  `linear_buffers` 测试、P-06 的 90Hz 基准为 2026-12-10 补审。
+- 自动化：`cargo fmt --check`、workspace clippy、host 全量 **585 项**
+  测试、aarch64 user-mode **429 项**测试（config 12、ipc 4+5、
+  shell 270、ui 60、nekoland 77+1）全部通过。全屏重映射修复后
+  host 全量变为 **586 项**（新增 shell 单测和 m2 端到端测试各 1 项）。
+- 性能：40 窗口 90Hz `UserActivity` 的 `Shell::update()` 为
+  `10.535–10.759 µs`，低于 20 µs 预算。
+- 截图：`overview-round.png` 目视正常，圆角缩略图、顶栏与背景无回退。
+- 构建与部署：初版 aarch64 `dist` 产物 `14,110,824` bytes，sha256
+  `2ca3578b9e10a3412508e9a9637c3e55781bf231a0d30c0f49a5a6c47005610e`。
+  P-01 修完后最终产物 `14,242,184` bytes，sha256
+  `2379a58770cc96819faad8359e826c5e55e853115657dee9a04311f1b00c39c9`。
+  2026-12-10 已部署到 `yunluo`（`10.2.0.9`），最终版
+  `/usr/bin/nekoland` 与运行进程 `/proc/3867/exe` 的 sha256 均与产物一致；
+  `nekoland.service` 为 `active (running)`，DSI-1 为
+  `1200x2000@90`、stage `canvas`。停机前旧二进制备份在
+  `/tmp/nekoland.prev-6d60268`。
+- 部署后实测（PID 1248）：空闲 RSS `107,932 KiB`；`stats` 显示
+  `DSI-1` 渲染 7 帧、跳过 1 帧，`cpu_us_avg` 21.877 ms（含首帧构图），
+  `armed_timers` 仅 `Clock`，`registered_timers=1`。注入一次指针后
+  `frames.rendered` 从 7 增至 88，随后静止不再增长（94 帧时连续 3 次
+  `stats` 保持 94），RSS 约 `110,160–112,068 KiB`。
+- 平面审计：`/sys/kernel/debug/dri/0/state` 显示 primary plane 37 使用
+  `XR24/linear` 扫描 `1200x2000`，overlay 43/49 与 cursor 55 均为
+  `fb=0`；VirtualPad 开启并注入触控后 cursor plane 仍未占用，截图
+  `deploy-audit-20261210.png` 也看不到软件光标。
+- 上述 `fb=0` 结论随后被推翻：根因是默认箭头使用
+  `TextureRenderElement`（没有 `UnderlyingStorage`），且缓冲为
+  `Abgr8888`，与 DRM cursor BO 的 `Argb8888` 不一致。改为
+  `MemoryRenderBuffer` + `Argb8888`、`Kind::Cursor`，并保留
+  `renderer_pixman` 后复验命中。
+- P-01 最终真机结果（2026-12-10，PID 3867）：
+  `/sys/kernel/debug/dri/0/state` 显示 cursor plane 55 为 `fb=65`、
+  `format=AR24`、`size=512x512`、`crtc-pos=512x512+765+342`；
+  primary plane 37 为 `fb=64`、`XR24 1200x2000`。用户手动移动光标后
+  cursor plane 位置更新，primary 的 `fb` 不变，说明只动 cursor plane。
+- 为什么保留 `renderer_pixman`：DSI-1 是 `transform=90`，smithay
+  `copy_element_to_cursor_bo` 在 `output_transform != Normal` 时拒绝
+  快拷贝；没有 pixman 时元素退化为 primary 合成，cursor plane 始终
+  `fb=0`。pixman 只用于旋转输出的 cursor 回退，不旋转时仍走快拷贝。
+- 最终部署：aarch64 `dist` 产物 `14,242,184` bytes，sha256
+  `2379a58770cc96819faad8359e826c5e55e853115657dee9a04311f1b00c39c9`；
+  `/usr/bin/nekoland` 与 `/proc/3867/exe` 的 sha256 均与产物一致。
+- 2026-12-10 复核：`fb=65`、`crtc-pos=512x512+765+342`，
+  primary plane 37 `fb=64` 未变；说明光标静止时 cursor plane 保持，
+  移动只更新平面位置。
+- 干净空闲（VirtualPad 关闭、无触摸）：
+  `frames.rendered` 在两次采样中为 148→150、`frames.skipped` 157，
+  `registered_timers=1`、
+  `armed_timers=["Clock"]`，`cpu_us_avg=1.637 ms`；RSS `108,368 KiB`
+  （`VmRSS`，`RssAnon` 32,784 + `RssFile` 75,584，`VmHWM` 121,788）。
+  仍高于 ≤95 MiB 预算约 13.2 MiB，预算未达成。
+- 未完成：P-02/P-05/P-09/P-11/P-17/P-22 的真机细化记录，以及空闲
+  RSS 从 `108,368 KiB` 降到 `≤ 95 MiB`。部署后 SSH 间歇卡在认证后，
+  纯 TCP 22 端口也超时，需等链路恢复后继续。
+
 ## 全屏退出回归修复 — 2026-12-10
 
 - 现象：客户端进入全屏后过一会儿自动回到非全屏；`msg windows` 显示
