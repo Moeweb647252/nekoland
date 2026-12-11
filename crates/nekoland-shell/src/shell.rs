@@ -3231,6 +3231,84 @@ mod tests {
     }
 
     #[test]
+    fn ui_transitions_advance_without_rerunning_layout_or_focus() {
+        for kind in [
+            crate::ui::SurfaceKind::ControlCenter,
+            crate::ui::SurfaceKind::NotificationCenter,
+            crate::ui::SurfaceKind::Launchpad,
+            crate::ui::SurfaceKind::WindowList,
+        ] {
+            let (mut shell, output) = output_shell();
+            let window = canvas_window(&mut shell, output, Rect::new(20.0, 40.0, 260.0, 180.0));
+            shell
+                .app
+                .world_mut()
+                .get_mut::<OutputStage>(output)
+                .unwrap()
+                .0
+                .activate_single(window);
+            let mut update = UpdateOutput::default();
+            let frame = |ms| FrameInput {
+                now: Duration::from_millis(ms),
+                next_present: vec![(output, Duration::from_millis(ms + 11))],
+            };
+            shell.update(&frame(0), &mut update);
+            let action = match kind {
+                crate::ui::SurfaceKind::ControlCenter => crate::ui::UiAction::ToggleControlCenter,
+                crate::ui::SurfaceKind::NotificationCenter => {
+                    crate::ui::UiAction::OpenNotificationCenter
+                }
+                crate::ui::SurfaceKind::Launchpad => crate::ui::UiAction::OpenLaunchpad,
+                crate::ui::SurfaceKind::WindowList => crate::ui::UiAction::Overview,
+                _ => unreachable!(),
+            };
+            shell.send(crate::policy::UiActionMsg {
+                output,
+                surface: None,
+                opened_by: InputKind::Touch,
+                action,
+            });
+            shell.update(&frame(11), &mut update);
+            let surface = ui_surface_on_output(shell.world(), output, kind)
+                .unwrap_or_else(|| panic!("{kind:?} did not open a surface"));
+            let baseline = shell.world().resource::<crate::ops::LayoutStats>();
+            let baseline = *baseline;
+            for step in 2..=12 {
+                shell.update(&frame(step * 11), &mut update);
+                let stats = shell.world().resource::<crate::ops::LayoutStats>();
+                assert_eq!(
+                    (
+                        stats.last_updates,
+                        stats.last_work_area_updates,
+                        stats.last_thumbnail_updates
+                    ),
+                    (0, 0, 0),
+                    "{kind:?} reran layout at step {step}"
+                );
+                assert_eq!(
+                    stats.thumbnail_updates, baseline.thumbnail_updates,
+                    "{kind:?} reran thumbnail layout at step {step}"
+                );
+                assert_eq!(
+                    stats.ui_surface_updates, baseline.ui_surface_updates,
+                    "{kind:?} resynced UI surfaces at step {step}"
+                );
+                assert_eq!(
+                    stats.focus_updates, baseline.focus_updates,
+                    "{kind:?} reran focus at step {step}"
+                );
+            }
+            assert!(
+                shell
+                    .world()
+                    .get::<crate::ui::UiTransition>(surface)
+                    .is_some_and(|transition| transition.driver.is_animating()),
+                "{kind:?} was not animating after the tracked frames"
+            );
+        }
+    }
+
+    #[test]
     fn config_reload_retunes_an_in_flight_control_center_transition() {
         use crate::policy::UiMotionCmd;
         let (mut shell, output) = output_shell();

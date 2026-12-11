@@ -1123,13 +1123,15 @@ accept/read/flush 轮次不算空闲唤醒。
 
 - 门禁：`cargo fmt --all --check`、`cargo clippy --locked --workspace
   --all-targets -- -D warnings`、`cargo test --locked --workspace --
-  --test-threads=1` 全绿。`nekoland-shell` 293 项、`nekoland-ui` 76 项、
-  `nekoland` 库 78 项、`m0` 19 项、`m2` 30 项、`m3` 33 项、`m4` 9 项、
+  --test-threads=1` 全绿。`nekoland-shell` 295 项、`nekoland-ui` 76 项、
+  `nekoland` 库 82 项、`m0` 19 项、`m2` 30 项、`m3` 33 项、`m4` 9 项、
   `m5` 43 项、`m6` 14 项、`u0` 5 项、`virtual_pad` 12 项。
 - 行为不变量：近零关闭精确吸附、`Edge` / `MultiFinger` 取消复位、逻辑关闭
   当帧焦点与命中透传、退场中途重开反向 retarget、动画期间零
   `LayoutStats` 增量、静止后无 `EstimatedVBlank` 残留，均由 shell 单测与
-  `m5` / `m2` 覆盖并通过。
+  `m5` / `m2` 覆盖并通过。`ui_transitions_advance_without_rerunning_layout_or_focus`
+  对控制中心、通知中心、Launchpad、窗口列表逐个打开，连续 11 帧动画推进期间
+  断言窗口布局、工作区、缩略图、`UiSurface` 同步与焦点更新计数均不增长。
 - 旋转快照：`m2` 覆盖 `0°→90°` 与 `90°→270°`；中间帧按弹簧角度旋转并淡出，
   收敛后快照释放且无 `EstimatedVBlank`。截图见
   `target/test-artifacts/rotation-0-to-90.png`、
