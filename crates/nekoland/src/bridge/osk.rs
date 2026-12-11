@@ -1,6 +1,6 @@
 use super::*;
+use egui::Vec2;
 use nekoland_ui::OskView;
-use std::hash::{Hash, Hasher};
 
 pub(super) struct OskFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -75,8 +75,8 @@ pub(super) fn build_osk(
     let bounds = osk_bounds(display_size, &geometry, osk.alternate.as_ref());
     let modifiers = osk.typed_modifiers();
     let view = OskView {
-        width: bounds.width as f32,
-        height: bounds.height as f32,
+        width: nekoland_ui::HashF32(bounds.width as f32),
+        height: nekoland_ui::HashF32(bounds.height as f32),
         form: osk.form,
         keyboard: shift_rect(geometry.keyboard, bounds),
         panels: geometry
@@ -122,22 +122,16 @@ pub(super) fn build_osk(
         .wallpaper_luma(&ui.wallpaper)
         .is_none_or(|luma| luma < 140);
     let theme = nekoland_ui::Theme::resolve_ui(&ui, dark_bar);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    density.hash(&mut hasher);
-    ui.theme.hash(&mut hasher);
-    ui.size.hash(&mut hasher);
-    ui.accent.hash(&mut hasher);
-    ui.font.hash(&mut hasher);
-    ui.font_cjk.hash(&mut hasher);
-    ui.wallpaper.hash(&mut hasher);
-    ui.wallpaper_color.hash(&mut hasher);
-    dark_bar.hash(&mut hasher);
     let entity = ensure_osk_surface(state, output, bounds, hit)?;
+    let hash = super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view: &view,
+        scale_bits: scale.to_bits(),
+        dark_bar,
+        style: super::ui_pipeline::UiStyleKey::new(&ui),
+    });
     let input = OskInput {
         view,
-        hash: hasher.finish(),
+        hash,
         density,
         scale,
         theme,
@@ -256,78 +250,27 @@ fn union(a: ShellRect, b: ShellRect) -> ShellRect {
 }
 
 fn refresh_osk(state: &mut Nekoland, output: Entity, entity: Entity, input: &OskInput) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(input.theme, input.density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::Osk,
     };
-    let (mut layout, actions) = ui_output.osk(
-        key,
-        &input.view,
-        input.density,
-        input.theme,
-        input.scale as f32,
-        &mut events,
-    );
-    let repaint_delay = layout.repaint_delay;
-    let paint_us = {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        match runtime.ui.paint_surface(
-            backend.renderer(),
+    let _ = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "on-screen keyboard render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        }
-    };
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
+            key,
+            constraint: Vec2::new(input.view.width.0, input.view.height.0),
+            density: input.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.hash,
+            label: "on-screen keyboard",
+        },
+        |ui, icons, out| {
+            nekoland_ui::paint_osk(ui, &input.view, input.density, input.theme, icons, out);
+        },
+    );
 }
 
 fn osk_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Option<OskFrame> {

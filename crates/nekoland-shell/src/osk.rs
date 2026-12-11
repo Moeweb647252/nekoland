@@ -342,7 +342,7 @@ pub enum OskReason {
     Manual,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct AlternatePopup {
     pub key: OskKeyId,
     pub options: Vec<String>,
@@ -877,7 +877,7 @@ fn apply_purpose(purpose: OskPurpose, text: String) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct OskKeyVisual {
     pub id: OskKeyId,
     pub rect: Rect,
@@ -885,7 +885,7 @@ pub struct OskKeyVisual {
     pub pressed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub struct OskFormOption {
     pub form: OskForm,
     pub rect: Rect,

@@ -1,5 +1,3 @@
-use std::hash::{Hash, Hasher};
-
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
 use nekoland_shell::{
     UiAction,
@@ -8,12 +6,12 @@ use nekoland_shell::{
     ui::Density,
 };
 
-use crate::{IconCache, Metrics, Theme, Widget};
+use crate::{HashF32, IconCache, Metrics, Theme, Widget};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct OskView {
-    pub width: f32,
-    pub height: f32,
+    pub width: HashF32,
+    pub height: HashF32,
     pub form: OskForm,
     pub keyboard: ShellRect,
     pub panels: Vec<ShellRect>,
@@ -29,45 +27,6 @@ pub struct OskView {
     pub ime_name: String,
     pub modifiers: nekoland_shell::osk::OskModifiers,
     pub sensitive: bool,
-}
-
-impl Hash for OskView {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.width.to_bits().hash(state);
-        self.height.to_bits().hash(state);
-        self.form.hash(state);
-        hash_rect(self.keyboard, state);
-        for panel in &self.panels {
-            hash_rect(*panel, state);
-        }
-        hash_rect(self.candidate, state);
-        hash_rect(self.drag, state);
-        hash_rect(self.form_button, state);
-        for option in &self.form_options {
-            option.form.hash(state);
-            hash_rect(option.rect, state);
-        }
-        for key in &self.keys {
-            key.id.hash(state);
-            hash_rect(key.rect, state);
-            key.label.hash(state);
-            key.pressed.hash(state);
-        }
-        self.pressed.hash(state);
-        if let Some(alternate) = &self.alternate {
-            alternate.key.hash(state);
-            hash_rect(alternate.anchor, state);
-            alternate.options.hash(state);
-            alternate.selected.hash(state);
-        } else {
-            0u8.hash(state);
-        }
-        self.candidates.hash(state);
-        self.candidate_selected.hash(state);
-        self.ime_name.hash(state);
-        self.modifiers.hash(state);
-        self.sensitive.hash(state);
-    }
 }
 
 impl OskView {
@@ -87,21 +46,13 @@ impl OskView {
     }
 }
 
-fn hash_rect<H: Hasher>(rect: ShellRect, state: &mut H) {
-    rect.x.to_bits().hash(state);
-    rect.y.to_bits().hash(state);
-    rect.width.to_bits().hash(state);
-    rect.height.to_bits().hash(state);
-}
-
 pub fn paint_osk(
     ui: &mut Ui,
     view: &OskView,
     density: Density,
     theme: Theme,
-    widgets: &mut Vec<Widget>,
-    _clicked: &mut Vec<UiAction>,
     icons: &mut IconCache,
+    out: &mut crate::UiOutput,
 ) {
     let metrics = Metrics::of(density);
     for panel in &view.panels {
@@ -120,7 +71,7 @@ pub fn paint_osk(
     let grip = Rect::from_center_size(drag.center(), Vec2::new(40.0, 4.0));
     ui.painter()
         .rect_filled(grip, CornerRadius::same(2), theme.text_3);
-    widgets.push(Widget {
+    out.register(Widget {
         action: UiAction::OskDrag,
         action_label: "osk.drag",
         text: "拖动".to_owned(),
@@ -137,7 +88,7 @@ pub fn paint_osk(
         14.0,
         theme.text_2,
     );
-    widgets.push(Widget {
+    out.register(Widget {
         action: UiAction::OskFormMenu,
         action_label: "osk.form-menu",
         text: "键盘形态".to_owned(),
@@ -180,7 +131,7 @@ pub fn paint_osk(
                     theme.text
                 },
             );
-            widgets.push(Widget {
+            out.register(Widget {
                 action: UiAction::OskCandidate(index),
                 action_label: "osk.candidate",
                 text: item.clone(),
@@ -249,7 +200,7 @@ pub fn paint_osk(
                 },
             );
         }
-        widgets.push(Widget {
+        out.register(Widget {
             action: UiAction::OskKey(key.id),
             action_label: "osk.key",
             text: key.label.clone(),
@@ -286,7 +237,7 @@ pub fn paint_osk(
                     theme.text
                 },
             );
-            widgets.push(Widget {
+            out.register(Widget {
                 action: UiAction::OskAlternate(index),
                 action_label: "osk.alternate",
                 text: option.clone(),
@@ -312,7 +263,7 @@ pub fn paint_osk(
             Stroke::new(1.0, theme.outline),
             StrokeKind::Inside,
         );
-        widgets.push(Widget {
+        out.register(Widget {
             action: UiAction::Consume,
             action_label: "osk.form-backdrop",
             text: String::new(),
@@ -337,7 +288,7 @@ pub fn paint_osk(
                     theme.text
                 },
             );
-            widgets.push(Widget {
+            out.register(Widget {
                 action: UiAction::OskForm(option.form),
                 action_label: "osk.form",
                 text: form_label(option.form).to_owned(),
@@ -346,6 +297,7 @@ pub fn paint_osk(
             });
         }
     }
+    out.content_rect = ui.min_rect();
 }
 
 fn form_label(form: OskForm) -> &'static str {
@@ -424,8 +376,8 @@ mod tests {
     fn view(form: OskForm, picker: bool) -> OskView {
         let keyboard = ShellRect::new(80.0, 360.0, 480.0, 240.0);
         OskView {
-            width: 640.0,
-            height: 600.0,
+            width: HashF32(640.0),
+            height: HashF32(600.0),
             form,
             keyboard,
             panels: match form {
@@ -470,7 +422,7 @@ mod tests {
             viewport_id,
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                Vec2::new(view.width, view.height),
+                Vec2::new(view.width.0, view.height.0),
             )),
             viewports: std::iter::once((
                 viewport_id,
@@ -478,7 +430,7 @@ mod tests {
                     native_pixels_per_point: Some(1.0),
                     inner_rect: Some(Rect::from_min_size(
                         Pos2::ZERO,
-                        Vec2::new(view.width, view.height),
+                        Vec2::new(view.width.0, view.height.0),
                     )),
                     ..Default::default()
                 },
@@ -488,15 +440,17 @@ mod tests {
         };
         let output = ctx.run_ui(input, |ui| {
             let mut icons = IconCache::default();
+            let mut out = crate::UiOutput::default();
             paint_osk(
                 ui,
                 view,
                 Density::Comfortable,
                 Theme::resolve(&Default::default(), true),
-                &mut widgets,
-                &mut clicked,
                 &mut icons,
+                &mut out,
             );
+            widgets.extend(out.widgets);
+            clicked.extend(out.actions);
         });
         output.drop_without_applying_deltas();
         widgets

@@ -286,48 +286,6 @@ impl OutputUi {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run(
-        &mut self,
-        key: SurfaceKey,
-        size: Vec2,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-        track_hover: bool,
-        mut paint: impl FnMut(
-            &mut egui::Ui,
-            Density,
-            nekoland_ui::Theme,
-            &mut Vec<nekoland_ui::Widget>,
-            &mut Vec<UiAction>,
-            &mut nekoland_ui::IconCache,
-            bool,
-        ),
-    ) -> (PaintResult, Vec<UiAction>) {
-        let (layout, out) = self.run_surface(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            |ui, icons, out| {
-                paint(
-                    ui,
-                    density,
-                    theme,
-                    &mut out.widgets,
-                    &mut out.actions,
-                    icons,
-                    track_hover,
-                );
-            },
-        );
-        (layout, out.actions)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_at(
         &mut self,
         viewport: ViewportId,
@@ -411,54 +369,6 @@ impl OutputUi {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn window_list(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::WindowListView,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            true,
-            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_window_list(ui, view, density, theme, widgets, clicked);
-            },
-        )
-    }
-
-    pub fn osk(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::OskView,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, density, theme, widgets, clicked, icons, _track_hover| {
-                nekoland_ui::paint_osk(ui, view, density, theme, widgets, clicked, icons);
-            },
-        )
-    }
-
     pub fn virtual_pad_atlas(
         &mut self,
         output: nekoland_shell::bevy_ecs::prelude::Entity,

@@ -1,7 +1,7 @@
 use super::*;
+use egui::Vec2;
 use nekoland_shell::components::ThumbnailRect;
 use nekoland_ui::{WindowListEntry, WindowListView};
-use std::hash::{Hash, Hasher};
 
 pub(super) struct WindowListFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -9,6 +9,8 @@ pub(super) struct WindowListFrame {
 
 struct WindowListInput {
     view: WindowListView,
+    width: f32,
+    height: f32,
     hash: u64,
     density: nekoland_shell::ui::Density,
     theme: nekoland_ui::Theme,
@@ -24,6 +26,85 @@ pub(super) fn build_window_list(
     if locked || !state.ui.fonts_loaded {
         return None;
     }
+    let (stage, surface_rect, density, origin_y, touchscreen) =
+        window_list_snapshot(state, output)?;
+    let hash = window_list_hash(
+        state,
+        WindowListHashInput {
+            display_size,
+            origin_y,
+            density,
+            touchscreen,
+            scale,
+            stage: &stage,
+            output,
+        },
+    );
+    let entity = {
+        let Nekoland {
+            shell,
+            backend,
+            runtime,
+            ..
+        } = state;
+        match runtime.ui.ensure_surface(
+            shell.world(),
+            backend.renderer(),
+            output,
+            nekoland_shell::ui::SurfaceKind::WindowList,
+        ) {
+            Ok(Some(entity)) => entity,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "failed to initialize window list");
+                return None;
+            }
+        }
+    };
+    let needs_ui = super::ui_pipeline::surface_needs_paint(entity, hash, state);
+    if needs_ui {
+        let ui = state
+            .shell
+            .world()
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| config.0.ui.clone())
+            .unwrap_or_default();
+        let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
+        let view = WindowListView {
+            width: nekoland_ui::HashF32(display_size.width as f32),
+            height: nekoland_ui::HashF32((display_size.height - origin_y) as f32),
+            density,
+            entries,
+            touchscreen,
+        };
+        let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
+        let input = WindowListInput {
+            view,
+            width: display_size.width as f32,
+            height: (display_size.height - origin_y) as f32,
+            hash,
+            density,
+            theme,
+        };
+        refresh_window_list(state, output, entity, &input, scale);
+    }
+    let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
+    let previews = window_previews(state, entity, &entries, scale);
+    let mut elements = previews;
+    elements.extend(window_list_elements(state, entity, scale));
+    Some(WindowListFrame { elements })
+}
+
+fn window_list_snapshot(
+    state: &Nekoland,
+    output: Entity,
+) -> Option<(
+    nekoland_shell::stage::Stage,
+    Option<nekoland_shell::ui::UiSurface>,
+    nekoland_shell::ui::Density,
+    f64,
+    bool,
+)> {
     let stage = state
         .shell
         .world()
@@ -58,68 +139,7 @@ pub(super) fn build_window_list(
         .as_ref()
         .map(|surface| surface.rect.y)
         .unwrap_or(0.0);
-    let hash = window_list_hash(
-        state,
-        &stage,
-        display_size,
-        origin_y,
-        density,
-        touchscreen,
-        scale,
-    );
-    let entity = {
-        let Nekoland {
-            shell,
-            backend,
-            runtime,
-            ..
-        } = state;
-        match runtime.ui.ensure_surface(
-            shell.world(),
-            backend.renderer(),
-            output,
-            nekoland_shell::ui::SurfaceKind::WindowList,
-        ) {
-            Ok(Some(entity)) => entity,
-            Ok(None) => return None,
-            Err(error) => {
-                tracing::warn!(%error, "failed to initialize window list");
-                return None;
-            }
-        }
-    };
-    let needs_ui = state.ui.surface(entity).is_none_or(|surface| {
-        surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
-    });
-    if needs_ui {
-        let ui = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ShellConfig>()
-            .map(|config| config.0.ui.clone())
-            .unwrap_or_default();
-        let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
-        let view = WindowListView {
-            width: display_size.width as f32,
-            height: (display_size.height - origin_y) as f32,
-            density,
-            entries,
-            touchscreen,
-        };
-        let theme = nekoland_ui::Theme::resolve_ui(&ui, true);
-        let input = WindowListInput {
-            view,
-            hash,
-            density,
-            theme,
-        };
-        refresh_window_list(state, output, entity, &input, scale);
-    }
-    let entries = window_list_entries(state, &stage, surface_rect.as_ref(), origin_y);
-    let previews = window_previews(state, entity, &entries, scale);
-    let mut elements = previews;
-    elements.extend(window_list_elements(state, entity, scale));
-    Some(WindowListFrame { elements })
+    Some((stage, surface_rect, density, origin_y, touchscreen))
 }
 
 fn window_list_ui_size(state: &Nekoland) -> nekoland_shell::config::UiSize {
@@ -147,15 +167,26 @@ fn window_list_surface(state: &Nekoland, output: Entity) -> Option<nekoland_shel
         })
 }
 
-fn window_list_hash(
-    state: &Nekoland,
-    stage: &nekoland_shell::stage::Stage,
+struct WindowListHashInput<'a> {
     display_size: ShellSize,
     origin_y: f64,
     density: nekoland_shell::ui::Density,
     touchscreen: bool,
     scale: f64,
-) -> u64 {
+    stage: &'a nekoland_shell::stage::Stage,
+    output: Entity,
+}
+
+fn window_list_hash(state: &Nekoland, input: WindowListHashInput<'_>) -> u64 {
+    let WindowListHashInput {
+        display_size,
+        origin_y,
+        density,
+        touchscreen,
+        scale,
+        stage,
+        output,
+    } = input;
     let world = state.shell.world();
     let ui = world
         .get_resource::<nekoland_shell::ShellConfig>()
@@ -167,42 +198,21 @@ fn window_list_hash(
         default_ui = nekoland_shell::config::UiConfig::default();
         &default_ui
     };
-    let mut entries_hasher = std::collections::hash_map::DefaultHasher::new();
-    for item in &stage.recents {
-        for window in item.windows() {
-            let thumb = world.get::<ThumbnailRect>(window).map(|rect| rect.0);
-            let info = world.get::<AppInfo>(window);
-            (
-                window,
-                thumb.map(|rect| {
-                    (
-                        rect.x.to_bits(),
-                        rect.y.to_bits(),
-                        rect.width.to_bits(),
-                        rect.height.to_bits(),
-                    )
-                }),
-                info.map(|info| (&info.app_id, &info.title)),
-            )
-                .hash(&mut entries_hasher);
-        }
-    }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (
-        (display_size.width as f32).to_bits(),
-        ((display_size.height - origin_y) as f32).to_bits(),
+    let surface = window_list_surface(state, output);
+    let entries = window_list_entries(state, stage, surface.as_ref(), origin_y);
+    let view = WindowListView {
+        width: nekoland_ui::HashF32(display_size.width as f32),
+        height: nekoland_ui::HashF32((display_size.height - origin_y) as f32),
         density,
-        entries_hasher.finish(),
+        entries,
         touchscreen,
-        scale.to_bits(),
-        ui.theme,
-        ui.size,
-        &ui.accent,
-        &ui.wallpaper,
-        &ui.wallpaper_color,
-    )
-        .hash(&mut hasher);
-    hasher.finish()
+    };
+    super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view: &view,
+        scale_bits: scale.to_bits(),
+        dark_bar: true,
+        style: super::ui_pipeline::UiStyleKey::new(ui),
+    })
 }
 
 fn window_list_entries(
@@ -236,10 +246,10 @@ fn window_list_entries(
             };
             entries.push(WindowListEntry {
                 window,
-                rect: egui::Rect::from_min_size(
+                rect: nekoland_ui::HashRect(egui::Rect::from_min_size(
                     egui::pos2((thumb.x - origin_x) as f32, (thumb.y - origin_y) as f32),
                     egui::vec2(thumb.width as f32, thumb.height as f32),
-                ),
+                )),
                 title,
             });
         }
@@ -254,78 +264,27 @@ fn refresh_window_list(
     input: &WindowListInput,
     scale: f64,
 ) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(input.theme, input.density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::WindowList,
     };
-    let (mut layout, actions) = ui_output.window_list(
-        key,
-        &input.view,
-        input.density,
-        input.theme,
-        scale as f32,
-        &mut events,
-    );
-    let repaint_delay = layout.repaint_delay;
-    let paint_us = {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        match runtime.ui.paint_surface(
-            backend.renderer(),
+    let _ = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "window list render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        }
-    };
-    if let Some(surface) = state.ui.surface_mut(entity) {
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
+            key,
+            constraint: Vec2::new(input.width, input.height),
+            density: input.density,
+            theme: input.theme,
+            scale,
+            hash: input.hash,
+            label: "window list",
+        },
+        |ui, _icons, out| {
+            nekoland_ui::paint_window_list(ui, &input.view, input.density, input.theme, out);
+        },
+    );
 }
 
 fn window_previews(
@@ -360,11 +319,12 @@ fn window_previews(
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             continue;
         }
+        let entry_rect = entry.rect.0;
         let rect = ShellRect::new(
-            origin.x + entry.rect.min.x as f64 * composite_scale,
-            origin.y + entry.rect.min.y as f64 * composite_scale,
-            entry.rect.width() as f64 * composite_scale,
-            entry.rect.height() as f64 * composite_scale,
+            origin.x + entry_rect.min.x as f64 * composite_scale,
+            origin.y + entry_rect.min.y as f64 * composite_scale,
+            entry_rect.width() as f64 * composite_scale,
+            entry_rect.height() as f64 * composite_scale,
         );
         let crop = super::frame::physical_ui_rect(rect, scale);
         let origin = Point::<i32, Physical>::from((crop.loc.x, crop.loc.y));
