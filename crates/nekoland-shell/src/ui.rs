@@ -109,10 +109,6 @@ pub fn title_bar_icon_rect(height: f32) -> Rect {
     Rect::new(10.0, (height as f64 - size) * 0.5, size, size)
 }
 
-pub fn wifi_password_height(metrics: UiMetrics) -> f32 {
-    metrics.control_height * 2.0 + 10.0
-}
-
 pub fn power_dialog_panel(output: Size, confirm: bool) -> Rect {
     let width = if confirm { 360.0_f64 } else { 420.0 }.min(output.width - 32.0);
     let height = 190.0_f64.min(output.height - 32.0);
@@ -878,8 +874,6 @@ struct SharedSurfaceState<'a> {
     menu: &'a TopBarMenu,
     osd: &'a Osd,
     osk: &'a crate::osk::Osk,
-    system: &'a crate::system::SystemStatus,
-    password: &'a UiPasswordDraft,
     power_menu: &'a PowerMenu,
     banner: &'a crate::system::NotificationBanner,
 }
@@ -895,8 +889,6 @@ fn output_shared_state<'a>(state: &'a UiSurfaceState<'a>) -> SharedSurfaceState<
         menu: &state.menu,
         osd: &state.osd,
         osk: &state.osk,
-        system: &state.system,
-        password: &state.password,
         power_menu: &state.power_menu,
         banner: &state.banner,
     }
@@ -935,8 +927,6 @@ fn push_output(
             menu: shared.menu,
             osd: shared.osd,
             osk: shared.osk,
-            system: shared.system,
-            password: shared.password,
             power_menu: shared.power_menu,
             reveal_visible,
             overview: info.overview,
@@ -988,8 +978,6 @@ struct OutputSurfaces<'a> {
     menu: &'a TopBarMenu,
     osd: &'a Osd,
     osk: &'a crate::osk::Osk,
-    system: &'a crate::system::SystemStatus,
-    password: &'a UiPasswordDraft,
     power_menu: &'a PowerMenu,
     reveal_visible: bool,
     overview: bool,
@@ -1463,41 +1451,12 @@ fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &Ou
         return;
     };
     let density = Density::resolve_popup(ctx.config, menu.opened_by == InputKind::Touch);
-    let row_height = UiMetrics::of(density).menu_row_height as f64;
-    let (width, height, x) = match kind {
-        TopBarMenuKind::Wifi => {
-            let rows = state.system.network.networks.len().min(6) as f64;
-            let password_active = state
-                .system
-                .password_ssid
-                .as_ref()
-                .is_some_and(|ssid| state.password.key == format!("network-password:{ssid}"));
-            let password = if password_active {
-                wifi_password_height(UiMetrics::of(density)) + 8.0
-            } else {
-                0.0
-            };
-            (
-                320.0,
-                48.0 + rows * 42.0
-                    + f64::from(password)
-                    + UiMetrics::of(density).popup_padding as f64,
-                (ctx.logical.width - 328.0).max(0.0),
-            )
-        }
-        TopBarMenuKind::System => (232.0, 8.0 * row_height + 16.0, 8.0),
-        TopBarMenuKind::App => (232.0, 2.0 * row_height + 16.0, 8.0),
-        TopBarMenuKind::Window => {
-            let windows = state
-                .title_windows
-                .iter()
-                .filter(|window| window.output == ctx.output)
-                .count() as f64;
-            (232.0, (5.0 + windows).max(2.0) * row_height + 16.0, 8.0)
-        }
-        TopBarMenuKind::Ime => (232.0, 2.0 * row_height + 16.0, 8.0),
-        TopBarMenuKind::Battery => (232.0, 2.0 * row_height + 28.0, 8.0),
+    let width = match kind {
+        TopBarMenuKind::Wifi => 320.0_f64.min((ctx.logical.width - 16.0).max(1.0)),
+        _ => 240.0_f64.min((ctx.logical.width - 16.0).max(1.0)),
     };
+    let x = (ctx.logical.width - width - 8.0).max(0.0);
+    let height = (ctx.logical.height - ctx.bar_height - 12.0).max(1.0);
     desired.push((
         ctx.output,
         SurfaceKind::Menu(kind),

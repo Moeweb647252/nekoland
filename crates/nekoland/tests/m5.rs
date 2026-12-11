@@ -1093,7 +1093,7 @@ fn closing_menu_stays_rendered_during_its_fade() {
         })
     });
     tap_ui_action(&compositor, &dump, "system", 0.5, 0);
-    let dump = wait_for_json(&compositor, |dump| {
+    let dump = advance_until_json(&compositor, |dump| {
         dump["top_bar_menu"]["open"].as_str() == Some("System")
     });
     let rect = dump["ui_stats"]["surfaces"]

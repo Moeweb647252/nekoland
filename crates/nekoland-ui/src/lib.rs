@@ -25,7 +25,6 @@ mod virtual_pad;
 #[allow(dead_code)]
 mod widgets;
 mod wifi_password;
-mod wifi_password_legacy;
 mod window_list;
 
 pub use banner::{BANNER_WIDTH, BannerView, banner_height, paint_banner};
@@ -34,7 +33,9 @@ pub use control_center::{
     paint_control_center,
 };
 pub use launchpad::{LaunchpadDrag, LaunchpadState, paint_launchpad};
-pub use menu::paint_menu;
+pub use menu::{
+    MENU_DEFAULT_WIDTH, MENU_MIN_WIDTH, MenuView, WIFI_MENU_WIDTH, menu_intrinsic_width, paint_menu,
+};
 pub use notification_center::{
     CalendarView, NOTIFICATION_CENTER_WIDTH, NotificationCenterState, paint_notification_center,
 };

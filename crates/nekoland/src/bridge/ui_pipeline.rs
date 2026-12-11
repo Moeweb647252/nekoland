@@ -71,7 +71,6 @@ pub(super) struct SurfacePaint<'a> {
 
 pub(super) struct SurfacePaintResult {
     pub(super) content: egui::Rect,
-    #[allow(dead_code)]
     pub(super) actions: Vec<UiAction>,
 }
 

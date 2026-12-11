@@ -470,29 +470,6 @@ impl OutputUi {
         )
     }
 
-    pub fn menu(
-        &mut self,
-        key: SurfaceKey,
-        model: &nekoland_shell::ui::MenuModel,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(model.width(), model.height().max(1.0));
-        self.run(
-            key,
-            size,
-            model.density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, _density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_menu(ui, model, theme, widgets, clicked);
-            },
-        )
-    }
-
     pub fn banner(
         &mut self,
         key: SurfaceKey,

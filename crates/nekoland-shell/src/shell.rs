@@ -3539,6 +3539,62 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_wifi_menu_releases_internal_text_focus_and_osk() {
+        let (mut shell, output, _surface) = with_ui_surface(crate::ui::SurfaceKind::Menu(
+            crate::ui::TopBarMenuKind::Wifi,
+        ));
+        {
+            let mut menu = shell
+                .app
+                .world_mut()
+                .resource_mut::<crate::ui::TopBarMenu>();
+            menu.open = Some(crate::ui::TopBarMenuKind::Wifi);
+        }
+        let field = shell
+            .app
+            .world_mut()
+            .spawn(crate::ui::UiTextField {
+                key: "network-password:test".to_owned(),
+                value: String::new(),
+                secret: true,
+                placeholder: String::new(),
+            })
+            .id();
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::InternalFocus>()
+            .0 = Some(field);
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::osk::Osk>()
+            .internal_activated(true);
+
+        shell.send(crate::policy::UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action: crate::ui::UiAction::CloseTopBarMenu,
+        });
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        assert_eq!(
+            shell
+                .app
+                .world()
+                .resource::<crate::system::InternalFocus>()
+                .0,
+            None,
+            "closing the Wi-Fi menu must drop the internal text field focus"
+        );
+        assert!(
+            !shell.app.world().resource::<crate::osk::Osk>().visible,
+            "closing the Wi-Fi menu must hide the password OSK"
+        );
+    }
+
+    #[test]
     fn consuming_a_banner_clears_it_and_disarms_the_hide_timer() {
         let (mut shell, output) = output_shell();
         let notification = crate::system::Notification {

@@ -1,10 +1,11 @@
 use super::top_bar::{format_duration, top_bar_app_name};
 use super::*;
+use nekoland_shell::UiAction;
 use nekoland_shell::ui::{
     InputKind, MenuAnchor, MenuContext, MenuModel, SurfaceKind, TopBarMenuKind, UiMetrics,
     menu_model,
 };
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 pub(super) struct MenuFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -15,6 +16,8 @@ struct MenuInput {
     hash: u64,
     scale: f64,
     theme: nekoland_ui::Theme,
+    display_size: ShellSize,
+    anchor: MenuAnchor,
 }
 
 pub(super) fn build_menu(
@@ -64,14 +67,17 @@ pub(super) fn build_menu(
     let target = menu.target.or(menu.closing_for);
     let context = menu_context(state, output, target);
     let model = menu_model(kind, &context, anchor, density, menu.opened_by);
-    if model.height() <= 1.0 || (model.rows.is_empty() && model.detail.is_none()) {
+    if model.rows.is_empty() && model.detail.is_none() {
         return None;
     }
-    let rect = ShellRect::new(
-        (anchor.x as f64).clamp(0.0, (display_size.width - model.width() as f64).max(0.0)),
+    let menu_width = menu_placeholder_width(kind, display_size);
+    let menu_height =
+        (display_size.height - UiMetrics::of(density).bar_height as f64 - 12.0).max(1.0);
+    let mut rect = ShellRect::new(
+        (anchor.x as f64).clamp(0.0, (display_size.width - menu_width).max(0.0)),
         (anchor.y as f64).clamp(0.0, display_size.height),
-        model.width() as f64,
-        model.height() as f64,
+        menu_width,
+        menu_height,
     );
     let hash = menu_hash(&menu_ui_config(state), &model, scale);
     let entity = {
@@ -103,6 +109,8 @@ pub(super) fn build_menu(
         hash,
         scale,
         theme: nekoland_ui::Theme::resolve_ui(&menu_ui_config(state), true),
+        display_size,
+        anchor,
     });
     if let Some(input) = &input {
         refresh_menu(state, output, entity, input);
@@ -112,8 +120,18 @@ pub(super) fn build_menu(
     {
         surface.rendered.widgets.clear();
     }
-    crate::bridge::set_ui_rect(state, entity, rect);
+    if let Some(surface) = state.ui.surface(entity) {
+        rect = surface.rect;
+    }
     menu_elements(state, entity, rect, scale)
+}
+
+fn menu_placeholder_width(kind: TopBarMenuKind, display_size: ShellSize) -> f64 {
+    let width = match kind {
+        TopBarMenuKind::Wifi => f64::from(nekoland_ui::WIFI_MENU_WIDTH),
+        _ => f64::from(nekoland_ui::MENU_DEFAULT_WIDTH),
+    };
+    width.min((display_size.width - 16.0).max(1.0))
 }
 
 fn menu_popup_density(state: &Nekoland, opened_by: InputKind) -> nekoland_shell::ui::Density {
@@ -143,18 +161,18 @@ fn menu_anchor(
 ) -> Option<MenuAnchor> {
     let bar = state.ui.top_bar(output)?;
     let action = match kind {
-        TopBarMenuKind::System => "system",
-        TopBarMenuKind::App => "app",
-        TopBarMenuKind::Window => "window",
-        TopBarMenuKind::Ime => "ime",
-        TopBarMenuKind::Battery => "battery",
-        TopBarMenuKind::Wifi => "wifi",
+        TopBarMenuKind::System => UiAction::OpenSystemMenu,
+        TopBarMenuKind::App => UiAction::OpenAppMenu,
+        TopBarMenuKind::Window => UiAction::OpenWindowMenu,
+        TopBarMenuKind::Ime => UiAction::OpenImeMenu,
+        TopBarMenuKind::Battery => UiAction::OpenBatteryMenu,
+        TopBarMenuKind::Wifi => UiAction::OpenWifiMenu,
     };
     let widget = bar
         .rendered
         .widgets
         .iter()
-        .find(|widget| widget.action_label == action)?;
+        .find(|widget| widget.action == action)?;
     Some(MenuAnchor {
         x: widget.rect.left().max(8.0),
         y: UiMetrics::of(density).bar_height + 4.0,
@@ -301,96 +319,65 @@ fn menu_window_rows(
 struct MenuRenderKey<'a> {
     model: &'a MenuModel,
     scale_bits: u64,
-    theme: nekoland_shell::config::Theme,
-    accent: &'a str,
+    style: super::ui_pipeline::UiStyleKey<'a>,
 }
 
 fn menu_hash(config: &nekoland_shell::config::UiConfig, model: &MenuModel, scale: f64) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    MenuRenderKey {
+    let key = MenuRenderKey {
         model,
         scale_bits: scale.to_bits(),
-        theme: config.theme,
-        accent: &config.accent,
-    }
-    .hash(&mut hasher);
-    hasher.finish()
+        style: super::ui_pipeline::UiStyleKey::new(config),
+    };
+    super::ui_pipeline::surface_hash(key)
 }
 
 fn refresh_menu(state: &mut Nekoland, output: Entity, entity: Entity, input: &MenuInput) {
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: SurfaceKind::Menu(input.model.kind),
     };
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let (mut layout, actions) = {
-        let Some(ui) = state.ui.output_ui_mut(output) else {
-            return;
-        };
-        ui.set_time(now);
-        ui.menu(
-            key,
-            &input.model,
-            input.theme,
-            input.scale as f32,
-            &mut events,
-        )
-    };
-    let repaint_delay = layout.repaint_delay;
-    {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        let backend = backend.renderer();
-        let paint_us = match runtime.ui.paint_surface(
-            backend,
+    let Some(result) = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "menu render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        };
-        let Some(surface) = runtime.ui.surface_mut(entity) else {
-            return;
-        };
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
+            key,
+            constraint: egui::Vec2::new(
+                (input.display_size.width as f32 - 16.0).max(1.0),
+                (input.display_size.height as f32
+                    - UiMetrics::of(input.model.density).bar_height
+                    - 12.0)
+                    .max(1.0),
+            ),
+            density: input.model.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.hash,
+            label: "menu",
+        },
+        |ui, icons, out| {
+            nekoland_ui::paint_menu(ui, &input.model, input.theme, icons, out);
+        },
+    ) else {
+        return;
+    };
+    let content = result.content;
+    let content_width = content.width().max(1.0) as f64;
+    let content_height = content.height().max(1.0) as f64;
+    let max_x = (input.display_size.width - 16.0).max(0.0) - content_width;
+    let max_y =
+        (input.display_size.height - UiMetrics::of(input.model.density).bar_height as f64 - 12.0)
+            .max(0.0)
+            - content_height;
+    let actual = ShellRect::new(
+        (input.anchor.x as f64).clamp(0.0, max_x.max(0.0)),
+        (input.anchor.y as f64).clamp(0.0, max_y.max(0.0)),
+        content_width,
+        content_height,
+    );
+    crate::bridge::set_ui_rect(state, entity, actual);
+    if let Some(surface) = state.ui.surface_mut(entity) {
+        surface.rect = actual;
     }
 }
 

@@ -411,6 +411,7 @@ fn handle_panel_actions(
         output,
         menu,
         osk,
+        internal_focus,
         status,
         ops,
         stages,
@@ -569,7 +570,8 @@ fn handle_menu_switch_actions(
     message: &ActionRequest,
     output: Entity,
     menu: &mut ResMut<TopBarMenu>,
-    osk: &ResMut<crate::osk::Osk>,
+    osk: &mut ResMut<crate::osk::Osk>,
+    internal_focus: &mut ResMut<InternalFocus>,
     status: &ResMut<SystemStatus>,
     ops: &mut ResMut<PendingOps>,
     stages: &Query<'_, '_, &'static OutputStage>,
@@ -580,6 +582,10 @@ fn handle_menu_switch_actions(
         UiAction::CloseTopBarMenu => {
             if menu.open == Some(TopBarMenuKind::Wifi) {
                 ops.push(Op::Dbus(DbusRequest::SetWifiListVisible(false)));
+            }
+            if menu.open == Some(TopBarMenuKind::Wifi) && internal_focus.0.is_some() {
+                internal_focus.0 = None;
+                osk.internal_deactivated();
             }
             menu.close();
             true
@@ -676,7 +682,7 @@ fn switch_top_bar_menu(
     delta: isize,
     output: Entity,
     menu: &mut ResMut<TopBarMenu>,
-    osk: &ResMut<crate::osk::Osk>,
+    osk: &mut ResMut<crate::osk::Osk>,
     status: &ResMut<SystemStatus>,
     stages: &Query<'_, '_, &'static OutputStage>,
     window_states: &Query<'_, '_, &'static TargetStates>,

@@ -2,7 +2,7 @@ use std::hash::{Hash, Hasher};
 
 use bevy_ecs::entity::Entity;
 
-use super::{Density, InputKind, PowerAction, TopBarMenuKind, UiAction, UiMetrics};
+use super::{Density, InputKind, PowerAction, TopBarMenuKind, UiAction};
 use crate::osk::ImeEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -118,51 +118,6 @@ pub enum MenuDetail {
         pid: Option<u32>,
     },
     Wifi(WifiMenuState),
-}
-
-impl MenuModel {
-    pub fn width(&self) -> f32 {
-        match self.kind {
-            TopBarMenuKind::Wifi => 320.0,
-            _ => 232.0,
-        }
-    }
-
-    /// Wi-Fi rows are not the same height as ordinary menu rows: the signal
-    /// detail needs a little more room, and the visual row is separated from
-    /// the next one. Keep the step here so the surface reservation and the UI
-    /// painter cannot drift apart.
-    pub fn wifi_rows_top(&self) -> f32 {
-        48.0
-    }
-
-    pub fn wifi_row_height(&self) -> f32 {
-        38.0
-    }
-
-    pub fn wifi_row_step(&self) -> f32 {
-        42.0
-    }
-
-    pub fn height(&self) -> f32 {
-        let metrics = UiMetrics::of(self.density);
-        match &self.detail {
-            Some(MenuDetail::Battery { time, .. }) => {
-                metrics.menu_row_height * 2.0 + if time.is_some() { 28.0 } else { 16.0 }
-            }
-            Some(MenuDetail::Wifi(wifi)) => {
-                self.wifi_rows_top()
-                    + wifi.rows.len().min(6) as f32 * self.wifi_row_step()
-                    + if wifi.password_ssid.is_some() {
-                        super::wifi_password_height(metrics) + 8.0
-                    } else {
-                        0.0
-                    }
-                    + metrics.popup_padding
-            }
-            _ => self.rows.len() as f32 * metrics.menu_row_height + metrics.popup_padding,
-        }
-    }
 }
 
 pub fn menu_rows(kind: TopBarMenuKind, context: &MenuContext) -> Vec<MenuRow> {
