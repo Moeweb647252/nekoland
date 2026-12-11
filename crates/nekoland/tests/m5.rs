@@ -8,6 +8,76 @@ use std::{
 
 use common::{Compositor, DbusMock, ensure_testclient_by_name};
 
+fn wait_for_bus_name(address: &str, name: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let output = Command::new("busctl")
+            .arg(format!("--address={address}"))
+            .args([
+                "call",
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                "s",
+                name,
+            ])
+            .output()
+            .unwrap();
+        if output.status.success() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "D-Bus name {name} did not appear: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn busctl(address: &str, args: &[&str]) -> String {
+    let output = Command::new("busctl")
+        .arg(format!("--address={address}"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "busctl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn notify(address: &str, summary: &str, body: &str, actions: &str, urgency: u8) -> u32 {
+    let _ = urgency;
+    let reply = busctl(
+        address,
+        &[
+            "call",
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+            "susssasa{sv}i",
+            "TestApp",
+            "0",
+            "",
+            summary,
+            body,
+            if actions.is_empty() { "0" } else { actions },
+            "0",
+            "5000",
+        ],
+    );
+    reply
+        .split_whitespace()
+        .last()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("unexpected Notify reply: {reply}"))
+}
+
 fn wait_for_json(
     compositor: &Compositor,
     predicate: impl Fn(&serde_json::Value) -> bool,
@@ -177,6 +247,12 @@ fn ui_origin(dump: &serde_json::Value, node: &serde_json::Value) -> (f64, f64) {
         Some("ControlCenter")
     } else if layer == "NotificationCenter" {
         Some("NotificationCenter")
+    } else if layer == "PowerDialog" {
+        Some("PowerDialog")
+    } else if layer == "Banner" {
+        Some("Banner")
+    } else if layer == "Launchpad" {
+        Some("Launchpad")
     } else if layer == "Osd" {
         Some("Osd")
     } else if layer.starts_with("Menu(") || layer == "Menu" {
@@ -1206,6 +1282,153 @@ fn save_artifact(source: &std::path::Path, name: &str) {
     if std::fs::create_dir_all(&directory).is_ok() {
         let _ = std::fs::copy(source, directory.join(name));
     }
+}
+
+fn page_screenshot(compositor: &Compositor, name: &str, surface_rect: &serde_json::Value) {
+    let path = screenshot(compositor, name);
+    save_artifact(&path, name);
+    let (width, height, pixels) = common::read_png(&path).unwrap();
+    let x = surface_rect["x"].as_f64().unwrap_or(0.0).max(0.0) as u32;
+    let y = surface_rect["y"].as_f64().unwrap_or(0.0).max(0.0) as u32;
+    let w = (surface_rect["width"].as_f64().unwrap_or(0.0) as u32).min(width.saturating_sub(x));
+    let h = (surface_rect["height"].as_f64().unwrap_or(0.0) as u32).min(height.saturating_sub(y));
+    let mut opaque = 0usize;
+    for row in y..y + h {
+        for column in x..x + w {
+            let index = ((row * width + column) * 4) as usize;
+            if pixels[index..index + 3].iter().any(|channel| *channel > 20) {
+                opaque += 1;
+            }
+        }
+    }
+    assert!(
+        opaque >= ((w as usize * h as usize) / 100).max(400),
+        "{name}: visible panel is blank ({opaque} opaque pixels)"
+    );
+}
+
+fn scaled_page_screenshot(
+    compositor: &Compositor,
+    name: &str,
+    surface_rect: &serde_json::Value,
+    scale: f64,
+) {
+    let path = screenshot(compositor, name);
+    save_artifact(&path, name);
+    let (width, height, pixels) = common::read_png(&path).unwrap();
+    let x = (surface_rect["x"].as_f64().unwrap_or(0.0).max(0.0) * scale) as u32;
+    let y = (surface_rect["y"].as_f64().unwrap_or(0.0).max(0.0) * scale) as u32;
+    let w = ((surface_rect["width"].as_f64().unwrap_or(0.0) * scale).ceil() as u32)
+        .min(width.saturating_sub(x));
+    let h = ((surface_rect["height"].as_f64().unwrap_or(0.0) * scale).ceil() as u32)
+        .min(height.saturating_sub(y));
+    let mut opaque = 0usize;
+    for row in y..y + h {
+        for column in x..x + w {
+            let index = ((row * width + column) * 4) as usize;
+            if pixels[index..index + 3].iter().any(|channel| *channel > 20) {
+                opaque += 1;
+            }
+        }
+    }
+    assert!(
+        opaque >= ((w as usize * h as usize) / 100).max(400),
+        "{name}: visible panel is blank ({opaque} opaque pixels)"
+    );
+}
+
+fn crop_artifact(source: &std::path::Path, name: &str, rect: &serde_json::Value, scale: f64) {
+    let (width, height, pixels) = common::read_png(source).unwrap();
+    let x = (rect["x"].as_f64().unwrap_or(0.0).max(0.0) * scale) as u32;
+    let y = (rect["y"].as_f64().unwrap_or(0.0).max(0.0) * scale) as u32;
+    let w = ((rect["width"].as_f64().unwrap_or(0.0) * scale).ceil() as u32)
+        .min(width.saturating_sub(x));
+    let h = ((rect["height"].as_f64().unwrap_or(0.0) * scale).ceil() as u32)
+        .min(height.saturating_sub(y));
+    assert!(w > 0 && h > 0, "{name}: empty crop rect {rect:#?}");
+    let mut cropped = Vec::with_capacity((w * h * 4) as usize);
+    for row in y..y + h {
+        let start = ((row * width + x) * 4) as usize;
+        let end = start + (w * 4) as usize;
+        cropped.extend_from_slice(&pixels[start..end]);
+    }
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-artifacts");
+    let path = directory.join(name);
+    let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&cropped)
+        .unwrap();
+}
+
+fn assert_surface_texture_covers_rect(dump: &serde_json::Value, kind: &str, scale: f64) {
+    let surface = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"].as_str() == Some(kind))
+        })
+        .unwrap_or_else(|| panic!("missing {kind} surface: {dump:#?}"));
+    let rect = &surface["rect"];
+    let pixels = &surface["pixels"];
+    let expected_width = (rect["width"].as_f64().unwrap() * scale).ceil() as u64;
+    let expected_height = (rect["height"].as_f64().unwrap() * scale).ceil() as u64;
+    assert!(
+        pixels[0]
+            .as_u64()
+            .is_some_and(|pixels| pixels >= expected_width),
+        "{kind} texture width does not cover its rect: {surface:#?}"
+    );
+    assert!(
+        pixels[1]
+            .as_u64()
+            .is_some_and(|pixels| pixels >= expected_height),
+        "{kind} texture height does not cover its rect: {surface:#?}"
+    );
+}
+
+fn assert_surface_texture_matches_rect(dump: &serde_json::Value, kind: &str, scale: f64) {
+    let surface = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"].as_str() == Some(kind))
+        })
+        .unwrap_or_else(|| panic!("missing {kind} surface: {dump:#?}"));
+    let rect = &surface["rect"];
+    let pixels = &surface["pixels"];
+    let expected_width = (rect["width"].as_f64().unwrap() * scale).round() as u64;
+    let expected_height = (rect["height"].as_f64().unwrap() * scale).round() as u64;
+    assert_eq!(
+        pixels[0].as_u64(),
+        Some(expected_width),
+        "{kind} texture width drifted from its rect: {surface:#?}"
+    );
+    assert_eq!(
+        pixels[1].as_u64(),
+        Some(expected_height),
+        "{kind} texture height drifted from its rect (stretching regression): {surface:#?}"
+    );
+}
+
+fn artifact_has_pixels(path: &std::path::Path, min_pixels: usize) {
+    let (width, height, pixels) = common::read_png(path).unwrap();
+    let opaque = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel.iter().take(3).any(|channel| *channel > 20))
+        .count();
+    assert!(
+        opaque >= min_pixels,
+        "{path:?} is effectively blank: {width}x{height}, {opaque} opaque pixels"
+    );
 }
 
 #[test]
@@ -2513,6 +2736,152 @@ fn assert_surface_stays_idle(compositor: &Compositor, kind: &str, context: &str)
 }
 
 #[test]
+fn control_center_and_notification_center_are_quiet_when_open_and_closed() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["action"] == "control-center"))
+    });
+    tap_ui_action(&compositor, &dump, "control-center", 0.5, 0);
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    assert_surface_stays_idle(&compositor, "ControlCenter", "open control center");
+    let shot = screenshot(&compositor, "control-center-open.png");
+    save_artifact(&shot, "control-center-open.png");
+
+    key_event(&compositor, "Escape", true);
+    key_event(&compositor, "Escape", false);
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    assert_surface_stays_idle(&compositor, "TopBar", "closed control center");
+
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["action"] == "clock"))
+    });
+    tap_ui_action(&compositor, &dump, "clock", 0.5, 1);
+    advance_until_json(&compositor, |dump| {
+        dump["notification_center"]["open"].as_bool() == Some(true)
+            && dump["notification_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    assert_surface_stays_idle(
+        &compositor,
+        "NotificationCenter",
+        "open notification center",
+    );
+    let shot = screenshot(&compositor, "notification-center-open.png");
+    save_artifact(&shot, "notification-center-open.png");
+
+    let dump = compositor.dump().unwrap();
+    let panel = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "NotificationCenter")
+        .unwrap();
+    let x = panel["rect"]["x"].as_f64().unwrap() - 8.0;
+    let y = panel["rect"]["y"].as_f64().unwrap() + 24.0;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 3, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 3 })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["notification_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "NotificationCenter")
+                })
+    });
+    assert_surface_stays_idle(&compositor, "TopBar", "closed notification center");
+}
+
+#[test]
+fn window_list_is_quiet_when_open_and_closed() {
+    let compositor = Compositor::start(&[]).unwrap();
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _first = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.window-list-quiet",
+                "--title",
+                "Window List Quiet",
+                "--color",
+                "80,120,220,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.window-list-quiet")
+        })
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Overview,
+        ))
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress >= 0.99)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "WindowList")
+                })
+    });
+    assert_surface_stays_idle(&compositor, "WindowList", "open window list");
+    let shot = screenshot(&compositor, "window-list.png");
+    save_artifact(&shot, "window-list.png");
+
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Canvas,
+        ))
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress <= 0.01)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "WindowList")
+                })
+    });
+    assert_surface_stays_idle(&compositor, "TopBar", "closed window list");
+}
+
+#[test]
 fn fullscreen_status_bar_reveals_temporarily() {
     let compositor = Compositor::start(&[]).unwrap();
     let client = ensure_testclient_by_name("toplevel").unwrap();
@@ -2837,6 +3206,1146 @@ fn launchpad_open_animation_settles_and_stays_quiet() {
         before.loop_iterations,
         after.loop_iterations
     );
+}
+
+#[test]
+fn launchpad_is_quiet_after_close() {
+    let compositor = Compositor::start(&["--clock", "real"]).unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    let shot = screenshot(&compositor, "launchpad.png");
+    save_artifact(&shot, "launchpad.png");
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Hide,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    let before = compositor.stats().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let after = compositor.stats().unwrap();
+    assert!(
+        after.loop_iterations <= before.loop_iterations + 3,
+        "main loop advanced {} -> {} after closing the launchpad",
+        before.loop_iterations,
+        after.loop_iterations
+    );
+    assert!(
+        after
+            .armed_timers
+            .iter()
+            .all(|timer| !timer.starts_with("UiRepaint(")),
+        "closed launchpad left a UiRepaint timer: {:?}",
+        after.armed_timers
+    );
+}
+
+#[test]
+fn egui_refactor_artifacts_cover_all_panels_at_both_scales() {
+    let dbus = DbusMock::start().unwrap();
+
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["connected"].as_str() == Some("Nekoland")
+            && dump["osk"]["ime_group"]
+                .as_array()
+                .is_some_and(|entries| entries.len() == 2)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+    });
+    let top_bar = screenshot(&compositor, "top-bar.png");
+    save_artifact(&top_bar, "top-bar.png");
+    artifact_has_pixels(&top_bar, 2_000);
+
+    let dump = compositor.dump().unwrap();
+    let cc_button = dump["ui"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes.iter().find(|node| {
+                node["layer"] == "TopBar" && node["action"].as_str() == Some("control-center")
+            })
+        })
+        .unwrap();
+    let rect = &cc_button["rect"];
+    let x = rect["x"].as_i64().unwrap() as f64 + rect["width"].as_i64().unwrap() as f64 / 2.0;
+    let y = rect["y"].as_i64().unwrap() as f64 + rect["height"].as_i64().unwrap() as f64 / 2.0;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 0, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "control-center-main.png", &rect);
+    tap_ui_action(&compositor, &dump, "control-center.page", 0.9, 5);
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["system"]["page"].as_str() == Some("Network")
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "control-center-network.png", &rect);
+    tap_ui_action(&compositor, &dump, "control-center.back", 0.5, 6);
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["system"]["page"].as_str() == Some("Main")
+    });
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "control-center.page",
+        Some("蓝牙"),
+        0.9,
+        7,
+    );
+    compositor.clock_advance(16).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["page"].as_str() == Some("Bluetooth")
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "control-center-bluetooth.png", &rect);
+    compositor.inject_key("Escape").unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "system", 0.5, 8);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["action"].as_str() == Some("menu:system"))
+        })
+    });
+    let menu_rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Menu")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "menu-system.png", &menu_rect);
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| dump["top_bar_menu"]["open"].is_null());
+
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "wifi", 0.5, 2);
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["top_bar_menu"]["open"].as_str() == Some("Wifi")
+            && dump["osk"]["ime_group"]
+                .as_array()
+                .is_some_and(|entries| entries.len() == 2)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "Menu"))
+    });
+    tap_ui_text(&compositor, &dump, "Other", 3);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["password_ssid"].as_str() == Some("Other")
+            && dump["ui"].as_array().is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .any(|node| node["action"].as_str() == Some("wifi.password"))
+            })
+    });
+    let menu_rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Menu")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "menu-wifi-password.png", &menu_rect);
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| dump["top_bar_menu"]["open"].is_null());
+
+    let unavailable = Compositor::start(&[]).unwrap();
+    wait_for_json(&unavailable, |dump| {
+        dump["system"]["network"]["available"].as_bool() == Some(false)
+            && dump["system"]["bluetooth"]["available"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+    });
+    let dump = unavailable.dump().unwrap();
+    tap_ui_action(&unavailable, &dump, "control-center", 0.5, 9);
+    let dump = advance_until_json(&unavailable, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&unavailable, "control-center-unavailable.png", &rect);
+
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Press),
+        ))
+        .unwrap();
+    compositor.clock_advance(900).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(true)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "PowerDialog")
+                })
+    });
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Release),
+        ))
+        .unwrap();
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "PowerDialog")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "PowerDialog", 1.0);
+    page_screenshot(&compositor, "power-dialog.png", &rect);
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "power-dialog.action",
+        Some("关机"),
+        0.5,
+        9,
+    );
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(true)
+            && dump["ui"].as_array().is_some_and(|nodes| {
+                nodes.iter().any(|node| {
+                    node["visible"].as_bool() == Some(true)
+                        && node["action"].as_str() == Some("power-dialog.confirm")
+                })
+            })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "PowerDialog")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "PowerDialog", 1.0);
+    page_screenshot(&compositor, "power-dialog-confirm.png", &rect);
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(false)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Tap {
+                key: "XF86AudioRaiseVolume".to_owned(),
+            }),
+        ))
+        .unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["osd"]["visible"].as_bool() == Some(true)
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Osd")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "Osd", 1.0);
+    // The OSD rect must settle on the painted panel height.  The shell's
+    // pre-paint estimate reserves extra rows and must not survive into the
+    // composed surface, or the bottom row is stretched.
+    let settled = wait_for_json(&compositor, |dump| {
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| {
+                surfaces
+                    .iter()
+                    .find(|surface| surface["kind"] == "Osd")
+                    .is_some_and(|surface| {
+                        let rect = &surface["rect"];
+                        let pixels = &surface["pixels"];
+                        pixels[0].as_u64() == Some(rect["width"].as_u64().unwrap())
+                            && pixels[1].as_u64() == Some(rect["height"].as_u64().unwrap())
+                    })
+            })
+    });
+    assert_surface_texture_matches_rect(&settled, "Osd", 1.0);
+    page_screenshot(&compositor, "osd.png", &rect);
+    advance_until_json(&compositor, |dump| {
+        dump["osd"]["visible"].as_bool() == Some(false)
+    });
+
+    wait_for_bus_name(&dbus.address, "org.freedesktop.Notifications");
+    notify(
+        &dbus.address,
+        "Build complete",
+        "All milestones are green",
+        "",
+        1,
+    );
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["notifications"]["banner"].as_bool() == Some(true)
+            && dump["notifications"]["items"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "Banner"))
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Banner")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "notification-banner.png", &rect);
+    advance_until_json(&compositor, |dump| {
+        dump["notifications"]["banner"].as_bool() == Some(false)
+    });
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "clock", 0.5, 10);
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["notification_center"]["open"].as_bool() == Some(true)
+            && dump["notification_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+            && dump["notifications"]["banner"].as_bool() == Some(false)
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "NotificationCenter")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "notification-center.png", &rect);
+    let dump = compositor.dump().unwrap();
+    tap_ui_text(&compositor, &dump, "勿扰模式", 11);
+    advance_until_json(&compositor, |dump| {
+        dump["system"]["do_not_disturb"].as_bool() == Some(true)
+    });
+    let dump = compositor.dump().unwrap();
+    let panel = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "NotificationCenter")
+        .unwrap();
+    let x = panel["rect"]["x"].as_f64().unwrap() - 8.0;
+    let y = panel["rect"]["y"].as_f64().unwrap() + 24.0;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 12, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 12 })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["notification_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "NotificationCenter")
+                })
+    });
+
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _first = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.artifacts",
+                "--title",
+                "A window title that is intentionally much longer than the bar and must truncate cleanly without covering the window buttons",
+                "--color",
+                "80,140,220,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.artifacts")
+        })
+        .unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| {
+                surfaces
+                    .iter()
+                    .any(|surface| surface["kind"].as_str() == Some("TitleBar"))
+            })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "title-bar-long.png", &rect);
+    let _second = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.artifacts.second",
+                "--title",
+                "Second window for the switcher artifact",
+                "--color",
+                "220,140,80,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.artifacts.second")
+        })
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["launchpad"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress >= 0.99)
+    });
+    let dump = compositor.dump().unwrap();
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Launchpad")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "Launchpad", 1.0);
+    page_screenshot(&compositor, "launchpad.png", &rect);
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Hide,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["launchpad"]["open"].as_bool() == Some(false)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Overview,
+        ))
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress >= 0.99)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "WindowList")
+                })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "WindowList")
+        .unwrap()["rect"]
+        .clone();
+    page_screenshot(&compositor, "window-list.png", &rect);
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Canvas,
+        ))
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress <= 0.01)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Press {
+                key: "Alt_L".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Press {
+                key: "Tab".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Release {
+                key: "Tab".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor.clock_advance(150).unwrap();
+    let dump = wait_for_json(&compositor, has_switcher_surface);
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Switcher")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "Switcher", 1.0);
+    page_screenshot(&compositor, "switcher.png", &rect);
+    let path = compositor.runtime_dir().join("switcher-panel.png");
+    page_screenshot(&compositor, "switcher-panel.png", &rect);
+    crop_artifact(&path, "switcher-panel.png", &rect, 1.0);
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Release {
+                key: "Alt_L".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["switcher"]["active"].as_bool() == Some(false)
+    });
+    let _ = (_first, _second);
+}
+
+#[test]
+fn egui_refactor_artifacts_cover_all_panels_at_one_and_a_half_scale() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor =
+        Compositor::start_with_env(&[], "960x720@60:1.5", &dbus.compositor_env()).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["connected"].as_str() == Some("Nekoland")
+            && dump["osk"]["ime_group"]
+                .as_array()
+                .is_some_and(|entries| entries.len() == 2)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+    });
+    let top_bar = screenshot(&compositor, "top-bar-1.5x.png");
+    save_artifact(&top_bar, "top-bar-1.5x.png");
+    artifact_has_pixels(&top_bar, 2_000);
+
+    let dump = compositor.dump().unwrap();
+    let cc_button = dump["ui"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes.iter().find(|node| {
+                node["layer"] == "TopBar" && node["action"].as_str() == Some("control-center")
+            })
+        })
+        .unwrap();
+    let rect = &cc_button["rect"];
+    let x = rect["x"].as_i64().unwrap() as f64 + rect["width"].as_i64().unwrap() as f64 / 2.0;
+    let y = rect["y"].as_i64().unwrap() as f64 + rect["height"].as_i64().unwrap() as f64 / 2.0;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 0, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "control-center-main-1.5x.png", &rect, 1.5);
+    tap_ui_action(&compositor, &dump, "control-center.page", 0.9, 5);
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["page"].as_str() == Some("Network")
+    });
+    let dump = compositor.dump().unwrap();
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "control-center-network-1.5x.png", &rect, 1.5);
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "wifi", 0.5, 2);
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["top_bar_menu"]["open"].as_str() == Some("Wifi")
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "Menu"))
+    });
+    tap_ui_text(&compositor, &dump, "Other", 3);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["password_ssid"].as_str() == Some("Other")
+            && dump["ui"].as_array().is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .any(|node| node["action"].as_str() == Some("wifi.password"))
+            })
+    });
+    let menu_rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Menu")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "menu-wifi-password-1.5x.png", &menu_rect, 1.5);
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| dump["top_bar_menu"]["open"].is_null());
+
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "system", 0.5, 8);
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["action"].as_str() == Some("menu:system"))
+        })
+    });
+    let menu_rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Menu")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "menu-system-1.5x.png", &menu_rect, 1.5);
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| dump["top_bar_menu"]["open"].is_null());
+
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Press),
+        ))
+        .unwrap();
+    compositor.clock_advance(900).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(true)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "PowerDialog")
+                })
+    });
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::PowerButton(nekoland_ipc::PowerButtonCommand::Release),
+        ))
+        .unwrap();
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "PowerDialog")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "PowerDialog", 1.5);
+    scaled_page_screenshot(&compositor, "power-dialog-1.5x.png", &rect, 1.5);
+    tap_ui_action_matching(
+        &compositor,
+        &dump,
+        "power-dialog.action",
+        Some("关机"),
+        0.5,
+        9,
+    );
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(true)
+            && dump["ui"].as_array().is_some_and(|nodes| {
+                nodes.iter().any(|node| {
+                    node["visible"].as_bool() == Some(true)
+                        && node["action"].as_str() == Some("power-dialog.confirm")
+                })
+            })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "PowerDialog")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "PowerDialog", 1.5);
+    scaled_page_screenshot(&compositor, "power-dialog-confirm-1.5x.png", &rect, 1.5);
+    compositor.inject_key("Escape").unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["power_menu"]["open"].as_bool() == Some(false)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Tap {
+                key: "XF86AudioRaiseVolume".to_owned(),
+            }),
+        ))
+        .unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["osd"]["visible"].as_bool() == Some(true)
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Osd")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "Osd", 1.5);
+    let settled = wait_for_json(&compositor, |dump| {
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| {
+                surfaces
+                    .iter()
+                    .find(|surface| surface["kind"] == "Osd")
+                    .is_some_and(|surface| {
+                        let rect = &surface["rect"];
+                        let pixels = &surface["pixels"];
+                        let width = (rect["width"].as_f64().unwrap() * 1.5).round() as u64;
+                        let height = (rect["height"].as_f64().unwrap() * 1.5).round() as u64;
+                        pixels[0].as_u64() == Some(width) && pixels[1].as_u64() == Some(height)
+                    })
+            })
+    });
+    assert_surface_texture_matches_rect(&settled, "Osd", 1.5);
+    scaled_page_screenshot(&compositor, "osd-1.5x.png", &rect, 1.5);
+    advance_until_json(&compositor, |dump| {
+        dump["osd"]["visible"].as_bool() == Some(false)
+    });
+
+    wait_for_bus_name(&dbus.address, "org.freedesktop.Notifications");
+    notify(
+        &dbus.address,
+        "Build complete",
+        "All milestones are green",
+        "",
+        1,
+    );
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["notifications"]["banner"].as_bool() == Some(true)
+            && dump["notifications"]["items"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "Banner"))
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Banner")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "notification-banner-1.5x.png", &rect, 1.5);
+    advance_until_json(&compositor, |dump| {
+        dump["notifications"]["banner"].as_bool() == Some(false)
+    });
+    let dump = compositor.dump().unwrap();
+    tap_ui_action(&compositor, &dump, "clock", 0.5, 10);
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["notification_center"]["open"].as_bool() == Some(true)
+            && dump["notification_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+            && dump["notifications"]["banner"].as_bool() == Some(false)
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "NotificationCenter")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "notification-center-1.5x.png", &rect, 1.5);
+    let dump = compositor.dump().unwrap();
+    tap_ui_text(&compositor, &dump, "勿扰模式", 11);
+    advance_until_json(&compositor, |dump| {
+        dump["system"]["do_not_disturb"].as_bool() == Some(true)
+    });
+    let dump = compositor.dump().unwrap();
+    let panel = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "NotificationCenter")
+        .unwrap();
+    let x = panel["rect"]["x"].as_f64().unwrap() - 8.0;
+    let y = panel["rect"]["y"].as_f64().unwrap() + 24.0;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 12, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 12 })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["notification_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "NotificationCenter")
+                })
+    });
+
+    let unavailable = Compositor::start_with_output(&[], "960x720@60:1.5").unwrap();
+    wait_for_json(&unavailable, |dump| {
+        dump["system"]["network"]["available"].as_bool() == Some(false)
+            && dump["system"]["bluetooth"]["available"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+    });
+    let dump = unavailable.dump().unwrap();
+    tap_ui_action(&unavailable, &dump, "control-center", 0.5, 9);
+    let dump = advance_until_json(&unavailable, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "ControlCenter")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(
+        &unavailable,
+        "control-center-unavailable-1.5x.png",
+        &rect,
+        1.5,
+    );
+    unavailable.inject_key("Escape").unwrap();
+    advance_until_json(&unavailable, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    let dump = unavailable.dump().unwrap();
+    tap_ui_action(&unavailable, &dump, "system", 0.5, 13);
+    let dump = wait_for_json(&unavailable, |dump| {
+        dump["ui"].as_array().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|node| node["action"].as_str() == Some("menu:system"))
+        })
+    });
+    let menu_rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Menu")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&unavailable, "menu-system-1.5x.png", &menu_rect, 1.5);
+    unavailable.inject_key("Escape").unwrap();
+    unavailable.clock_advance(16).unwrap();
+    wait_for_json(&unavailable, |dump| dump["top_bar_menu"]["open"].is_null());
+
+    let client = ensure_testclient_by_name("toplevel").unwrap();
+    let _first = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.artifacts-scale",
+                "--title",
+                "A window title that is intentionally much longer than the bar and must truncate cleanly without covering the window buttons at fractional scale",
+                "--color",
+                "80,140,220,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.artifacts-scale")
+        })
+        .unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| {
+                surfaces
+                    .iter()
+                    .any(|surface| surface["kind"].as_str() == Some("TitleBar"))
+            })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"].as_str() == Some("TitleBar"))
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "title-bar-long-1.5x.png", &rect, 1.5);
+    let _second = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.artifacts-scale.second",
+                "--title",
+                "Second window for the fractional switcher artifact",
+                "--color",
+                "220,140,80,255",
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.artifacts-scale.second")
+        })
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["launchpad"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress >= 0.99)
+    });
+    let dump = compositor.dump().unwrap();
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Launchpad")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "Launchpad", 1.5);
+    scaled_page_screenshot(&compositor, "launchpad-1.5x.png", &rect, 1.5);
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Hide,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["launchpad"]["open"].as_bool() == Some(false)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Overview,
+        ))
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress >= 0.99)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "WindowList")
+                })
+    });
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "WindowList")
+        .unwrap()["rect"]
+        .clone();
+    scaled_page_screenshot(&compositor, "window-list-1.5x.png", &rect, 1.5);
+    let original = compositor.runtime_dir().join("window-list-1.5x.png");
+    crop_artifact(&original, "window-list-panel-1.5x.png", &rect, 1.5);
+    compositor
+        .msg(nekoland_ipc::Command::Stage(
+            nekoland_ipc::StageCommand::Canvas,
+        ))
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["window_list"]["progress"]
+            .as_f64()
+            .is_some_and(|progress| progress <= 0.01)
+    });
+
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Press {
+                key: "Alt_L".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Press {
+                key: "Tab".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Release {
+                key: "Tab".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor.clock_advance(150).unwrap();
+    let dump = wait_for_json(&compositor, has_switcher_surface);
+    let rect = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["kind"] == "Switcher")
+        .unwrap()["rect"]
+        .clone();
+    assert_surface_texture_covers_rect(&dump, "Switcher", 1.5);
+    scaled_page_screenshot(&compositor, "switcher-1.5x.png", &rect, 1.5);
+    let path = compositor.runtime_dir().join("switcher-panel-1.5x.png");
+    scaled_page_screenshot(&compositor, "switcher-panel-1.5x.png", &rect, 1.5);
+    crop_artifact(&path, "switcher-panel-1.5x.png", &rect, 1.5);
+    compositor
+        .msg(nekoland_ipc::Command::Inject(
+            nekoland_ipc::InjectCommand::Key(nekoland_ipc::KeyCommand::Release {
+                key: "Alt_L".to_owned(),
+            }),
+        ))
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["switcher"]["active"].as_bool() == Some(false)
+    });
+    let _ = (_first, _second);
 }
 
 #[test]

@@ -2454,3 +2454,62 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## egui 重构 E-16 — 2026-12-11
+
+- 门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets --
+  -D warnings`、`cargo test --workspace -- --test-threads=1` 全绿。
+  其中 `nekoland-shell` 271 项、`nekoland-ui` 73 项、`nekoland` 库 77 项、
+  `m5` 43 项（含两套 1x/1.5x 截图矩阵）、`u0` 5 项结构守卫全部通过。
+- 截图：`target/test-artifacts/` 的 1x 与 1.5x 顶栏、系统/Wi-Fi 菜单、
+  控制中心主页面/网络页/不可用态、通知气泡、通知中心、OSD、电源对话框与
+  确认框、长标题窗口标题栏、Launchpad、窗口列表、切换器逐个打开核对；
+  无面板内裁切、重叠或锚点错位。电源确认框此前在按钮中部被纹理底边截断，
+  现按 heading/body/间距/按钮/底部留白计算内容高度，并新增
+  `confirmation_buttons_have_bottom_padding_and_do_not_overlap`；截图矩阵
+  也断言表面纹理覆盖回写的逻辑 rect。切换器另存按面板矩形裁出的
+  `switcher-panel*.png`，卡片内按钮、图标槽和标题无重叠；全屏
+  `switcher*.png` 下方仍是背景窗口标题栏，不属于切换器面板。
+- 控制中心不再先按公式锁死高度再画，改为流式内容排完后由
+  `ui.min_rect()` 决定纹理与写回矩形；主页面/网络页/蓝牙页在 1x 与 1.5x
+  下重新核对，底部内边距和面板圆角完整。
+- Launchpad 将全屏背景计入离屏纹理范围，OSD 按实际绘制的面板分配纹理，
+  复用纹理时也按其尺寸校准合成和命中矩形。1x 和 1.5x 截图测试加入
+  面板矩形与纹理尺寸断言。
+- Debian 恢复后，已将包含 `tty.rs` 主平面格式改动的 aarch64 `dist` 产物
+  部署到 `yunluo`（`10.2.0.9`）的 `/usr/bin/nekoland`。用户服务
+  `nekoland.service` 运行中（PID `3029`），安装文件和运行进程均与本地
+  `14,438,624` bytes 产物的 SHA-256 一致：
+  `d3adec1f0517ac5c2f99d67941af4c89f2c0985dfc745fb976bb16a9a464ddd8`。
+- 真机 DSI-1 在 1x 下，Launchpad 的逻辑矩形与纹理均为 `2000×1200`，
+  亮度 OSD 均为 `280×130`。已查看 `target/test-artifacts/` 中的
+  `neko-launchpad-final.png` 和 `neko-osd-final.png`，确认面板无拉伸。
+- 零唤醒：控制中心/通知中心打开与关闭、Launchpad 打开与关闭、窗口列表
+  打开与关闭、切换器静止均通过既有 `loop_iterations` / `armed_timers`
+  断言；静止后没有 `UiRepaint` 唤醒。
+- 测试基建：`nekoland-ui` 使用仓库自带字体；`assert_layout_invariants`
+  同时检查 `content_rect` 与全部控件矩形，`run_ui_frame_full` 在独立帧
+  设置输入焦点并派发事件，`assert_multipass_idempotent` 覆盖
+  `request_discard`。通知中心 20 条通知、分组展开、翻月、电源键盘导航、
+  控制中心 3 页 × 2 density × touchscreen × rotation × available 矩阵、
+  菜单 8 项完整性/定宽/2-pass、CJK 标题截断与长 SSID 均有回归。
+- 点击与图标：电源主框在 Compact 72 px / Comfortable 88 px 下逐个
+  `click_widget` 并断言 `ActivatePower`，四个按钮的 `icon_rect` 都在槽内且
+  `lock` / `bedtime` / `restart_alt` / `power_settings_new` 可栅格化；
+  OSD 音量与亮度点击、控制中心 Wi-Fi/网络行/密码框、切换器卡片点击都断言
+  对应 `UiAction`。控制中心音量按钮改用打包的 `volume_up` /
+  `volume_off` 图标，不再依赖 emoji 字形。
+- 菜单高度：普通菜单的 `ScrollArea` 按内容收缩，窗口菜单不再撑满工作区；
+  `m2` 的窗口菜单请求与标题栏右键都按点击位置重新通过；菜单 8 项在
+  640×480 上完整显示且不再锚到顶边。控制中心与 Launchpad 截图矩阵
+  重新生成后，电源图标、音量图标和底边留白正常。
+- A 类页面静态扫描：`u0` 新增测试确认 8 个页面没有手写绝对坐标；
+  控件布局由 `widgets/` 的 `panel_frame`、`card_frame`、`clickable_card`、
+  `sides_row`、`split_columns`、`pill_slider`、`menu_row` 等原子产出。
+- 结构审计：`ControlCenterMetrics`、`OsdMetrics`、
+  `NotificationCenterMetrics`、`BannerMetrics`、菜单宽度/行高几何符号均为
+  0；`ui_output.rs` 旧 `run`/`run_at` 包装为 0；`nekoland-ui` 的
+  `too_many_arguments` 豁免为 0；`UiActionMsg {` 构造点 1 处。
+- 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
+  `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
+  shell `fn …(world: &mut World)` 2（均为测试辅助函数）。

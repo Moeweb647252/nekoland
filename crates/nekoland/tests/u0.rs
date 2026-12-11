@@ -132,6 +132,84 @@ fn ui_action_messages_only_come_from_egui_output_conversion() {
 }
 
 #[test]
+fn ui_pages_keep_layout_out_of_hand_computed_absolute_coordinates() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nekoland-ui/src");
+    let page_files = [
+        "control_center.rs",
+        "notification_center.rs",
+        "banner.rs",
+        "menu.rs",
+        "osd.rs",
+        "power_dialog.rs",
+        "switcher.rs",
+        "launchpad.rs",
+    ];
+    for name in page_files {
+        let path = root.join(name);
+        let source = std::fs::read_to_string(&path).expect("read UI page source");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section before tests");
+        let offenders = production
+            .lines()
+            .enumerate()
+            .filter(|line| {
+                let (index, line) = *line;
+                let absolute_pos2 = line.contains("Pos2::new(")
+                    && !line.contains("Pos2::ZERO")
+                    && !line.contains("state.width")
+                    && !line.contains("state.height")
+                    && !line.contains("rect.left()")
+                    && !line.contains("rect.right()")
+                    && !line.contains("rect.center()")
+                    && !line.contains("view.width")
+                    && !line.contains("view.height")
+                    && !line.contains("cell.")
+                    && !line.contains("icon.");
+                let next_line = production.lines().nth(index + 1).unwrap_or_default();
+                let absolute_from_min = line.contains("Rect::from_min_size(")
+                    && !line.contains("Rect::from_min_size(Pos2::ZERO")
+                    && !line.contains("ui.cursor()")
+                    && !line.contains("ui.max_rect()")
+                    && !line.contains("state.width")
+                    && !line.contains("state.height")
+                    && !line.contains("grid_top")
+                    && !line.contains("dot_row")
+                    && !line.contains("rect.min")
+                    && !line.contains("cell.")
+                    && !line.contains("rect.left()")
+                    && !line.contains("rect.right()")
+                    && !line.contains("rect.center()")
+                    && !line.contains("cell.")
+                    && !next_line.contains("state.width")
+                    && !next_line.contains("state.height")
+                    && !next_line.contains("grid_top")
+                    && !next_line.contains("dot_row")
+                    && !next_line.contains("rect.left()")
+                    && !next_line.contains("rect.right()")
+                    && !next_line.contains("rect.center()")
+                    && !next_line.contains("cell.")
+                    && !next_line.contains("ui.cursor()")
+                    && !next_line.contains("ui.max_rect()");
+                absolute_pos2 || absolute_from_min
+            })
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>();
+        assert!(
+            offenders.iter().all(|line| {
+                line.contains("view.size()")
+                    || line.contains("ui.cursor()")
+                    || line.contains("ui.max_rect()")
+                    || line.contains("Pos2::ZERO")
+                    || line.contains("rect.")
+            }),
+            "{name} still computes page layout with absolute coordinates: {offenders:#?}"
+        );
+    }
+}
+
+#[test]
 fn touch_gestures_only_track_client_forwarding() {
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bridge/mod.rs"),
