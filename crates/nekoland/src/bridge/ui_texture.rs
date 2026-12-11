@@ -17,8 +17,13 @@
 use smithay::{
     backend::renderer::{
         ContextId, Texture,
-        element::{Id, Kind, texture::TextureRenderElement, utils::RescaleRenderElement},
-        gles::GlesTexture,
+        element::{
+            Id, Kind,
+            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+            texture::TextureRenderElement,
+            utils::RescaleRenderElement,
+        },
+        gles::{GlesError, GlesRenderer, GlesTexture},
     },
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
@@ -77,24 +82,24 @@ pub(crate) fn ui_opaque_surface_element(
     )
 }
 
-/// Composite a compositor-rendered cursor texture marked with `Kind::Cursor` so
-/// `DrmCompositor` can promote it to the hardware DRM cursor plane (13 R-PERF-1).
-pub(crate) fn ui_cursor_element(
-    id: Id,
-    context_id: ContextId<GlesTexture>,
-    texture: GlesTexture,
-    dest: nekoland_shell::geometry::Rect,
-    output_scale: f64,
-) -> UiTextureElement {
-    composited_texture(
-        id,
-        context_id,
-        texture,
-        dest,
-        output_scale,
-        1.0,
-        Transform::Normal,
+/// Build a software cursor element directly over its CPU-side buffer. The
+/// element exposes `UnderlyingStorage::Memory`, which lets `DrmCompositor`
+/// promote it onto the hardware cursor plane while keeping the same GPU draw
+/// path for headless/backends without a cursor plane (13 R-PERF-1).
+pub(crate) fn cursor_memory_element(
+    renderer: &mut GlesRenderer,
+    buffer: &MemoryRenderBuffer,
+    buffer_size: Size<i32, Buffer>,
+    location: Point<i32, Physical>,
+) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
+    let logical = buffer_size.to_logical(1, Transform::Normal);
+    MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        Point::<f64, Physical>::from((f64::from(location.x), f64::from(location.y))),
+        buffer,
         None,
+        None,
+        Some(logical),
         Kind::Cursor,
     )
 }

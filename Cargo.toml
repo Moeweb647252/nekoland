@@ -36,6 +36,7 @@ smithay = { git = "https://github.com/Smithay/smithay.git", rev = "54cf9c10fe214
     "backend_egl",
     "backend_drm",
     "backend_gbm",
+    "renderer_pixman",
     "backend_libinput",
     "backend_udev",
     "backend_session_libseat",

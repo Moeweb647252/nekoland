@@ -190,6 +190,7 @@ smithay::backend::renderer::element::render_elements! {
     Clipped = ClippedSurfaceRenderElement,
     ClippedScaled = RescaleRenderElement<ClippedSurfaceRenderElement>,
     UiTexture = UiTextureElement,
+    Cursor = smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     Title = RescaleRenderElement<RelocateRenderElement<TextureRenderElement<GlesTexture>>>,
     UiTextureClipped = CropRenderElement<UiTextureElement>,
     Preview = CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>>,

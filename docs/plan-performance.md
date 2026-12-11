@@ -156,8 +156,9 @@
   3. 检查 `CursorTextureCache` 尺寸是否超过 `drm.cursor_size()`（常见 64×64 或 256×256；当前 `24 * scale` 在 1.5× 为 36×36、2.0× 为 48×48，均落入 64×64 硬件光标尺寸内）。
   4. 核对 `ingest_pointer_position` 与重画路径：光标位置变化仍调用 `queue_redraw`，但交由 `DrmCompositor::render_frame` 自动识别“仅 Cursor Plane 变化”，跳过主平面 GL 合成直接做 cursor plane atomic commit。
 - **验证与回归测试**：
-  - 单测：断言 `default_arrow_element` 返回的 `NekoElement` 的 `Element::kind()` 等于 `Kind::Cursor`。
-  - 真机验证：移动鼠标或 VirtualPad 触控板，`drm` 调试日志/帧耗时确认 cursor plane 命中，主平面不触发重绘。
+  - 单测：`arrow_cursor_rasterizes_crisp_premultiplied_argb8888` 断言默认箭头按 `Argb8888` 字节序生成、尺寸与透明度正确。
+  - 真机验证（2026-12-10）：cursor plane 55 `fb=65`、`512x512`、`AR24`；手动移动后 `crtc-pos` 变化而 primary plane 37 的 `fb` 不变。
+  - 补审（2026-12-10）：`renderer_pixman` 是 90° 旋转屏命中 cursor plane 的必要条件。smithay 的 `copy_element_to_cursor_bo` 要求 `output_transform == Normal`，否则快拷贝直接失败；该设备 DSI-1 为 `transform=90`，必须由 pixman 回退把元素渲染进 cursor BO。不旋转的输出仍走快拷贝。
 
 ---
 
