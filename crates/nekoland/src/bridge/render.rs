@@ -1,5 +1,6 @@
 use super::title_bar::TitleBarFrame;
 use super::*;
+use smithay::{backend::renderer::element::Kind, desktop::PopupManager};
 
 pub(crate) fn render_output(
     state: &mut Nekoland,
@@ -597,11 +598,13 @@ fn push_scene_window(
     ));
     let content_geometry = window_content_geometry(window, *rect, content_offset, outer_x, outer_y);
     let fullscreen = direct_scanout_window(world, *window_entity, *visual);
-    let mut rendered = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+    let mut rendered = render_window_elements(
+        window,
         renderer,
         content_location,
-        scale.into(),
+        scale,
         visual.alpha.clamp(0.0, 1.0) as f32,
+        fullscreen,
     );
     if !fullscreen {
         rendered.reverse();
@@ -807,6 +810,57 @@ fn push_window_content(
         }));
     } else {
         elements.extend(rendered.into_iter().map(NekoElement::from));
+    }
+}
+
+fn render_window_elements(
+    window: &Window,
+    renderer: &mut GlesRenderer,
+    location: Point<i32, Physical>,
+    scale: f64,
+    alpha: f32,
+    direct_scanout: bool,
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    if !direct_scanout {
+        return window.render_elements(renderer, location, Scale::from(scale), alpha);
+    }
+    let Some(surface) = window.wl_surface() else {
+        return window.render_elements(renderer, location, Scale::from(scale), alpha);
+    };
+    let scale = Scale::from(scale);
+    let mut elements = Vec::new();
+    for (popup, popup_offset) in PopupManager::popups_for_surface(&surface) {
+        let offset = (window.geometry().loc + popup_offset - popup.geometry().loc)
+            .to_physical_precise_round(scale);
+        elements.extend(
+            smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+                renderer,
+                popup.wl_surface(),
+                location + offset,
+                scale,
+                alpha,
+                Kind::Unspecified,
+            ),
+        );
+    }
+    elements.extend(
+        smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+            renderer,
+            &surface,
+            location,
+            scale,
+            alpha,
+            scanout_candidate_kind(direct_scanout),
+        ),
+    );
+    elements
+}
+
+fn scanout_candidate_kind(direct_scanout: bool) -> Kind {
+    if direct_scanout {
+        Kind::ScanoutCandidate
+    } else {
+        Kind::Unspecified
     }
 }
 
@@ -2113,5 +2167,17 @@ mod tests {
 
         world.entity_mut(window).insert(ParentWindow(window));
         assert!(direct_scanout_window(&world, window, Visual::default()));
+    }
+
+    #[test]
+    fn direct_scanout_surfaces_are_overlay_candidates() {
+        assert_eq!(
+            scanout_candidate_kind(true),
+            smithay::backend::renderer::element::Kind::ScanoutCandidate
+        );
+        assert_eq!(
+            scanout_candidate_kind(false),
+            smithay::backend::renderer::element::Kind::Unspecified
+        );
     }
 }

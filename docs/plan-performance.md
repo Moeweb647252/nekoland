@@ -286,6 +286,7 @@
 - **验证与回归测试**：
   - 单测：验证全屏窗口构建的 `WaylandSurfaceRenderElement` 的 `kind()` 为 `Kind::ScanoutCandidate`、`debug.linear_buffers = true` 时 scanout tranche 仅含 `Modifier::Linear`。
   - 真机验证：全屏播放/运行 GL 客户端，检查 `DrmCompositor` 是否命中 primary/overlay scanout，记录 CPU/GPU 帧时间变化。
+  - 补审（2026-12-10）：全屏 root surface tree 改用 `render_elements_from_surface_tree(..., Kind::ScanoutCandidate)`，popup 保持 `Kind::Unspecified`；`direct_scanout_surfaces_are_overlay_candidates` 覆盖 kind 选择，`linear_buffer_debug_filter_keeps_only_linear_formats` 覆盖 `debug.linear_buffers = true` 的格式过滤。
 
 ---
 

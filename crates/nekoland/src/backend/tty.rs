@@ -583,15 +583,14 @@ fn create_output(
     );
     let import_node = DrmNode::from_file(gbm.as_fd()).ok();
     let exporter = GbmFramebufferExporter::new(gbm.clone(), import_node.into());
-    let render_formats = renderer
-        .egl_context()
-        .dmabuf_render_formats()
-        .iter()
-        .copied()
-        .filter(|format| {
-            !config.debug.linear_buffers
-                || format.modifier == smithay::backend::allocator::Modifier::Linear
-        });
+    let render_formats = filter_formats(
+        renderer
+            .egl_context()
+            .dmabuf_render_formats()
+            .iter()
+            .copied(),
+        config.debug.linear_buffers,
+    );
     let compositor = DrmCompositor::new(
         &output,
         surface,
@@ -604,17 +603,10 @@ fn create_output(
         Some(gbm.clone()),
     )
     .map_err(|error| anyhow::anyhow!("failed to create DRM compositor for {name}: {error}"))?;
-    let scanout_formats = compositor
-        .surface()
-        .plane_info()
-        .formats
-        .iter()
-        .copied()
-        .filter(|format| {
-            !config.debug.linear_buffers
-                || format.modifier == smithay::backend::allocator::Modifier::Linear
-        })
-        .collect::<Vec<_>>();
+    let scanout_formats = filter_formats(
+        compositor.surface().plane_info().formats.iter().copied(),
+        config.debug.linear_buffers,
+    );
     let size = Size::<i32, smithay::utils::Physical>::from((wl_mode.size.w, wl_mode.size.h));
     let capture_size = Transform::Normal.transform_size(size);
     Ok(Some(TtyOutput {
@@ -647,6 +639,15 @@ pub fn display_node(path: &Path) -> Option<DrmNode> {
         .and_then(|node| node.node_with_type(NodeType::Primary).and_then(Result::ok))
 }
 
+fn filter_formats(formats: impl IntoIterator<Item = Format>, linear_only: bool) -> Vec<Format> {
+    formats
+        .into_iter()
+        .filter(|format| {
+            !linear_only || format.modifier == smithay::backend::allocator::Modifier::Linear
+        })
+        .collect()
+}
+
 pub type TtyEvent = (DrmEvent, Option<smithay::backend::drm::DrmEventMetadata>);
 
 pub fn input_event_kind(event: &InputEvent<LibinputInputBackend>) -> &'static str {
@@ -677,5 +678,27 @@ pub fn input_event_kind(event: &InputEvent<LibinputInputBackend>) -> &'static st
         InputEvent::GestureHoldEnd { .. } => "gesture-hold-end",
         InputEvent::SwitchToggle { .. } => "switch-toggle",
         InputEvent::Special(_) => "special",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_formats;
+    use smithay::backend::allocator::{Format, Fourcc, Modifier};
+
+    #[test]
+    fn linear_buffer_debug_filter_keeps_only_linear_formats() {
+        let linear = Format {
+            code: Fourcc::Xrgb8888,
+            modifier: Modifier::Linear,
+        };
+        let tiled = Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Invalid,
+        };
+        let formats = [linear, tiled];
+
+        assert_eq!(filter_formats(formats, true), vec![linear]);
+        assert_eq!(filter_formats(formats, false), formats.to_vec());
     }
 }

@@ -1256,6 +1256,9 @@ accept/read/flush 轮次不算空闲唤醒。
   `cargo build -p nekoland --profile dist --target
   aarch64-unknown-linux-gnu` 通过。`dist` 产物为 `14,110,824` bytes
   （约 `13.5 MiB`，`file` 报告 stripped），未剥离的 release 为 `92 MiB`。
+- 2026-12-10 P-05 补审后重新交叉编译 `dist`：`14,110,824` bytes
+  （stripped），sha256
+  `2ca3578b9e10a3412508e9a9637c3e55781bf231a0d30c0f49a5a6c47005610e`。
 
 ### P-12 收尾：NM 防抖与 AP 属性并发
 
@@ -2378,8 +2381,16 @@ accept/read/flush 轮次不算空闲唤醒。
   缩放、位移、裁剪或圆角；其他窗口保持原路径。单测
   `direct_scanout_requires_fullscreen_without_animation_or_server_frame`
   覆盖这些条件。
+- 补审（2026-12-10）：全屏窗口的 root surface tree 改用
+  `render_elements_from_surface_tree(..., Kind::ScanoutCandidate)`，
+  popup 保持 `Kind::Unspecified`，补齐
+  `DrmCompositor::try_assign_overlay_plane` 的资格；新增
+  `direct_scanout_surfaces_are_overlay_candidates` 和
+  `linear_buffer_debug_filter_keeps_only_linear_formats`。
 - 验证：`cargo fmt --check`、`cargo clippy -p nekoland --all-targets
   -- -D warnings` 通过；`cargo test -p nekoland --test m3` 33 项通过。
+  全量复核：`cargo clippy --workspace --all-targets -- -D warnings` 与
+  `cargo test --workspace -- --test-threads=1` 通过，共 585 项测试。
 - 真机 KMS 直出/overlay 命中需要在 aarch64 平板上复测。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
