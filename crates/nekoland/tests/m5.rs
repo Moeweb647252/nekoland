@@ -894,6 +894,96 @@ fn top_bar_rasterizes_at_output_scale() {
 }
 
 #[test]
+fn popup_panels_render_at_fractional_scale() {
+    let dbus = DbusMock::start().unwrap();
+    let compositor =
+        Compositor::start_with_env(&[], "640x480@60:1.5", &dbus.compositor_env()).unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["system"]["network"]["connected"].as_str() == Some("Nekoland")
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+    });
+    let top_bar = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| surfaces.iter().find(|surface| surface["kind"] == "TopBar"))
+        .unwrap();
+    assert_eq!(
+        top_bar["pixels"]
+            .as_array()
+            .map(|pixels| { (pixels[0].as_u64().unwrap(), pixels[1].as_u64().unwrap(),) }),
+        Some((640, 42)),
+        "1.5x top bar texture does not match its logical rect"
+    );
+    let path = compositor.runtime_dir().join("top-bar-1.5x.png");
+    compositor.screenshot(Some("headless-1"), &path).unwrap();
+    save_artifact(&path, "top-bar-1.5x.png");
+
+    tap_ui_action(&compositor, &dump, "control-center", 0.5, 0);
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+    });
+    let panel = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| {
+            surfaces
+                .iter()
+                .find(|surface| surface["kind"] == "ControlCenter")
+        })
+        .unwrap();
+    let rect = &panel["rect"];
+    let pixels = &panel["pixels"];
+    let (width, height) = (pixels[0].as_u64().unwrap(), pixels[1].as_u64().unwrap());
+    assert_eq!(width, (rect["width"].as_f64().unwrap() * 1.5).ceil() as u64);
+    assert!(
+        height >= (rect["height"].as_f64().unwrap() * 1.5).ceil() as u64,
+        "1.5x control center texture is shorter than its visible rect: {width}x{height}, rect={rect:#?}"
+    );
+    let path = compositor.runtime_dir().join("control-center-1.5x.png");
+    compositor.screenshot(Some("headless-1"), &path).unwrap();
+    save_artifact(&path, "control-center-1.5x.png");
+
+    let toggle = dump["ui"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .find(|node| node["action"].as_str() == Some("control-center"))
+        })
+        .unwrap();
+    let top_bar = dump["ui_stats"]["surfaces"]
+        .as_array()
+        .and_then(|surfaces| surfaces.iter().find(|surface| surface["kind"] == "TopBar"))
+        .unwrap();
+    let x = toggle["rect"]["x"].as_f64().unwrap()
+        + top_bar["rect"]["x"].as_f64().unwrap()
+        + toggle["rect"]["width"].as_f64().unwrap() / 2.0;
+    let y = toggle["rect"]["y"].as_f64().unwrap()
+        + top_bar["rect"]["y"].as_f64().unwrap()
+        + toggle["rect"]["height"].as_f64().unwrap() / 2.0;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 1, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 1 })
+        .unwrap();
+    advance_until_json(&compositor, |dump| {
+        dump["control_center"]["open"].as_bool() == Some(false)
+            && dump["ui_stats"]["surfaces"]
+                .as_array()
+                .is_some_and(|surfaces| {
+                    !surfaces
+                        .iter()
+                        .any(|surface| surface["kind"] == "ControlCenter")
+                })
+    });
+    assert_surface_stays_idle(&compositor, "TopBar", "1.5x closed control center");
+}
+
+#[test]
 fn surfaces_share_one_painter_and_keep_their_glyphs() {
     let dbus = DbusMock::start().unwrap();
     let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
@@ -2384,6 +2474,42 @@ fn egui_paint_count(dump: &serde_json::Value, kind: &str) -> Option<u64> {
                 .find(|paint| paint["kind"].as_str() == Some(kind))
         })
         .and_then(|paint| paint["paints"].as_u64())
+}
+
+fn assert_surface_stays_idle(compositor: &Compositor, kind: &str, context: &str) {
+    compositor.clock_advance(2_000).unwrap();
+    let before = compositor.stats().unwrap();
+    let paints_before = compositor
+        .dump()
+        .ok()
+        .and_then(|dump| egui_paint_count(&dump, kind));
+    std::thread::sleep(Duration::from_millis(250));
+    let after = compositor.stats().unwrap();
+    assert!(
+        after.loop_iterations <= before.loop_iterations + 3,
+        "{context}: main loop advanced {} -> {}",
+        before.loop_iterations,
+        after.loop_iterations
+    );
+    assert!(
+        after
+            .armed_timers
+            .iter()
+            .all(|timer| !timer.starts_with("UiRepaint(")),
+        "{context}: UiRepaint timer armed: {:?}",
+        after.armed_timers
+    );
+    if let Some(before) = paints_before {
+        let after = compositor
+            .dump()
+            .ok()
+            .and_then(|dump| egui_paint_count(&dump, kind));
+        assert_eq!(
+            after,
+            Some(before),
+            "{context}: egui surface repainted while idle"
+        );
+    }
 }
 
 #[test]
