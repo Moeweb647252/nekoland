@@ -22,7 +22,6 @@ mod switcher;
 mod theme;
 mod title_bar;
 mod virtual_pad;
-#[allow(dead_code)]
 mod widgets;
 mod wifi_password;
 mod window_list;
@@ -57,7 +56,6 @@ pub use wifi_password::paint_wifi_password;
 pub use window_list::{WindowListEntry, WindowListView, paint_window_list};
 
 #[cfg(test)]
-#[allow(dead_code)]
 mod test_util;
 
 #[cfg(test)]

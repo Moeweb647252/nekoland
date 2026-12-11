@@ -4,10 +4,7 @@ use std::{collections::HashMap, time::Duration};
 
 use bevy_ecs::prelude::Entity;
 use egui::{ClippedPrimitive, Pos2, RawInput, Rect, TexturesDelta, Vec2, ViewportId, ViewportInfo};
-use nekoland_shell::{
-    UiAction,
-    ui::{Density, SurfaceKind},
-};
+use nekoland_shell::ui::{Density, SurfaceKind};
 
 use crate::{ui_renderer::UiPainter, ui_runtime::SurfaceKey};
 
@@ -285,90 +282,6 @@ impl OutputUi {
         self.time = time.as_secs_f64();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_at(
-        &mut self,
-        viewport: ViewportId,
-        size: Vec2,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-        track_hover: bool,
-        mut paint: impl FnMut(
-            &mut egui::Ui,
-            Density,
-            nekoland_ui::Theme,
-            &mut Vec<nekoland_ui::Widget>,
-            &mut Vec<UiAction>,
-            &mut nekoland_ui::IconCache,
-            bool,
-        ),
-    ) -> (PaintResult, Vec<UiAction>) {
-        self.set_theme(theme, density);
-        let mut raw = RawInput {
-            viewport_id: viewport,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-            time: Some(self.time),
-            predicted_dt: 1.0 / 60.0,
-            focused: true,
-            events: std::mem::take(events),
-            max_texture_side: Some(self.max_texture_side),
-            ..Default::default()
-        };
-        raw.viewports.insert(
-            viewport,
-            ViewportInfo {
-                native_pixels_per_point: Some(scale.max(0.1)),
-                inner_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                ..Default::default()
-            },
-        );
-        let mut widgets = Vec::new();
-        let mut clicked = Vec::new();
-        let mut icons = std::mem::take(&mut self.icons);
-        let out = self.ctx.run_ui(raw, |ui| {
-            widgets.clear();
-            clicked.clear();
-            paint(
-                ui,
-                density,
-                theme,
-                &mut widgets,
-                &mut clicked,
-                &mut icons,
-                track_hover,
-            )
-        });
-        self.icons = icons;
-        #[cfg(test)]
-        {
-            self.last_viewport_count = out.viewport_output.len();
-        }
-        let repaint_delay = out
-            .viewport_output
-            .get(&viewport)
-            .map(|output| output.repaint_delay)
-            .unwrap_or(Duration::MAX);
-        let primitives = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        (
-            PaintResult {
-                rect: Rect::from_min_size(Pos2::ZERO, size),
-                pixels: (
-                    (size.x * out.pixels_per_point).ceil() as u32,
-                    (size.y * out.pixels_per_point).ceil() as u32,
-                ),
-                pixels_per_point: out.pixels_per_point,
-                primitives,
-                textures_delta: out.textures_delta,
-                repaint_delay,
-                widgets,
-            },
-            clicked,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn virtual_pad_atlas(
         &mut self,
         output: nekoland_shell::bevy_ecs::prelude::Entity,
@@ -377,20 +290,24 @@ impl OutputUi {
         idle: bool,
     ) -> PaintResult {
         let mut events = Vec::new();
-        let (paint, _) = self.run_at(
-            ViewportId::from_hash_of(("virtual-pad-atlas", output, idle)),
+        let key = SurfaceKey {
+            output,
+            kind: nekoland_shell::ui::SurfaceKind::Osk,
+        };
+        let (paint, _) = self.run_surface(
+            key,
             spec.atlas_logical_size(),
             self.density,
             theme,
             spec.scale,
             &mut events,
-            false,
-            |ui, _density, theme, _widgets, _clicked, _icons, _track_hover| {
+            |ui, _icons, out| {
                 if idle {
                     nekoland_ui::paint_virtual_pad_idle_atlas(ui, spec, theme);
                 } else {
                     nekoland_ui::paint_virtual_pad_atlas(ui, spec, theme);
                 }
+                out.content_rect = Rect::from_min_size(Pos2::ZERO, spec.atlas_logical_size());
             },
         );
         paint
