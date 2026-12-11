@@ -1,6 +1,6 @@
 use super::*;
+use egui::Vec2;
 use nekoland_ui::NotificationCenterState;
-use std::hash::{Hash, Hasher};
 
 pub(super) struct NotificationCenterFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -8,6 +8,7 @@ pub(super) struct NotificationCenterFrame {
 
 struct NotificationCenterInput {
     view: NotificationCenterState,
+    view_height: f32,
     hash: u64,
     density: nekoland_shell::ui::Density,
     scale: f64,
@@ -39,7 +40,26 @@ pub(super) fn build_notification_center(
         .cloned()
         .unwrap_or_default();
     let density = notification_center_density(state, output, panel.opened_by);
-    let hash = notification_center_hash(state, output, display_size, density, &panel, scale);
+    let ui = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.ui.clone())
+        .unwrap_or_default();
+    let color = nekoland_ui::parse_hex_color(&ui.wallpaper_color)
+        .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
+    let dark_bar = state
+        .ui
+        .cache
+        .wallpaper_luma(&ui.wallpaper)
+        .map_or_else(|| nekoland_ui::is_dark_color(color), |luma| luma < 140);
+    let view = notification_center_view(state, output, display_size, density, &panel);
+    let hash = super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view: &view,
+        scale_bits: scale.to_bits(),
+        dark_bar,
+        style: super::ui_pipeline::UiStyleKey::new(&ui),
+    });
     let entity = {
         let Nekoland {
             shell,
@@ -65,20 +85,11 @@ pub(super) fn build_notification_center(
         surface.rendered.dirty || surface.rendered.view_hash != Some(hash) || surface.has_input()
     });
     let input = if needs_ui {
-        let ui = state
-            .shell
-            .world()
-            .get_resource::<nekoland_shell::ShellConfig>()
-            .map(|config| config.0.ui.clone())
-            .unwrap_or_default();
-        let view = notification_center_view(state, output, display_size, density, &panel);
-        let theme = nekoland_ui::Theme::resolve_ui(
-            &ui,
-            nekoland_ui::parse_hex_color(&ui.wallpaper_color)
-                .is_none_or(nekoland_ui::is_dark_color),
-        );
+        let theme = nekoland_ui::Theme::resolve_ui(&ui, dark_bar);
+        let view_height = notification_center_view_height(state, output, display_size, density);
         Some(NotificationCenterInput {
             view,
+            view_height,
             hash,
             density,
             scale,
@@ -91,6 +102,20 @@ pub(super) fn build_notification_center(
         refresh_notification_center(state, output, entity, input);
     }
     notification_center_elements(state, entity, display_size, scale)
+}
+
+fn notification_center_view_height(
+    state: &Nekoland,
+    output: Entity,
+    display_size: ShellSize,
+    density: nekoland_shell::ui::Density,
+) -> f32 {
+    let bar_height = state
+        .ui
+        .rect(output)
+        .map(|rect| rect.height)
+        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
+    (display_size.height - bar_height - 8.0).max(180.0) as f32
 }
 
 fn notification_center_density(
@@ -115,61 +140,10 @@ fn notification_center_density(
     )
 }
 
-fn notification_center_hash(
-    state: &Nekoland,
-    output: Entity,
-    display_size: ShellSize,
-    density: nekoland_shell::ui::Density,
-    panel: &nekoland_shell::system::NotificationPanel,
-    scale: f64,
-) -> u64 {
-    let world = state.shell.world();
-    let ui = world
-        .get_resource::<nekoland_shell::ShellConfig>()
-        .map(|config| &config.0.ui);
-    let default_ui;
-    let ui = if let Some(ui) = ui {
-        ui
-    } else {
-        default_ui = nekoland_shell::config::UiConfig::default();
-        &default_ui
-    };
-    let notifications = world.get_resource::<nekoland_shell::system::NotificationCenter>();
-    let system = world.get_resource::<nekoland_shell::system::SystemStatus>();
-    let width =
-        nekoland_ui::NOTIFICATION_CENTER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
-    let bar_height = state
-        .ui
-        .rect(output)
-        .map(|rect| rect.height)
-        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
-    let height = nekoland_shell::ui::notification_center_surface_height(
-        display_size.height,
-        bar_height,
-        density,
-    ) as f32;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (width as f64).to_bits().hash(&mut hasher);
-    (height as f64).to_bits().hash(&mut hasher);
-    density.hash(&mut hasher);
-    notifications.map(|items| &items.items).hash(&mut hasher);
-    system
-        .is_some_and(|system| system.do_not_disturb)
-        .hash(&mut hasher);
-    panel.calendar_month_offset.hash(&mut hasher);
-    panel.expanded_app.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    ui.theme.hash(&mut hasher);
-    ui.size.hash(&mut hasher);
-    ui.accent.hash(&mut hasher);
-    ui.wallpaper_color.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn notification_center_view(
     state: &Nekoland,
-    output: Entity,
-    display_size: ShellSize,
+    _output: Entity,
+    _display_size: ShellSize,
     density: nekoland_shell::ui::Density,
     panel: &nekoland_shell::system::NotificationPanel,
 ) -> NotificationCenterState {
@@ -185,21 +159,7 @@ fn notification_center_view(
         .get_resource::<nekoland_shell::system::SystemStatus>()
         .cloned()
         .unwrap_or_default();
-    let width =
-        nekoland_ui::NOTIFICATION_CENTER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
-    let bar_height = state
-        .ui
-        .rect(output)
-        .map(|rect| rect.height)
-        .unwrap_or_else(|| nekoland_shell::ui::UiMetrics::of(density).bar_height as f64);
-    let height = nekoland_shell::ui::notification_center_surface_height(
-        display_size.height,
-        bar_height,
-        density,
-    ) as f32;
     NotificationCenterState {
-        width,
-        height,
         density,
         items: notifications.items,
         do_not_disturb: system.do_not_disturb,
@@ -238,84 +198,29 @@ fn refresh_notification_center(
     entity: Entity,
     input: &NotificationCenterInput,
 ) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = {
-        let Some(surface) = state.ui.surface_mut(entity) else {
-            return;
-        };
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    };
-    if !dirty {
-        return;
-    }
-    let mut events = {
-        let Some(surface) = state.ui.surface_mut(entity) else {
-            return;
-        };
-        std::mem::take(surface.events_mut())
-    };
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(input.theme, input.density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::NotificationCenter,
     };
-    let (mut layout, actions) = ui_output.notification_center(
-        key,
-        &input.view,
-        input.density,
-        input.theme,
-        input.scale as f32,
-        &mut events,
-    );
-    let repaint_delay = layout.repaint_delay;
-    {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        let backend = backend.renderer();
-        let paint_us = match runtime.ui.paint_surface(
-            backend,
+    let Some(_result) = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "notification center render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        };
-        let Some(surface) = runtime.ui.surface_mut(entity) else {
-            return;
-        };
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
+            key,
+            constraint: Vec2::new(nekoland_ui::NOTIFICATION_CENTER_WIDTH, input.view_height),
+            density: input.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.hash,
+            label: "notification center",
+        },
+        |ui, _icons, out| {
+            nekoland_ui::paint_notification_center(ui, &input.view, input.theme, out);
+        },
+    ) else {
+        return;
+    };
 }
 
 fn notification_center_elements(

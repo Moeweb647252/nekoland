@@ -37,7 +37,8 @@ pub use menu::{
     MENU_DEFAULT_WIDTH, MENU_MIN_WIDTH, MenuView, WIFI_MENU_WIDTH, menu_intrinsic_width, paint_menu,
 };
 pub use notification_center::{
-    CalendarView, NOTIFICATION_CENTER_WIDTH, NotificationCenterState, paint_notification_center,
+    CalendarView, NOTIFICATION_CENTER_WIDTH, NotificationCenterState,
+    notification_center_content_size, paint_notification_center,
 };
 pub use osd::{OSD_WIDTH, OsdView, osd_content_size, paint_osd};
 pub use osk::{OskView, paint_osk};
