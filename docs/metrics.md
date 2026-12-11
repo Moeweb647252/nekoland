@@ -1281,6 +1281,29 @@ accept/read/flush 轮次不算空闲唤醒。
   `cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo test --workspace -- --test-threads=1` 全绿；`m5` 35 项通过。
 
+## 全屏退出回归修复 — 2026-12-10
+
+- 现象：客户端进入全屏后过一会儿自动回到非全屏；`msg windows` 显示
+  窗口停在 `Single`、状态为 `maximized`，`WantsFullscreen` 已丢失。
+- 根因：`policy/ingest.rs::mapped` 每次收到 `ClientMsg::Mapped` 都调用
+  `Stage::focus_floating`，把舞台从 `Single` 打回 `Canvas`。
+  Chromium 在进入/退出全屏时会短暂无 buffer 再提交（unmap + map），
+  于是触发重映射；`clear_stale_fullscreen` 在 `Canvas` 下把
+  `WantsFullscreen` 当作过期请求删掉，全屏状态随即丢失。
+- 修复：`mapped` 只在舞台已经是 `Canvas` 时才 `focus_floating`；
+  `Single`/`Split`/`Overview` 下重映射只更新 `Unmapped` 和 stacking。
+- 回归测试：
+  - `nekoland-shell::shell::tests::remapping_does_not_leave_fullscreen_single`
+    覆盖 shell 层；去掉守卫时该测试从 `Single(…)` 掉回 `Canvas` 并失败。
+  - `crates/nekoland/tests/m2.rs::fullscreen_client_remap_keeps_single_and_fullscreen`
+    用测试客户端 `--fullscreen --remap` 在真实 headless 合成器上复现
+    “全屏后 unmap + remap”；去掉守卫时超时失败，修复后通过。
+- 验证：`cargo fmt --check`、workspace clippy、host 全量 586 项测试通过。
+- 部署：aarch64 `dist` `14,176,648` bytes，sha256
+  `af14b9bea2e758ab768aea2cb7cfe7c317334e902b73efe5bf35d52d7c81f467`；
+  已安装到 `yunluo`，运行进程 `/proc/5351/exe` 与 `/usr/bin/nekoland`
+  sha256 一致，服务 `active (running)`。
+
 ### 真机部署 — 2026-12-09 窗口列表 / Launchpad
 
 - 部署方式：沿用 spec 09 §9 的 `greetd` → `/usr/bin/nekoland-session` →

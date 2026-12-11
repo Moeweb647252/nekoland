@@ -77,6 +77,7 @@ pub struct ToplevelConfig {
     pub resize_on_touch: Option<xdg_toplevel::ResizeEdge>,
     pub window_menu_on_touch: bool,
     pub set_maximized_after_map: bool,
+    pub remap_after_map: bool,
 }
 
 impl Default for ToplevelConfig {
@@ -120,6 +121,7 @@ impl Default for ToplevelConfig {
             resize_on_touch: None,
             window_menu_on_touch: false,
             set_maximized_after_map: false,
+            remap_after_map: false,
         }
     }
 }
@@ -204,6 +206,8 @@ struct State {
     touch: Option<wl_touch::WlTouch>,
     last_touch_serial: Option<u32>,
     set_maximized_sent: bool,
+    remap_sent: bool,
+    remap_at: Option<std::time::Instant>,
     pressed_keys: Vec<u32>,
     globals: Vec<String>,
     idle: bool,
@@ -268,6 +272,8 @@ impl ToplevelClient {
             touch: None,
             last_touch_serial: None,
             set_maximized_sent: false,
+            remap_sent: false,
+            remap_at: None,
             pressed_keys: Vec::new(),
             globals: Vec::new(),
             idle: config.idle,
@@ -339,6 +345,21 @@ impl ToplevelClient {
             connection.flush()?;
         }
         while state.running {
+            if let Some(at) = state.remap_at {
+                if std::time::Instant::now() >= at {
+                    state.remap_at = None;
+                    state.remap_sent = true;
+                    if let Some(surface) = &state.base_surface {
+                        surface.attach(None, 0, 0);
+                        surface.commit();
+                        connection.flush()?;
+                    }
+                } else {
+                    queue.dispatch_pending(&mut state)?;
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+            }
             if state.frame_report.is_some() {
                 if let Some(surface) = &state.base_surface {
                     surface.frame(&qh, ());
@@ -868,6 +889,9 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     if let Some((_, toplevel)) = &state.xdg_surface {
                         toplevel.set_maximized();
                     }
+                }
+                if state.config.remap_after_map && !state.remap_sent {
+                    state.remap_at = Some(std::time::Instant::now() + Duration::from_millis(300));
                 }
             }
         }
@@ -1500,6 +1524,7 @@ pub fn main() -> anyhow::Result<()> {
             }
             "--window-menu" => config.window_menu_on_touch = true,
             "--set-maximized" => config.set_maximized_after_map = true,
+            "--remap" => config.remap_after_map = true,
             other => anyhow::bail!("unknown argument {other}"),
         }
     }

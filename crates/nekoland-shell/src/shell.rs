@@ -5501,6 +5501,53 @@ mod tests {
     }
 
     #[test]
+    fn remapping_does_not_leave_fullscreen_single() {
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(40.0, 40.0, 300.0, 200.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        shell
+            .app
+            .world_mut()
+            .entity_mut(window)
+            .insert(WantsFullscreen(true));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            shell
+                .world()
+                .get::<TargetStates>(window)
+                .unwrap()
+                .fullscreen
+        );
+
+        shell.send(crate::policy::ClientMsg::Mapped(window));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+
+        assert_eq!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Single(window),
+            "a buffer remap must not drop the single stage"
+        );
+        assert!(
+            shell.world().get::<WantsFullscreen>(window).is_some(),
+            "a buffer remap must not clear the fullscreen request"
+        );
+        assert!(
+            shell
+                .world()
+                .get::<TargetStates>(window)
+                .unwrap()
+                .fullscreen,
+            "the window must stay fullscreen across a remap"
+        );
+    }
+
+    #[test]
     fn split_windows_get_tiled_edge_states() {
         let (mut shell, output) = output_shell();
         let first = canvas_window(&mut shell, output, Rect::new(40.0, 80.0, 340.0, 300.0));

@@ -2171,3 +2171,65 @@ fn fullscreen_window_uses_entire_output() {
     let _ = window_child.kill();
     let _ = window_child.wait();
 }
+
+#[test]
+fn fullscreen_client_remap_keeps_single_and_fullscreen() {
+    let compositor = common::Compositor::start(&[]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let mut window_child = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.fullscreen.remap",
+                "--fullscreen",
+                "--remap",
+            ],
+        )
+        .unwrap();
+    let windows = compositor
+        .wait_for(|windows| {
+            windows.iter().any(|window| {
+                window.app_id == "neko.fullscreen.remap"
+                    && window.states.iter().any(|state| state == "fullscreen")
+            })
+        })
+        .unwrap();
+    let id = windows
+        .iter()
+        .find(|window| window.app_id == "neko.fullscreen.remap")
+        .unwrap()
+        .id;
+    compositor
+        .msg(Command::Stage(StageCommand::Single { id }))
+        .unwrap();
+
+    let dump = compositor
+        .wait_for_stage_with("single", |dump| {
+            dump["windows"].as_array().is_some_and(|windows| {
+                windows.iter().any(|window| {
+                    window["id"].as_u64() == Some(id)
+                        && window["states"]
+                            .as_array()
+                            .is_some_and(|states| states.iter().any(|state| state == "fullscreen"))
+                        && window["target"]["x"].as_i64() == Some(0)
+                        && window["target"]["y"].as_i64() == Some(0)
+                })
+            })
+        })
+        .unwrap();
+    assert!(
+        dump["windows"].as_array().is_some_and(|windows| {
+            windows.iter().any(|window| {
+                window["id"].as_u64() == Some(id)
+                    && window["states"]
+                        .as_array()
+                        .is_some_and(|states| states.iter().any(|state| state == "fullscreen"))
+            })
+        }),
+        "remapping the surface must not clear fullscreen"
+    );
+
+    let _ = window_child.kill();
+    let _ = window_child.wait();
+}

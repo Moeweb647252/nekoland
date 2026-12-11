@@ -743,6 +743,7 @@ fn mapped(
     if parent.is_none()
         && let Some(output) = output
         && let Ok(mut stage) = stages.get_mut(output.0)
+        && stage.0.mode.kind() == crate::stage::StageKind::Canvas
     {
         stage.0.focus_floating(entity);
     }
