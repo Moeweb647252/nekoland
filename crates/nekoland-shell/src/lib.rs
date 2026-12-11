@@ -240,8 +240,8 @@ fn add_core_update_systems(app: &mut App) {
                 .run_if(policy::focus_inputs_changed)
                 .in_set(PolicySet::Focus),
             (
-                animation::advance_visual_animations,
                 policy::begin_foreground_animations,
+                animation::advance_visual_animations,
                 policy::drive_ui_motion.run_if(policy::ui_motion_needs_tick),
                 policy::tick_virtual_pad.run_if(policy::virtual_pad_needs_tick),
             )

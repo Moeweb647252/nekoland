@@ -16,7 +16,7 @@ use super::{InputCmd, LaunchpadRequest, OskCmd, SystemCmd, SystemMsg};
 pub fn begin_foreground_animations(
     mut messages: MessageReader<super::AnimateForeground>,
     stages: Query<&crate::components::OutputStage>,
-    animations: Query<&crate::animation::VisualAnimation>,
+    mut animations: Query<&mut crate::animation::VisualAnimation>,
     config: Res<crate::ShellConfig>,
     clock: Res<crate::time::FrameClock>,
     mut commands: Commands,
@@ -28,28 +28,25 @@ pub fn begin_foreground_animations(
         let Some(window) = stage.0.mode.focused() else {
             continue;
         };
-        if animations.get(window).is_ok() {
-            continue;
-        }
-        let start = crate::components::Visual {
-            offset: crate::geometry::Point::new(0.0, 24.0),
-            scale: 1.0,
-            alpha: 0.55,
-            corner_radius: 0.0,
-        };
+        let target = crate::components::Visual::default();
         let spring = crate::animation::SpringConfig {
             stiffness: config.0.animation.stiffness,
             damping_ratio: config.0.animation.damping_ratio,
             slowdown: config.0.animation.slowdown,
         };
+        if let Ok(mut animation) = animations.get_mut(window) {
+            animation.spring.retarget(target, spring);
+            continue;
+        }
+        let start = crate::components::Visual {
+            offset: crate::geometry::Point::new(0.0, 24.0),
+            alpha: 0.55,
+            ..target
+        };
         commands.entity(window).insert((
             start,
             crate::animation::VisualAnimation {
-                spring: crate::animation::VisualSpring::from_visual(
-                    start,
-                    crate::components::Visual::default(),
-                    spring,
-                ),
+                spring: crate::animation::VisualSpring::from_visual(start, target, spring),
                 last: clock.now,
             },
         ));

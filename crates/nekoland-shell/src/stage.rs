@@ -54,12 +54,6 @@ pub enum Side {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Transition {
-    pub from: StageModeSummary,
-    pub progress: u8,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageModeSummary {
     pub kind: StageKind,
     pub count: usize,
@@ -187,7 +181,6 @@ impl StageMode {
 pub struct Stage {
     pub mode: StageMode,
     pub recents: Vec<RecentItem>,
-    pub transition: Option<Transition>,
 }
 
 impl Stage {

@@ -152,6 +152,7 @@ pub struct VisualSpring {
     pub offset: PointSpring,
     pub scale: Spring,
     pub alpha: Spring,
+    corner_radius: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -161,13 +162,6 @@ pub struct PointSpring {
 }
 
 impl PointSpring {
-    pub fn new(target: Point, config: SpringConfig) -> Self {
-        Self {
-            x: Spring::new(target.x, config, SpringPrecision::PIXELS),
-            y: Spring::new(target.y, config, SpringPrecision::PIXELS),
-        }
-    }
-
     pub fn from_position(current: Point, target: Point, config: SpringConfig) -> Self {
         Self {
             x: Spring::from_position(current.x, 0.0, target.x, config, SpringPrecision::PIXELS),
@@ -178,6 +172,15 @@ impl PointSpring {
     pub fn retarget(&mut self, target: Point, config: SpringConfig) {
         self.x.retarget(target.x, config);
         self.y.retarget(target.y, config);
+    }
+
+    pub fn target(&self) -> Point {
+        Point::new(self.x.target(), self.y.target())
+    }
+
+    pub fn set_config(&mut self, config: SpringConfig) {
+        self.x.set_config(config);
+        self.y.set_config(config);
     }
 
     pub fn advance(&mut self, dt_seconds: f64) -> bool {
@@ -406,14 +409,6 @@ impl LinearFade {
 }
 
 impl VisualSpring {
-    pub fn new(target: crate::components::Visual, config: SpringConfig) -> Self {
-        Self {
-            offset: PointSpring::new(target.offset, config),
-            scale: Spring::new(target.scale, config, SpringPrecision::PIXELS),
-            alpha: Spring::new(target.alpha, config, SpringPrecision::PIXELS),
-        }
-    }
-
     pub fn from_visual(
         current: crate::components::Visual,
         target: crate::components::Visual,
@@ -426,15 +421,16 @@ impl VisualSpring {
                 0.0,
                 target.scale,
                 config,
-                SpringPrecision::PIXELS,
+                SpringPrecision::NORMALIZED,
             ),
             alpha: Spring::from_position(
                 current.alpha,
                 0.0,
                 target.alpha,
                 config,
-                SpringPrecision::PIXELS,
+                SpringPrecision::NORMALIZED,
             ),
+            corner_radius: target.corner_radius,
         }
     }
 
@@ -442,6 +438,22 @@ impl VisualSpring {
         self.offset.retarget(target.offset, config);
         self.scale.retarget(target.scale, config);
         self.alpha.retarget(target.alpha, config);
+        self.corner_radius = target.corner_radius;
+    }
+
+    pub fn set_config(&mut self, config: SpringConfig) {
+        self.offset.set_config(config);
+        self.scale.set_config(config);
+        self.alpha.set_config(config);
+    }
+
+    pub fn target_visual(&self) -> crate::components::Visual {
+        crate::components::Visual {
+            offset: self.offset.target(),
+            scale: self.scale.target(),
+            alpha: self.alpha.target(),
+            corner_radius: self.corner_radius,
+        }
     }
 
     pub fn advance(&mut self, dt_seconds: f64) -> bool {
@@ -453,10 +465,10 @@ impl VisualSpring {
 
     pub fn render(&self) -> crate::components::Visual {
         crate::components::Visual {
-            offset: Point::new(self.offset.x.position(), self.offset.y.position()),
+            offset: self.offset.render(),
             scale: self.scale.position(),
             alpha: self.alpha.position(),
-            corner_radius: 0.0,
+            corner_radius: self.corner_radius,
         }
     }
 }
@@ -488,14 +500,12 @@ pub fn advance_visual_animations(
             .max(animation.last);
         let dt = now.saturating_sub(animation.last).as_secs_f64();
         let running = animation.spring.advance(dt);
-        *visual = animation.spring.render();
         if running {
+            visual.set_if_neq(animation.spring.render());
             animation.last = now;
         } else {
+            visual.set_if_neq(animation.spring.target_visual());
             commands.entity(entity).remove::<VisualAnimation>();
-            visual.scale = 1.0;
-            visual.alpha = 1.0;
-            visual.offset = Point::ZERO;
         }
         redraw.queue(output.0);
     }
@@ -649,6 +659,103 @@ mod tests {
         }
         assert!(!driver.is_animating());
         assert_eq!(driver.position(), 0.0);
+    }
+
+    #[test]
+    fn alpha_only_animation_advances_and_lands_on_its_target() {
+        use crate::components::{OnOutput, Visual};
+        use crate::time::FrameClock;
+        use bevy_ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<crate::ops::RedrawRequest>();
+        world.init_resource::<FrameClock>();
+        let output = world.spawn_empty().id();
+        let initial = Visual {
+            alpha: 0.55,
+            ..Visual::default()
+        };
+        let target = Visual {
+            alpha: 0.8,
+            ..initial
+        };
+        let window = world
+            .spawn((
+                OnOutput(output),
+                initial,
+                VisualAnimation {
+                    spring: VisualSpring::from_visual(initial, target, SpringConfig::default()),
+                    last: Duration::ZERO,
+                },
+            ))
+            .id();
+
+        let mut previous = initial.alpha;
+        for frame in 1..=60 {
+            world.resource_mut::<FrameClock>().now = Duration::from_millis(frame * 16);
+            world.run_system_once(advance_visual_animations).unwrap();
+            let visual = world.get::<Visual>(window).unwrap();
+            if frame <= 3 {
+                assert!(visual.alpha > previous && visual.alpha < target.alpha);
+                assert!(world.get::<VisualAnimation>(window).is_some());
+            }
+            previous = visual.alpha;
+        }
+        assert_eq!(world.get::<Visual>(window), Some(&target));
+        assert!(world.get::<VisualAnimation>(window).is_none());
+    }
+
+    #[test]
+    fn foreground_retarget_preserves_position_velocity_and_sample_time() {
+        use crate::{
+            ShellConfig,
+            components::{OutputStage, Visual},
+            policy::AnimateForeground,
+        };
+        use bevy_ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<ShellConfig>();
+        world.init_resource::<crate::time::FrameClock>();
+        world.init_resource::<Messages<AnimateForeground>>();
+        let mut spring = VisualSpring::from_visual(
+            Visual {
+                alpha: 0.55,
+                ..Visual::default()
+            },
+            Visual {
+                alpha: 0.8,
+                ..Visual::default()
+            },
+            SpringConfig::default(),
+        );
+        assert!(spring.advance(0.016));
+        let alpha = spring.alpha.position();
+        let velocity = spring.alpha.velocity();
+        assert!(velocity > 0.0);
+        let sample = Duration::from_millis(16);
+        let window = world
+            .spawn((
+                spring.render(),
+                VisualAnimation {
+                    spring,
+                    last: sample,
+                },
+            ))
+            .id();
+        let mut stage = crate::Stage::new();
+        stage.activate_single(window);
+        let output = world.spawn(OutputStage(stage)).id();
+        world.write_message(AnimateForeground(output));
+        world
+            .run_system_once(crate::policy::begin_foreground_animations)
+            .unwrap();
+
+        let animation = world.get::<VisualAnimation>(window).unwrap();
+        assert_eq!(animation.spring.target_visual(), Visual::default());
+        assert_eq!(animation.spring.alpha.position(), alpha);
+        assert_eq!(animation.spring.alpha.velocity(), velocity);
+        assert_eq!(animation.last, sample);
     }
 
     #[test]
