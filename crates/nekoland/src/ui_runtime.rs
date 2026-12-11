@@ -87,6 +87,7 @@ pub fn surface_tracks_hover(kind: SurfaceKind) -> bool {
         SurfaceKind::TopBar
             | SurfaceKind::TitleBar(_)
             | SurfaceKind::Menu(_)
+            | SurfaceKind::Banner
             | SurfaceKind::WindowList
     )
 }

@@ -470,30 +470,6 @@ impl OutputUi {
         )
     }
 
-    pub fn banner(
-        &mut self,
-        key: SurfaceKey,
-        view: &nekoland_ui::BannerView,
-        density: Density,
-        theme: nekoland_ui::Theme,
-        scale: f32,
-        events: &mut Vec<egui::Event>,
-    ) -> (PaintResult, Vec<UiAction>) {
-        let size = Vec2::new(view.width, view.height);
-        self.run(
-            key,
-            size,
-            density,
-            theme,
-            scale,
-            events,
-            false,
-            |ui, density, theme, widgets, clicked, _icons, _track_hover| {
-                nekoland_ui::paint_banner(ui, view, density, theme, widgets, clicked);
-            },
-        )
-    }
-
     pub fn power_dialog(
         &mut self,
         key: SurfaceKey,

@@ -1,6 +1,5 @@
 use super::*;
 use nekoland_ui::BannerView;
-use std::hash::{Hash, Hasher};
 
 pub(super) struct BannerFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -62,23 +61,18 @@ pub(super) fn build_banner(
         .wallpaper_luma(&ui.wallpaper)
         .is_none_or(|luma| luma < 140);
     let theme = nekoland_ui::Theme::resolve_ui(&ui, dark);
-    let width = nekoland_ui::BANNER_WIDTH.min((display_size.width - 16.0).max(1.0) as f32);
-    let height = nekoland_ui::banner_height(&notification, density);
     let view = BannerView {
-        width,
-        height,
+        density,
         notification,
         hovered: banner.hovered,
+        touchscreen,
     };
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    view.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    ui.theme.hash(&mut hasher);
-    ui.size.hash(&mut hasher);
-    ui.accent.hash(&mut hasher);
-    ui.wallpaper.hash(&mut hasher);
-    ui.wallpaper_color.hash(&mut hasher);
-    let hash = hasher.finish();
+    let hash = super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
+        view: &view,
+        scale_bits: scale.to_bits(),
+        dark_bar: dark,
+        style: super::ui_pipeline::UiStyleKey::new(&ui),
+    });
     let entity = {
         let Nekoland {
             shell,
@@ -123,11 +117,11 @@ pub(super) fn build_banner(
         })
         .unwrap_or_else(|| {
             ShellRect::new(
-                (display_size.width - width as f64 - 8.0).max(0.0),
+                (display_size.width - 360.0 - 8.0).max(0.0),
                 (nekoland_shell::ui::UiMetrics::of(density).bar_height as f64 + 8.0)
                     .min(display_size.height),
-                width as f64,
-                height.min(display_size.height as f32) as f64,
+                360.0_f64.min((display_size.width - 16.0).max(1.0)),
+                1.0,
             )
         });
     if let Some(surface) = state.ui.surface_mut(entity) {
@@ -137,79 +131,43 @@ pub(super) fn build_banner(
 }
 
 fn refresh_banner(state: &mut Nekoland, output: Entity, entity: Entity, input: &BannerInput) {
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let dirty = state.ui.surface(entity).is_some_and(|surface| {
-        surface.rendered.dirty
-            || surface.rendered.view_hash != Some(input.hash)
-            || surface.has_input()
-    });
-    if !dirty {
-        return;
-    }
-    let mut events = state
-        .ui
-        .surface_mut(entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
-    let Some(ui_output) = state.ui.output_ui_mut(output) else {
-        return;
-    };
-    ui_output.set_theme(input.theme, input.density);
-    ui_output.set_time(now);
     let key = crate::ui_runtime::SurfaceKey {
         output,
         kind: nekoland_shell::ui::SurfaceKind::Banner,
     };
-    let (mut layout, actions) = ui_output.banner(
-        key,
-        &input.view,
-        input.density,
-        input.theme,
-        input.scale as f32,
-        &mut events,
-    );
-    let repaint_delay = layout.repaint_delay;
-    {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        let backend = backend.renderer();
-        let paint_us = match runtime.ui.paint_surface(
-            backend,
+    let Some(result) = super::ui_pipeline::paint_surface(
+        state,
+        super::ui_pipeline::SurfacePaint {
+            output,
             entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "notification banner render failed");
-                if let Some(surface) = runtime.ui.surface_mut(entity) {
-                    surface.rendered.dirty = true;
-                }
-                return;
-            }
-        };
-        let Some(surface) = runtime.ui.surface_mut(entity) else {
-            return;
-        };
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(input.hash);
-        surface.rendered.widgets = layout.widgets;
-    }
-    for action in actions {
-        state.ui.push_action(output, entity, action);
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_animation_redraw(entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
+            key,
+            constraint: nekoland_ui::banner_content_size(&input.view),
+            density: input.density,
+            theme: input.theme,
+            scale: input.scale,
+            hash: input.hash,
+            label: "notification banner",
+        },
+        |ui, _icons, out| {
+            nekoland_ui::paint_banner(ui, &input.view, input.theme, out);
+        },
+    ) else {
+        return;
+    };
+    let content = result.content;
+    let current = state
+        .ui
+        .surface(entity)
+        .map_or_else(ShellRect::default, |surface| surface.rect);
+    let actual = ShellRect::new(
+        current.x,
+        current.y,
+        content.width().max(1.0) as f64,
+        content.height().max(1.0) as f64,
+    );
+    crate::bridge::set_ui_rect(state, entity, actual);
+    if let Some(surface) = state.ui.surface_mut(entity) {
+        surface.rect = actual;
     }
 }
 

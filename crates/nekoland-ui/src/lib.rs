@@ -27,7 +27,7 @@ mod widgets;
 mod wifi_password;
 mod window_list;
 
-pub use banner::{BANNER_WIDTH, BannerView, banner_height, paint_banner};
+pub use banner::{BANNER_WIDTH, BannerView, banner_content_size, paint_banner};
 pub use control_center::{
     CONTROL_CENTER_WIDTH, ControlCenterState, control_center_content_size, control_center_height,
     paint_control_center,

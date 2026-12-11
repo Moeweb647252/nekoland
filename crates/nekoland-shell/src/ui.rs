@@ -1372,12 +1372,12 @@ fn push_banner(
     if !banner.visible || banner.output != Some(ctx.output) || ctx.locked || ctx.power_off {
         return;
     }
-    let Some(notification) = banner.notification.as_ref() else {
+    if banner.notification.is_none() {
         return;
-    };
+    }
     let density = Density::resolve_popup(ctx.config, ctx.touchscreen);
     let width = 360.0_f64.min((ctx.logical.width - 16.0).max(1.0));
-    let height = crate::ui::banner_height(notification, density);
+    let height = (ctx.logical.height - ctx.bar_height - 16.0).max(1.0);
     desired.push((
         ctx.output,
         SurfaceKind::Banner,
@@ -1394,52 +1394,6 @@ fn push_banner(
             InputKind::Pointer
         },
     ));
-}
-
-/// Layout facts for a notification banner. The banner is a popup; its control
-/// row follows the density selected from the input that opened it, while the
-/// summary/body rows are fixed single-line heights.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BannerMetrics {
-    pub width: f32,
-    pub summary_top: f32,
-    pub body_top: f32,
-    pub control_height: f32,
-    pub actions_height: f32,
-    pub height: f32,
-    pub close_size: f32,
-}
-
-impl BannerMetrics {
-    pub fn of(notification: &crate::system::Notification, density: Density) -> Self {
-        let metrics = UiMetrics::of(density);
-        let actions = if notification.visible_actions().next().is_some() {
-            metrics.control_height
-        } else {
-            0.0
-        };
-        let height = (58.0
-            + if notification.body.is_empty() {
-                0.0
-            } else {
-                30.0
-            }
-            + actions)
-            .max(64.0);
-        Self {
-            width: 360.0,
-            summary_top: 16.0,
-            body_top: 40.0,
-            control_height: metrics.control_height,
-            actions_height: actions,
-            height,
-            close_size: 28.0,
-        }
-    }
-}
-
-pub fn banner_height(notification: &crate::system::Notification, density: Density) -> f64 {
-    f64::from(BannerMetrics::of(notification, density).height)
 }
 
 fn push_menu(desired: &mut Vec<SurfaceSpec>, ctx: &OutputContext<'_>, state: &OutputSurfaces<'_>) {

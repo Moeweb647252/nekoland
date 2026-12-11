@@ -1,175 +1,170 @@
-use std::hash::{Hash, Hasher};
+//! Notification banner (07 §7.3, R-UI-8).
 
-use egui::{Align2, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use nekoland_shell::UiAction;
-use nekoland_shell::system::Notification;
-use nekoland_shell::ui::Density;
+use egui::{Align, CornerRadius, Layout, Sense, Stroke, Ui, UiBuilder};
+use nekoland_shell::{UiAction, system::Notification, ui::Density};
 
-use crate::{Metrics, Theme, Widget, touch_target};
+use crate::{
+    Theme, UiOutput, Widget,
+    widgets::{card_frame, paint_focus_ring, panel_frame, sides_row},
+};
 
 pub const BANNER_WIDTH: f32 = 360.0;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub struct BannerView {
-    pub width: f32,
-    pub height: f32,
+    pub density: Density,
     pub notification: Notification,
     pub hovered: bool,
+    pub touchscreen: bool,
 }
 
-impl Hash for BannerView {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.width.to_bits().hash(state);
-        self.height.to_bits().hash(state);
-        self.notification.hash(state);
-        self.hovered.hash(state);
-    }
-}
-
-pub fn banner_height(notification: &Notification, density: Density) -> f32 {
-    nekoland_shell::ui::BannerMetrics::of(notification, density).height
-}
-
-pub fn paint_banner(
-    ui: &mut Ui,
-    view: &BannerView,
-    density: Density,
-    theme: Theme,
-    widgets: &mut Vec<Widget>,
-    clicked: &mut Vec<UiAction>,
-) {
-    let metrics = Metrics::of(density);
-    let layout = nekoland_shell::ui::BannerMetrics::of(&view.notification, density);
-    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width, view.height));
-    let critical = view.notification.urgency >= 2;
-    ui.painter()
-        .rect_filled(panel, CornerRadius::same(14), theme.surface_1);
-    if view.hovered {
-        ui.painter().rect_stroke(
-            panel.shrink(1.0),
-            CornerRadius::same(13),
-            Stroke::new(1.0, theme.outline),
-            StrokeKind::Inside,
-        );
-    }
-    ui.painter().rect_stroke(
-        panel,
-        CornerRadius::same(14),
-        Stroke::new(
-            if critical { 2.0 } else { 1.0 },
-            if critical {
-                theme.accent
+pub fn banner_content_size(view: &BannerView) -> egui::Vec2 {
+    let metrics = crate::Metrics::of(view.density);
+    egui::vec2(
+        BANNER_WIDTH,
+        metrics.panel_padding * 2.0
+            + metrics.control_height
+            + if view.notification.body.is_empty() {
+                0.0
             } else {
-                theme.outline
+                metrics.control_height * 4.0
+            }
+            + if view.notification.visible_actions().next().is_some() {
+                metrics.control_height + metrics.bar_font
+            } else {
+                0.0
             },
-        ),
-        StrokeKind::Inside,
-    );
+    )
+}
 
-    let summary = if view.notification.app_name.is_empty() {
-        view.notification.summary.clone()
-    } else {
-        format!(
-            "{} · {}",
-            view.notification.app_name, view.notification.summary
-        )
-    };
-    ui.painter().text(
-        Pos2::new(14.0, layout.summary_top + metrics.bar_font * 0.5),
-        Align2::LEFT_CENTER,
-        summary,
-        FontId::proportional(metrics.bar_font),
-        theme.text,
-    );
-    if !view.notification.body.is_empty() {
-        ui.painter().text(
-            Pos2::new(14.0, layout.body_top),
-            Align2::LEFT_TOP,
-            &view.notification.body,
-            FontId::proportional(metrics.bar_font - 2.0),
-            theme.text_2,
-        );
-    }
-
-    let body_rect = Rect::from_min_max(
-        Pos2::new(12.0, 4.0),
-        Pos2::new(panel.right() - 48.0, panel.bottom() - 4.0),
-    );
-    let body_response = ui.interact(body_rect, Id::unique("banner.body"), Sense::click());
-    widgets.push(Widget {
-        action: UiAction::NotificationDefault(view.notification.id),
-        action_label: "banner.body",
-        text: view.notification.summary.clone(),
-        rect: body_rect,
-        icon_rect: None,
-    });
-    if body_response.clicked() {
-        clicked.push(UiAction::NotificationDefault(view.notification.id));
-    }
-
-    let close = Rect::from_min_size(
-        Pos2::new(panel.right() - 38.0, 10.0),
-        Vec2::splat(layout.close_size),
-    );
-    let close_hit = touch_target(close, metrics.control_height, panel);
-    let close_response = ui.interact(close_hit, Id::unique("banner.close"), Sense::click());
-    ui.painter()
-        .circle_filled(close.center(), 14.0, theme.surface_2);
-    ui.painter().text(
-        close.center(),
-        Align2::CENTER_CENTER,
-        "×",
-        FontId::proportional(metrics.bar_font + 2.0),
-        theme.text,
-    );
-    widgets.push(Widget {
-        action: UiAction::DismissBanner,
-        action_label: "banner.close",
-        text: "关闭".to_owned(),
-        rect: close,
-        icon_rect: None,
-    });
-    if close_response.clicked() {
-        clicked.push(UiAction::DismissBanner);
-    }
-
-    let y = if view.notification.body.is_empty() {
-        panel.bottom() - 8.0 - layout.control_height
-    } else {
-        62.0
-    };
-    for (index, (key, label)) in view.notification.visible_actions().take(3).enumerate() {
-        let rect = Rect::from_min_size(
-            Pos2::new(panel.right() - 100.0 - index as f32 * 84.0, y),
-            Vec2::new(80.0, metrics.control_height),
-        );
-        let action = UiAction::NotificationAction(key.to_owned());
-        let response = ui.interact(rect, Id::unique(("banner-action", index)), Sense::click());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(8), theme.surface_2);
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(metrics.bar_font),
-            theme.text,
-        );
-        widgets.push(Widget {
-            action: action.clone(),
-            action_label: "banner.action",
-            text: label.to_owned(),
-            rect,
-            icon_rect: None,
-        });
-        if response.clicked() {
-            clicked.push(action);
+pub fn paint_banner(ui: &mut Ui, view: &BannerView, theme: Theme, out: &mut UiOutput) {
+    let metrics = crate::Metrics::of(view.density);
+    let critical = view.notification.urgency >= 2;
+    let padding = metrics.panel_padding;
+    panel_frame(ui, theme, 14, padding, |ui| {
+        if critical {
+            ui.painter().rect_stroke(
+                ui.max_rect(),
+                CornerRadius::same(13),
+                Stroke::new(2.0, theme.accent),
+                egui::StrokeKind::Inside,
+            );
         }
-    }
+        let default_action = UiAction::NotificationDefault(view.notification.id);
+        let card = card_frame(ui, theme, 8.0, |ui| -> Option<egui::Response> {
+            let summary = if view.notification.app_name.is_empty() {
+                view.notification.summary.clone()
+            } else {
+                format!(
+                    "{} · {}",
+                    view.notification.app_name, view.notification.summary
+                )
+            };
+            let body_id = egui::Id::unique(("banner-body", view.notification.id));
+            let show_close = view.touchscreen || view.hovered;
+            let (summary_response, _) = sides_row(
+                ui,
+                ui.spacing().interact_size.y,
+                8.0,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(summary.clone())
+                                .strong()
+                                .color(theme.text),
+                        )
+                        .truncate(),
+                    )
+                },
+                |ui: &mut egui::Ui| -> egui::Response {
+                    if show_close {
+                        let close = ui.add(
+                            egui::Button::new(egui::RichText::new("×").color(theme.text_2))
+                                .fill(theme.surface_3)
+                                .corner_radius(CornerRadius::same(12)),
+                        );
+                        if close.clicked() {
+                            out.actions.push(UiAction::DismissBanner);
+                        }
+                        out.register(Widget {
+                            action: UiAction::DismissBanner,
+                            action_label: "banner.close",
+                            text: "关闭".to_owned(),
+                            rect: close.rect,
+                            icon_rect: None,
+                        });
+                        close
+                    } else {
+                        ui.allocate_response(egui::Vec2::ZERO, Sense::hover())
+                    }
+                },
+            );
+            let body = ui.scope_builder(
+                UiBuilder::new().id_salt(body_id).sense(Sense::click()),
+                |ui| {
+                    if !view.notification.body.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&view.notification.body).color(theme.text_2),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    ui.min_rect()
+                },
+            );
+            let body_rect = body.inner;
+            if body.response.clicked() || summary_response.clicked() {
+                out.actions.push(default_action.clone());
+            }
+            out.register(Widget {
+                action: default_action.clone(),
+                action_label: "banner.body",
+                text: view.notification.summary.clone(),
+                rect: body_rect,
+                icon_rect: None,
+            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(
+                    ui.available_width(),
+                    crate::Metrics::of(view.density).control_height,
+                ),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    for (key, label) in view.notification.visible_actions().take(3) {
+                        let action = UiAction::NotificationAction(key.to_owned());
+                        let response = ui.add(
+                            egui::Button::new(label)
+                                .fill(theme.surface_3)
+                                .corner_radius(CornerRadius::same(8)),
+                        );
+                        if response.clicked() {
+                            out.actions.push(action.clone());
+                        }
+                        out.register(Widget {
+                            action,
+                            action_label: "banner.action",
+                            text: label.to_owned(),
+                            rect: response.rect,
+                            icon_rect: None,
+                        });
+                    }
+                },
+            );
+            None
+        });
+        let _ = card;
+        paint_focus_ring(ui, ui.min_rect(), 12, theme, false);
+    });
+    out.content_rect = ui.min_rect();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{
+        assert_layout_invariants, assert_no_overlap, click_widget, run_ui_frame_full, test_viewport,
+    };
 
     fn notification(actions: Vec<&str>) -> Notification {
         Notification {
@@ -183,106 +178,90 @@ mod tests {
         }
     }
 
-    fn run_banner(notification: Notification, point: Option<Pos2>) -> Vec<UiAction> {
-        let ctx = egui::Context::default();
-        let viewport = egui::ViewportId::from_hash_of("banner-test");
-        let width = BANNER_WIDTH;
-        let density = Density::Comfortable;
-        let height = banner_height(&notification, density);
+    #[test]
+    fn action_buttons_and_close_never_overlap_the_body() {
+        let theme = Theme::resolve(&Default::default(), true);
         let view = BannerView {
-            width,
-            height,
-            notification,
+            density: Density::Comfortable,
+            notification: Notification {
+                body: "超长正文 ".repeat(40),
+                summary: "很长很长的摘要".repeat(10),
+                ..notification(vec!["default", "Open", "B", "Bell"])
+            },
             hovered: true,
+            touchscreen: true,
         };
-        let mut clicks = Vec::new();
-        for frame in 0..3 {
-            let events = match point {
-                _ if frame == 0 => Vec::new(),
-                Some(point) if frame == 1 => vec![
-                    egui::Event::PointerMoved(point),
-                    egui::Event::PointerButton {
-                        pos: point,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::default(),
-                    },
-                ],
-                Some(point) if frame == 2 => vec![egui::Event::PointerButton {
-                    pos: point,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                }],
-                _ => Vec::new(),
-            };
-            let mut input = egui::RawInput {
-                viewport_id: viewport,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))),
-                events,
-                ..Default::default()
-            };
-            input.viewports.insert(
-                viewport,
-                egui::ViewportInfo {
-                    inner_rect: input.screen_rect,
-                    ..Default::default()
-                },
-            );
-            let mut widgets = Vec::new();
-            let output = ctx.run_ui(input, |ui| {
-                paint_banner(
-                    ui,
-                    &view,
-                    density,
-                    Theme::resolve(&Default::default(), true),
-                    &mut widgets,
-                    &mut clicks,
-                );
-            });
-            output.drop_without_applying_deltas();
+        let constraint = egui::vec2(BANNER_WIDTH, 480.0);
+        let (out, _) = run_ui_frame_full(
+            constraint,
+            view.density,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| paint_banner(ui, &view, theme, out),
+        );
+        assert_layout_invariants(&out, constraint);
+        let close = out
+            .widgets
+            .iter()
+            .find(|widget| widget.action == UiAction::DismissBanner)
+            .expect("close button");
+        let body = out
+            .widgets
+            .iter()
+            .find(|widget| widget.action == UiAction::NotificationDefault(7))
+            .expect("body click target");
+        let actions = out
+            .widgets
+            .iter()
+            .filter(|widget| matches!(widget.action, UiAction::NotificationAction(_)))
+            .collect::<Vec<_>>();
+        assert!(!actions.is_empty(), "expected at least one visible action");
+        for (index, action) in actions.iter().enumerate() {
+            assert_no_overlap(&[close, body, action]);
+            for other in &actions[index + 1..] {
+                assert!(!action.rect.intersects(other.rect));
+            }
         }
-        clicks
     }
 
     #[test]
-    fn action_button_center_is_not_covered_by_the_body() {
-        let clicks = run_banner(
-            notification(vec!["default", "Open", "B", "Bell"]),
-            Some(Pos2::new(
-                BANNER_WIDTH - 100.0 + 40.0,
-                62.0 + Metrics::of(Density::Comfortable).control_height * 0.5,
-            )),
+    fn clicking_an_action_emits_only_that_action() {
+        let theme = Theme::resolve(&Default::default(), true);
+        let view = BannerView {
+            density: Density::Comfortable,
+            notification: notification(vec!["Open", "B"]),
+            hovered: true,
+            touchscreen: true,
+        };
+        let constraint = banner_content_size(&view);
+        let (out, _) = run_ui_frame_full(
+            constraint,
+            view.density,
+            theme,
+            Vec::new(),
+            |ui, _icons, out| paint_banner(ui, &view, theme, out),
         );
-        assert_eq!(
-            clicks,
-            vec![UiAction::NotificationAction("B".to_owned())],
-            "the body interaction must be created before the action buttons",
+        let action = out
+            .widgets
+            .iter()
+            .find(|widget| matches!(widget.action, UiAction::NotificationAction(_)))
+            .expect("action button");
+        let clicked = click_widget(
+            &egui::Context::default(),
+            test_viewport(),
+            constraint,
+            view.density,
+            theme,
+            action,
+            |ui, _icons, out| paint_banner(ui, &view, theme, out),
         );
-    }
-
-    #[test]
-    fn only_non_default_action_pairs_are_shown_and_default_uses_the_default_key() {
-        let notification = notification(vec!["Open", "打开", "default", "忽略", "B", "Bell"]);
-        assert_eq!(
-            notification.visible_actions().collect::<Vec<_>>(),
-            vec![("Open", "打开"), ("B", "Bell")]
-        );
-        assert_eq!(notification.default_action(), Some("default"));
-        assert_eq!(banner_height(&notification, Density::Comfortable), 132.0);
-        assert_eq!(
-            run_banner(notification, Some(Pos2::new(20.0, 20.0))),
-            vec![UiAction::NotificationDefault(7)]
-        );
-    }
-
-    #[test]
-    fn close_uses_the_full_touch_target_outside_the_visual_circle() {
-        let clicks = run_banner(notification(Vec::new()), Some(Pos2::new(315.0, 44.0)));
-        assert_eq!(
-            clicks,
-            vec![UiAction::DismissBanner],
-            "the close hit target must extend beyond the 28 px visual circle"
+        assert!(
+            clicked
+                .actions
+                .iter()
+                .any(|candidate| candidate == &action.action),
+            "action click missing: {:?}",
+            clicked.actions
         );
     }
 }
