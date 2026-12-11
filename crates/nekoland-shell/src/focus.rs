@@ -79,18 +79,13 @@ pub fn update_focus(
                 .get(*window)
                 .is_ok_and(|(_, _, _, _, states, _)| states.is_none_or(|states| !states.suspended))
         });
-    let window_list_open = window_list.progress > 0.0
-        || stages
-            .iter()
-            .any(|(_, stage)| stage.0.mode.kind() == crate::stage::StageKind::Overview);
+    let window_list_open = window_list.open
+        || stage.is_some_and(|(_, stage)| stage.0.mode.kind() == crate::stage::StageKind::Overview);
     let internal = internal_focus.0.filter(|entity| windows.contains(*entity));
     let next = if menu.open.is_some()
         || panel.open
-        || panel.progress > 0.0
         || notification.open
-        || notification.progress > 0.0
         || launchpad.open
-        || launchpad.progress > 0.0
         || window_list_open
         || (switcher.visible && active == switcher.output)
         || power_menu.open

@@ -1109,7 +1109,7 @@ fn push_notification_center(
     state: &OutputSurfaces<'_>,
 ) {
     let panel = state.notification_panel;
-    if !panel.open && panel.progress <= 0.0 {
+    if !panel.open && !panel.motion.is_tracking() && panel.progress <= 0.0 {
         return;
     }
     let density = Density::resolve_popup(ctx.config, panel.opened_by == InputKind::Touch);
@@ -1146,7 +1146,7 @@ fn push_launchpad(
     state: &OutputSurfaces<'_>,
 ) {
     let launchpad = state.launchpad;
-    if !launchpad.open && launchpad.progress <= 0.0 {
+    if !launchpad.open && !launchpad.motion.is_tracking() && launchpad.progress <= 0.0 {
         return;
     }
     desired.push((
@@ -1164,7 +1164,13 @@ fn push_window_list(
     state: &OutputSurfaces<'_>,
 ) {
     let window_list = state.window_list;
-    if ctx.locked || ctx.power_off || (!window_list.open && window_list.motion.position() <= 0.0) {
+    if ctx.locked
+        || ctx.power_off
+        || (!state.overview
+            && !window_list.open
+            && !window_list.motion.is_tracking()
+            && window_list.motion.position() <= 0.0)
+    {
         return;
     }
     desired.push((

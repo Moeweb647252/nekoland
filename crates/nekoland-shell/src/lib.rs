@@ -295,6 +295,7 @@ fn add_input_update_systems(app: &mut App) {
                 .chain(),
             policy::end_osk_touches.run_if(on_message::<policy::OwnedTouch>),
             policy::handle_touchpad_swipes.run_if(on_message::<policy::SwipeMsg>),
+            policy::apply_input_commands.after(policy::suppress_auto_osk_while_virtual_pad_enabled),
         )
             .chain()
             .in_set(PolicySet::Input),
@@ -313,12 +314,7 @@ fn add_system_update_systems(app: &mut App) {
     .add_systems(
         bevy_app::Update,
         (
-            (
-                policy::apply_input_commands,
-                policy::timer_power,
-                policy::timer_ui,
-            )
-                .chain(),
+            (policy::timer_power, policy::timer_ui).chain(),
             (
                 policy::timer_input,
                 policy::apply_system_commands,

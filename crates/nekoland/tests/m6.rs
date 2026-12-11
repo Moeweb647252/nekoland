@@ -764,8 +764,14 @@ fn notifications_replace_keep_actions_and_critical_banners() {
             dump["notifications"]["banner_id"].is_null()
         });
     }
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 3, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 3 })
+        .unwrap();
     let dump = wait_for_ui(&compositor, |dump| {
-        dump["control_center"]["open"].as_bool() == Some(false)
+        dump["control_center"]["open"].as_bool() == Some(true)
             && dump["ui"].as_array().is_some_and(|nodes| {
                 nodes
                     .iter()
@@ -793,10 +799,10 @@ fn notifications_replace_keep_actions_and_critical_banners() {
         + rect["y"].as_i64().unwrap() as f64
         + rect["height"].as_i64().unwrap() as f64 / 2.0;
     compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 3, x, y })
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 4, x, y })
         .unwrap();
     compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 3 })
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 4 })
         .unwrap();
     wait_for_ui(&compositor, |dump| {
         dump["system"]["do_not_disturb"].as_bool() == Some(true)

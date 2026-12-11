@@ -337,7 +337,7 @@ pub fn menu_order_for_output(
 }
 
 pub fn control_center_visible(panel: crate::ControlCenter, locked: bool, power_off: bool) -> bool {
-    (panel.open || panel.progress > 0.0) && !locked && !power_off
+    (panel.open || panel.motion.is_tracking() || panel.progress > 0.0) && !locked && !power_off
 }
 
 #[cfg(test)]

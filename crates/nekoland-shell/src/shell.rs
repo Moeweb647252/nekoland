@@ -681,7 +681,7 @@ impl Shell {
         if pressed >= 2 {
             return TouchOwner::TakeOver;
         }
-        match touch_on_popup(world, output, point, false) {
+        match touch_on_popup(world, output, point) {
             Some(TouchOwner::Dismiss(entity))
                 if world
                     .get::<crate::ui::UiSurface>(entity)
@@ -742,7 +742,7 @@ impl Shell {
         if touch_on_osk(world, display, point) {
             return TouchOwner::Osk;
         }
-        if let Some(entity) = touch_on_popup(world, output, point, true) {
+        if let Some(entity) = touch_on_popup(world, output, point) {
             return entity;
         }
         touch_on_stage_content(world, output, point).unwrap_or(TouchOwner::Stage)
@@ -798,14 +798,14 @@ fn active_internal_ui_surface(world: &World) -> Option<Entity> {
             query
                 .iter(world)
                 .filter(|(_, surface)| active.is_none_or(|output| surface.output == output))
-                .filter(|(_, surface)| internal_ui_visible(world, surface.kind))
+                .filter(|(_, surface)| internal_ui_visible(world, surface.kind, surface.output))
                 .map(|(entity, surface)| (surface_layer(surface.kind), entity))
                 .max()
                 .map(|(_, entity)| entity)
         })
 }
 
-fn internal_ui_visible(world: &World, kind: crate::ui::SurfaceKind) -> bool {
+fn internal_ui_visible(world: &World, kind: crate::ui::SurfaceKind, output: Entity) -> bool {
     use crate::ui::SurfaceKind;
     match kind {
         SurfaceKind::Menu(kind) => world
@@ -819,23 +819,22 @@ fn internal_ui_visible(world: &World, kind: crate::ui::SurfaceKind) -> bool {
             .is_some_and(|switcher| switcher.visible),
         SurfaceKind::Launchpad => world
             .get_resource::<crate::apps::Launchpad>()
-            .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0),
+            .is_some_and(|launchpad| launchpad.open),
         SurfaceKind::NotificationCenter => world
             .get_resource::<crate::system::NotificationPanel>()
-            .is_some_and(|panel| panel.open || panel.progress > 0.0),
+            .is_some_and(|panel| panel.open),
         SurfaceKind::ControlCenter => world
             .get_resource::<crate::ControlCenter>()
-            .is_some_and(|panel| panel.open || panel.progress > 0.0),
+            .is_some_and(|panel| panel.open),
         SurfaceKind::Osd => world
             .get_resource::<crate::ui::Osd>()
             .is_some_and(|osd| osd.visible),
-        SurfaceKind::WindowList => world
-            .try_query::<&crate::components::OutputStage>()
-            .is_some_and(|mut query| {
-                query
-                    .iter(world)
-                    .any(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview)
-            }),
+        SurfaceKind::WindowList => {
+            stage_is_overview(world, output)
+                || world
+                    .get_resource::<crate::components::WindowListState>()
+                    .is_some_and(|list| list.open)
+        }
         SurfaceKind::Banner => world
             .get_resource::<crate::system::NotificationBanner>()
             .is_some_and(|banner| banner.visible),
@@ -922,7 +921,7 @@ fn touch_on_virtual_pad(world: &World, output: Entity, display: Size, point: Poi
         return false;
     }
     if matches!(
-        touch_on_popup(world, output, point, false),
+        touch_on_popup(world, output, point),
         Some(TouchOwner::Ui(_))
     ) {
         return false;
@@ -943,6 +942,7 @@ fn touch_on_virtual_pad(world: &World, output: Entity, display: Size, point: Poi
 }
 
 fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<Entity> {
+    use crate::ui::SurfaceKind;
     let present = |entity: Entity| {
         let Some(surface) = world.get::<crate::ui::UiSurface>(entity) else {
             return false;
@@ -959,11 +959,14 @@ fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<En
             query
                 .iter(world)
                 .filter(|(entity, surface)| surface.output == output && present(*entity))
-                .filter(|(_, surface)| {
-                    !matches!(
-                        surface.kind,
-                        crate::ui::SurfaceKind::TitleBar(_) | crate::ui::SurfaceKind::Osk
-                    )
+                .filter(|(_, surface)| match surface.kind {
+                    SurfaceKind::TitleBar(_) | SurfaceKind::Osk => false,
+                    kind @ (SurfaceKind::ControlCenter
+                    | SurfaceKind::NotificationCenter
+                    | SurfaceKind::Launchpad
+                    | SurfaceKind::WindowList
+                    | SurfaceKind::Menu(_)) => internal_ui_visible(world, kind, output),
+                    _ => true,
                 })
                 .map(|(entity, surface)| (surface_layer(surface.kind), entity))
                 .max()
@@ -972,10 +975,7 @@ fn touch_on_ui_surface(world: &World, output: Entity, point: Point) -> Option<En
 }
 
 fn touch_on_window_list(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
-    if !world
-        .get_resource::<crate::components::WindowListState>()
-        .is_some_and(|list| list.open || list.progress > 0.0)
-    {
+    if !internal_ui_visible(world, crate::ui::SurfaceKind::WindowList, output) {
         return None;
     }
     let entity = ui_surface_on_output(world, output, crate::ui::SurfaceKind::WindowList)?;
@@ -1013,12 +1013,7 @@ fn touch_on_power_dialog(
     }
 }
 
-fn touch_on_popup(
-    world: &World,
-    output: Entity,
-    point: Point,
-    pointer: bool,
-) -> Option<TouchOwner> {
+fn touch_on_popup(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
     let mut candidates: Vec<(u32, Entity)> = Vec::new();
     if let Some(kind) = world
         .get_resource::<crate::ui::TopBarMenu>()
@@ -1028,17 +1023,13 @@ fn touch_on_popup(
     {
         candidates.push((3, entity));
     }
-    if world
-        .get_resource::<crate::ControlCenter>()
-        .is_some_and(|panel| panel.open || (!pointer && panel.progress > 0.0))
+    if internal_ui_visible(world, crate::ui::SurfaceKind::ControlCenter, output)
         && let Some(entity) =
             ui_surface_on_output(world, output, crate::ui::SurfaceKind::ControlCenter)
     {
         candidates.push((2, entity));
     }
-    if world
-        .get_resource::<crate::system::NotificationPanel>()
-        .is_some_and(|panel| panel.open || (!pointer && panel.progress > 0.0))
+    if internal_ui_visible(world, crate::ui::SurfaceKind::NotificationCenter, output)
         && let Some(entity) =
             ui_surface_on_output(world, output, crate::ui::SurfaceKind::NotificationCenter)
     {
@@ -1101,10 +1092,7 @@ fn touch_on_stage_content(world: &World, output: Entity, point: Point) -> Option
 }
 
 fn touch_on_launchpad(world: &World, output: Entity, point: Point) -> Option<TouchOwner> {
-    if !world
-        .get_resource::<crate::apps::Launchpad>()
-        .is_some_and(|launchpad| launchpad.open || launchpad.progress > 0.0)
-    {
+    if !internal_ui_visible(world, crate::ui::SurfaceKind::Launchpad, output) {
         return None;
     }
     let entity = ui_surface_on_output(world, output, crate::ui::SurfaceKind::Launchpad)?;
@@ -2274,6 +2262,129 @@ mod tests {
         assert_eq!(
             shell.touch_owner(output, Point::new(100.0, 100.0), 0),
             TouchOwner::Dismiss(entity)
+        );
+    }
+
+    #[test]
+    fn exiting_ui_returns_hit_testing_and_focus_before_its_surface_disappears() {
+        use crate::ui::{SurfaceKind, TopBarMenuKind};
+
+        for (kind, open, close) in [
+            (
+                SurfaceKind::ControlCenter,
+                UiAction::ToggleControlCenter,
+                UiAction::CloseControlCenter,
+            ),
+            (
+                SurfaceKind::NotificationCenter,
+                UiAction::OpenNotificationCenter,
+                UiAction::CloseNotificationCenter,
+            ),
+            (
+                SurfaceKind::Launchpad,
+                UiAction::OpenLaunchpad,
+                UiAction::CloseLaunchpad,
+            ),
+            (
+                SurfaceKind::WindowList,
+                UiAction::Overview,
+                UiAction::CloseWindowList,
+            ),
+            (
+                SurfaceKind::Menu(TopBarMenuKind::System),
+                UiAction::OpenSystemMenu,
+                UiAction::CloseTopBarMenu,
+            ),
+        ] {
+            assert_exiting_ui_returns_focus(kind, open, close);
+        }
+    }
+
+    fn assert_exiting_ui_returns_focus(
+        kind: crate::ui::SurfaceKind,
+        open: UiAction,
+        close: UiAction,
+    ) {
+        use crate::{
+            focus::{FocusTarget, KeyboardFocus},
+            policy::{InputCmd, LaunchpadRequest, UiActionMsg},
+        };
+
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(0.0, 40.0, 800.0, 560.0));
+        shell
+            .app
+            .world_mut()
+            .get_mut::<OutputStage>(output)
+            .unwrap()
+            .0
+            .activate_single(window);
+        let update = |shell: &mut Shell, ms| {
+            let now = Duration::from_millis(ms);
+            shell.update(
+                &FrameInput {
+                    now,
+                    next_present: vec![(output, now + Duration::from_millis(16))],
+                },
+                &mut UpdateOutput::default(),
+            );
+        };
+        let send = |shell: &mut Shell, action| match action {
+            UiAction::OpenLaunchpad => shell.send(InputCmd::Launchpad(LaunchpadRequest::Show)),
+            UiAction::CloseLaunchpad => shell.send(InputCmd::Launchpad(LaunchpadRequest::Hide)),
+            _ => shell.send(UiActionMsg {
+                output,
+                surface: None,
+                opened_by: InputKind::Pointer,
+                action,
+            }),
+        };
+        update(&mut shell, 0);
+        send(&mut shell, open.clone());
+        for frame in 1..=30 {
+            update(&mut shell, frame * 16);
+        }
+        let surface = ui_surface_on_output(shell.world(), output, kind).unwrap();
+        assert_eq!(
+            shell.world().resource::<KeyboardFocus>().0,
+            FocusTarget::Internal,
+            "{kind:?}"
+        );
+
+        send(&mut shell, close);
+        update(&mut shell, 481);
+        assert_eq!(
+            ui_surface_on_output(shell.world(), output, kind),
+            Some(surface)
+        );
+        assert_eq!(
+            shell.world().resource::<KeyboardFocus>().0,
+            FocusTarget::Window(window),
+            "{kind:?}"
+        );
+        let point = Point::new(620.0, 200.0);
+        assert_eq!(
+            shell.touch_owner(output, point, 0),
+            TouchOwner::Client,
+            "{kind:?}"
+        );
+        assert_eq!(
+            shell.pointer_owner(output, point),
+            TouchOwner::Client,
+            "{kind:?}"
+        );
+        assert_eq!(
+            shell.key_owner(u32::from(b'a'), KeyModifiers::default()),
+            KeyOwner::Client,
+            "{kind:?}"
+        );
+
+        send(&mut shell, open);
+        update(&mut shell, 482);
+        assert_eq!(
+            shell.world().resource::<KeyboardFocus>().0,
+            FocusTarget::Internal,
+            "{kind:?}"
         );
     }
 
