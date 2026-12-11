@@ -106,6 +106,39 @@ fn split_layout_and_rotation_use_physical_mode_size() {
             transform: TransformArg::Rotate90,
         })
         .unwrap();
+    assert_rotation_snapshot(&compositor);
+    compositor.clock_advance(16).unwrap();
+    let artifact_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-artifacts");
+    std::fs::create_dir_all(&artifact_dir).unwrap();
+    compositor
+        .screenshot(
+            Some("headless-1"),
+            &artifact_dir.join("rotation-0-to-90.png"),
+        )
+        .unwrap();
+    let mid_angle = compositor.dump().unwrap()["rotation_snapshot"][0]["angle"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        mid_angle > 0.0 && mid_angle < std::f64::consts::FRAC_PI_2,
+        "rotation 0°→90° must pass through intermediate angles, got {mid_angle}"
+    );
+    compositor.clock_advance(400).unwrap();
+    compositor
+        .screenshot(
+            Some("headless-1"),
+            &artifact_dir.join("rotation-90-settled.png"),
+        )
+        .unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["rotation_snapshot"].as_array().map(Vec::len), Some(0));
+    let idle = compositor.stats().unwrap();
+    assert!(
+        idle.armed_timers
+            .iter()
+            .all(|timer| !timer.starts_with("EstimatedVBlank"))
+    );
     let outputs = compositor
         .wait_for_outputs(|outputs| {
             outputs[0].work_area.to_array() == [0, 28, 800, 1252] && outputs[0].transform == "90"
@@ -149,24 +182,74 @@ fn split_layout_and_rotation_use_physical_mode_size() {
     compositor
         .msg(Command::Rotate {
             output: "headless-1".to_owned(),
-            transform: TransformArg::Rotate180,
+            transform: TransformArg::Rotate270,
         })
         .unwrap();
+    assert_rotation_snapshot(&compositor);
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .screenshot(
+            Some("headless-1"),
+            &artifact_dir.join("rotation-90-to-270.png"),
+        )
+        .unwrap();
+    let mid_angle = compositor.dump().unwrap()["rotation_snapshot"][0]["angle"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        mid_angle > std::f64::consts::FRAC_PI_2 && mid_angle < 3.0 * std::f64::consts::FRAC_PI_2,
+        "rotation 90°→270° must pass through intermediate angles, got {mid_angle}"
+    );
+    compositor.clock_advance(400).unwrap();
+    compositor
+        .screenshot(
+            Some("headless-1"),
+            &artifact_dir.join("rotation-270-settled.png"),
+        )
+        .unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["rotation_snapshot"].as_array().map(Vec::len), Some(0));
+    let idle = compositor.stats().unwrap();
+    assert!(
+        idle.armed_timers
+            .iter()
+            .all(|timer| !timer.starts_with("EstimatedVBlank"))
+    );
     let outputs = compositor
-        .wait_for_outputs(|outputs| outputs[0].transform == "180")
+        .wait_for_outputs(|outputs| outputs[0].transform == "270")
         .unwrap();
     assert_eq!(outputs[0].mode, "1280x800@60");
-    assert_eq!(outputs[0].work_area.to_array(), [0, 28, 1280, 772]);
+    assert_eq!(outputs[0].work_area.to_array(), [0, 28, 800, 1252]);
 
-    let upright = compositor.runtime_dir().join("upright.png");
-    compositor.screenshot(Some("headless-1"), &upright).unwrap();
-    let (width, height, _) = common::read_png(&upright).unwrap();
-    assert_eq!((width, height), (1280, 800));
+    let turned = compositor.runtime_dir().join("turned.png");
+    compositor.screenshot(Some("headless-1"), &turned).unwrap();
+    let (width, height, _) = common::read_png(&turned).unwrap();
+    assert_eq!((width, height), (800, 1280));
 
     let _ = first_client.kill();
     let _ = first_client.wait();
     let _ = second_client.kill();
     let _ = second_client.wait();
+}
+
+fn assert_rotation_snapshot(compositor: &common::Compositor) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if compositor.dump().unwrap()["rotation_snapshot"]
+            .as_array()
+            .is_some_and(|snapshots| {
+                !snapshots.is_empty() && snapshots[0]["animating"].as_bool() == Some(true)
+            })
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let dump = compositor.dump().unwrap();
+    panic!(
+        "rotation snapshot never appeared: {}",
+        dump["rotation_snapshot"]
+    );
 }
 
 #[test]

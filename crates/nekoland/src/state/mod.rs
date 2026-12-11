@@ -472,6 +472,7 @@ impl Nekoland {
                 input: crate::bridge::InputState::default(),
                 decorations: crate::state::runtime_state::DecorationRuntime::default(),
                 transaction: crate::bridge::TransactionRuntime::default(),
+                rotation_animation: crate::bridge::RotationAnimation::default(),
                 session: crate::bridge::SessionRuntime::default(),
                 services: crate::services::ServiceHandles::default(),
                 ui: crate::ui_runtime::UiRuntime::default(),

@@ -146,6 +146,7 @@ pub(crate) use render::{
     complete_estimated_vblank, copy_texture_to_dmabuf, present_drm_vblank, present_headless_vblank,
     reset_redraw, screenshot,
 };
+pub(crate) use rotation::RotationAnimation;
 pub(crate) use runtime_bridge::{
     arm_clock_timer, log_keyboard_focus, process_activity, update_idle_inhibition,
 };
@@ -159,7 +160,7 @@ pub(crate) use touch::{
     inject_touch, touch_cancel_all, touch_cancel_on_state, touch_down_on, touch_motion_on,
     touch_up_on,
 };
-pub(crate) use transaction_state::{PendingRotation, RotationSnapshot, TransactionRuntime};
+pub(crate) use transaction_state::{PendingRotation, TransactionRuntime};
 pub(crate) use ui_actions::process_pending_ui_actions;
 pub(crate) use ui_input::{key_event_to, text_event_to, touch_long_press};
 use ui_texture::UiTextureElement;
@@ -178,9 +179,9 @@ fn set_ui_rect(state: &mut Nekoland, entity: Entity, rect: ShellRect) {
     }
 }
 
-const ROTATION_SNAPSHOT_FADE: Duration = Duration::from_millis(220);
-
 mod clipped_surface;
+mod rotation;
+mod rotation_element;
 use clipped_surface::ClippedSurfaceRenderElement;
 
 smithay::backend::renderer::element::render_elements! {
@@ -197,6 +198,7 @@ smithay::backend::renderer::element::render_elements! {
     PreviewRounded = CropRenderElement<RelocateRenderElement<RescaleRenderElement<ClippedSurfaceRenderElement>>>,
     Solid = SolidColorRenderElement,
     Shader = RelocateRenderElement<smithay::backend::renderer::gles::element::PixelShaderElement>,
+    Rotation = rotation_element::RotationElement,
 }
 
 pub struct PendingPresentation {

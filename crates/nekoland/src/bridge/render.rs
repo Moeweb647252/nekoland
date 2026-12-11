@@ -36,7 +36,6 @@ struct FrameVisuals {
     scale: f64,
     locked: bool,
     has_modal: bool,
-    snapshot: Option<(GlesTexture, ElementId, Duration)>,
     /// Which full-screen overlay owns the blur layer, if any. The blur
     /// wallpaper is opaque only while that overlay fully covers the output
     /// (13 R-PERF-3).
@@ -93,6 +92,7 @@ enum LayerGroup {
     Overlay,
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_frame_elements(
     state: &mut Nekoland,
     visuals: &FrameVisuals,
@@ -171,18 +171,17 @@ fn build_frame_elements(
             LayerGroup::Overlay,
         );
     }
-    if let Some((texture, id, elapsed)) = &visuals.snapshot
-        && !visuals.locked
-    {
-        push_rotation_snapshot(
-            elements,
-            state,
-            visuals.display_size,
-            visuals.scale,
-            texture,
-            id,
-            *elapsed,
-        );
+    if !visuals.locked {
+        let program = state.runtime.rotation_animation.program.clone();
+        if let Some(program) = program
+            && let Some(element) = state.runtime.rotation_animation.frame(
+                visuals.output,
+                visuals.display_size,
+                &program,
+            )
+        {
+            elements.push(NekoElement::Rotation(element));
+        }
     }
     elements.extend(cursor::cursor_elements(
         state,
@@ -1155,32 +1154,7 @@ fn push_lock_surface(
     );
 }
 
-fn push_rotation_snapshot(
-    elements: &mut Vec<NekoElement>,
-    state: &mut Nekoland,
-    display_size: ShellSize,
-    output_scale: f64,
-    texture: &GlesTexture,
-    id: &ElementId,
-    elapsed: Duration,
-) {
-    let progress = (elapsed.as_secs_f64() / ROTATION_SNAPSHOT_FADE.as_secs_f64()).clamp(0.0, 1.0);
-    let alpha = ((1.0 - progress) * (1.0 - progress)) as f32;
-    let renderer = state.backend.renderer();
-    elements.push(
-        super::ui_texture::ui_surface_element(
-            id.clone(),
-            renderer.context_id(),
-            texture.clone(),
-            ShellRect::new(0.0, 0.0, display_size.width, display_size.height),
-            output_scale,
-            alpha,
-            Transform::Normal,
-        )
-        .into(),
-    );
-}
-
+#[allow(clippy::too_many_lines)]
 fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<PreparedFrame>> {
     let output_name = state
         .shell
@@ -1232,8 +1206,14 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
         ui_scale,
     );
     let has_modal = resize_frame_buffers(state, &windows, display_size);
-    let (snapshot, snapshot_animating) = frame_snapshot(state, entity);
     let time = frame_clock_now(state, entity);
+    let snapshot_animating = state.runtime.rotation_animation.advance(entity, time);
+    if snapshot_animating && state.runtime.rotation_animation.program.is_none() {
+        state.runtime.rotation_animation.program = Some(
+            super::rotation_element::compile(state.backend.renderer())
+                .expect("rotation shader compilation"),
+        );
+    }
     let start = std::time::Instant::now();
     let waiting_for_frame = output_waiting_for_frame(state, entity, &windows, locked);
     let overlay = overlay_owner(state, entity);
@@ -1247,7 +1227,6 @@ fn prepare_frame(state: &mut Nekoland, entity: Entity) -> anyhow::Result<Option<
         scale: ui_scale,
         locked,
         has_modal,
-        snapshot,
         overlay,
     };
     let mut elements = state
@@ -1419,36 +1398,6 @@ fn resize_frame_buffers(
         ));
     }
     has_modal
-}
-
-fn frame_snapshot(
-    state: &mut Nekoland,
-    entity: Entity,
-) -> (Option<(GlesTexture, ElementId, Duration)>, bool) {
-    let now = state.clock_now();
-    let snapshot = state
-        .transaction
-        .rotation_snapshot
-        .as_ref()
-        .filter(|snapshot| snapshot.output == entity)
-        .and_then(|snapshot| {
-            snapshot.started.map(|started| {
-                (
-                    snapshot.texture.clone(),
-                    snapshot.id.clone(),
-                    now.saturating_sub(started),
-                )
-            })
-        });
-    let mut animating = false;
-    if let Some((_, _, elapsed)) = &snapshot {
-        if *elapsed >= ROTATION_SNAPSHOT_FADE {
-            state.transaction.rotation_snapshot = None;
-        } else {
-            animating = true;
-        }
-    }
-    (if animating { snapshot } else { None }, animating)
 }
 
 fn surface_waiting_for_frame(surface: &WlSurface) -> bool {

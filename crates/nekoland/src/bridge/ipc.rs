@@ -79,6 +79,29 @@ fn dump_visuals(world: &World) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
+fn rotation_snapshots(
+    snapshots: &[crate::bridge::transaction_state::RotationSnapshot],
+) -> serde_json::Value {
+    serde_json::json!(
+        snapshots
+            .iter()
+            .map(|snapshot| {
+                serde_json::json!({
+                    "output": snapshot.output.to_bits(),
+                    "angle": snapshot.angle(),
+                    "opacity": snapshot.opacity(),
+                    "animating": snapshot.is_animating(),
+                    "progress": snapshot
+                        .driver
+                        .as_ref()
+                        .map_or(0.0, nekoland_shell::animation::MotionDriver::position),
+                    "sampled": snapshot.sampled.as_millis(),
+                })
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
 struct WorldSnapshot {
     config: nekoland_shell::config::Config,
     control_center: nekoland_shell::ControlCenter,
@@ -774,6 +797,7 @@ impl Nekoland {
         object: &mut serde_json::Map<String, serde_json::Value>,
         snapshot: &WorldSnapshot,
     ) {
+        let snapshots = &self.runtime.rotation_animation.snapshots;
         let WorldSnapshot {
             config,
             input,
@@ -794,6 +818,10 @@ impl Nekoland {
         object.insert("input".to_owned(), input.clone());
         object.insert("ui_stats".to_owned(), ui_stats.clone());
         object.insert("transaction".to_owned(), transaction.clone());
+        object.insert(
+            "rotation_snapshot".to_owned(),
+            rotation_snapshots(snapshots),
+        );
         object.insert(
             "keyboard_focus".to_owned(),
             serde_json::json!(format!(

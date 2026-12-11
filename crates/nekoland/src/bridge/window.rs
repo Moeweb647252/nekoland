@@ -137,12 +137,20 @@ fn apply_rotation(state: &mut Nekoland, entity: Entity, transform: nekoland_conf
         .as_deref()
         .and_then(|name| state.backend.output_texture(name))
     {
-        state.transaction.rotation_snapshot = Some(RotationSnapshot {
-            output: entity,
+        let old = state
+            .shell
+            .world()
+            .get::<OutputMode>(entity)
+            .map_or(Transform::Normal, |mode| {
+                super::input_device::transform_from_config(mode.transform)
+            });
+        state.runtime.rotation_animation.capture(
+            entity,
             texture,
-            id: ElementId::new(),
-            started: None,
-        });
+            old,
+            super::input_device::transform_from_config(transform),
+            state.clock_now(),
+        );
     }
     crate::transaction::finish(state, "superseded by rotation");
     crate::transaction::begin(state, entity, "rotation", Some(transform));

@@ -412,11 +412,16 @@ pub(crate) fn apply_output_transform(
         smithay::desktop::layer_map_for_output(&output).arrange();
     }
     let now = state.clock_now();
-    if let Some(snapshot) = state.transaction.rotation_snapshot.as_mut()
-        && snapshot.output == output_entity
-    {
-        snapshot.started = Some(now);
-    }
+    let spring = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| nekoland_shell::animation::SpringConfig::from_config(&config.0.animation))
+        .unwrap_or_default();
+    state
+        .runtime
+        .rotation_animation
+        .start(output_entity, now, spring);
 }
 
 #[cfg(test)]

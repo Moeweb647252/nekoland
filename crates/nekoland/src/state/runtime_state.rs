@@ -28,6 +28,7 @@ pub struct RuntimeState {
     pub input: InputState,
     pub decorations: DecorationRuntime,
     pub transaction: TransactionRuntime,
+    pub(crate) rotation_animation: crate::bridge::RotationAnimation,
     pub session: SessionRuntime,
     pub services: ServiceHandles,
     pub ui: UiRuntime,

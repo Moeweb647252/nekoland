@@ -5,7 +5,7 @@ use smithay::{
     utils::{Size, Transform},
 };
 
-fn transform_from_config(transform: nekoland_config::Transform) -> Transform {
+pub(super) fn transform_from_config(transform: nekoland_config::Transform) -> Transform {
     match transform {
         nekoland_config::Transform::Normal => Transform::Normal,
         nekoland_config::Transform::Rotate90 => Transform::_90,
