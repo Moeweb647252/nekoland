@@ -549,6 +549,62 @@ fn background_touchpad_operates_the_system_menu_after_lifting() {
 }
 
 #[test]
+fn mixed_background_tap_restores_the_hidden_pointer_at_the_system_menu() {
+    let compositor = Compositor::start_with_output(&[], "1024x768@60:touch").unwrap();
+    let dump = wait_for_json(&compositor, |dump| {
+        dump["ui"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["action"] == "system")
+    });
+    let button = &dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["action"] == "system")
+        .unwrap()["rect"];
+    let button_x = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() * 0.5;
+    let button_y = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() * 0.5;
+    compositor
+        .inject_pointer(PointerCommand::Motion {
+            x: button_x,
+            y: button_y,
+        })
+        .unwrap();
+    let tap = |x, y| {
+        compositor
+            .inject_touch(TouchCommand::Down { slot: 0, x, y })
+            .unwrap();
+        compositor
+            .inject_touch(TouchCommand::Up { slot: 0 })
+            .unwrap();
+        compositor.clock_advance(32).unwrap();
+    };
+    tap(button_x, button_y);
+    advance_until_json(&compositor, |data| data["top_bar_menu"]["open"] == "System");
+    tap(600.0, 400.0);
+    advance_until_json(&compositor, |data| data["top_bar_menu"]["open"].is_null());
+    compositor.clock_advance(200).unwrap();
+    tap(600.0, 400.0);
+    let menu = compositor.dump().unwrap();
+    assert_eq!(menu["top_bar_menu"]["open"], "System");
+    assert_eq!(menu["top_bar_menu"]["opened_by"], "Pointer");
+    compositor
+        .inject_touch(TouchCommand::Down {
+            slot: 0,
+            x: 600.0,
+            y: 400.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    assert_eq!(compositor.dump().unwrap()["top_bar_menu"]["open"], "System");
+    compositor
+        .inject_touch(TouchCommand::Up { slot: 0 })
+        .unwrap();
+}
+
+#[test]
 fn virtual_pad_touchpad_moves_pointer_and_passes_center_touches() {
     let compositor = Compositor::start_with_output(&[], "1024x768@60").unwrap();
     let client_bin = ensure_testclient().unwrap();

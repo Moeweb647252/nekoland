@@ -24,10 +24,11 @@ pub(crate) fn pointer_click_from_touchpad(state: &mut Nekoland, output: Entity, 
     let Some(pointer) = state.seat.get_pointer() else {
         return;
     };
-    if !state.pointer_visible || state.pointer_output != Some(output) {
+    if state.pointer_output.is_none() {
         state.pointer_location = ShellPoint::new(x, y);
         state.pointer_output = Some(output);
     }
+    let output = prepare_touchpad_pointer(state, &pointer, output);
     let _ = super::input::inject_pointer_button(
         state,
         &pointer,
