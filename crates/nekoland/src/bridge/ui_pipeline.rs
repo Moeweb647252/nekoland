@@ -97,7 +97,6 @@ pub(super) fn paint_surface(
         .unwrap_or_default();
     let (mut layout, ui_out) = {
         let ui = state.ui.output_ui_mut(paint.output)?;
-        ui.set_theme(paint.theme, paint.density);
         ui.set_time(now);
         ui.run_surface(
             paint.key,
@@ -137,6 +136,7 @@ pub(super) fn paint_surface(
         surface.record_paint_result(paint_us, iteration);
         surface.rendered.dirty = false;
         surface.rendered.view_hash = Some(paint.hash);
+        surface.rendered.view_scale = Some(paint.scale.to_bits());
         surface.rendered.widgets = layout.widgets;
         surface.rendered.slots = ui_out.slots.clone();
     }
@@ -169,88 +169,11 @@ pub(super) fn paint_launchpad_surface(
     let density = paint.density;
     let theme = paint.theme;
     let entity = paint.entity;
-    let _content = paint_surface_inner(state, paint, |ui, _icons, out| {
+    let result = paint_surface(state, paint, |ui, _icons, out| {
         nekoland_ui::paint_launchpad(ui, view, density, theme, &mut drag, out);
-    })?;
+    });
     if let Some(surface) = state.ui.surface_mut(entity) {
         surface.launchpad_drag = drag;
     }
-    Some(())
-}
-
-fn paint_surface_inner(
-    state: &mut Nekoland,
-    paint: SurfacePaint<'_>,
-    mut draw: impl FnMut(&mut egui::Ui, &mut nekoland_ui::IconCache, &mut nekoland_ui::UiOutput),
-) -> Option<egui::Rect> {
-    if !surface_needs_paint(paint.entity, paint.hash, state) {
-        return None;
-    }
-    let now = state.clock_now();
-    let iteration = state.debug.stats.loop_iterations;
-    let mut events = state
-        .ui
-        .surface_mut(paint.entity)
-        .map(|surface| std::mem::take(surface.events_mut()))
-        .unwrap_or_default();
-    let (mut layout, ui_out) = {
-        let ui = state.ui.output_ui_mut(paint.output)?;
-        ui.set_theme(paint.theme, paint.density);
-        ui.set_time(now);
-        ui.run_surface(
-            paint.key,
-            paint.constraint,
-            paint.density,
-            paint.theme,
-            paint.scale as f32,
-            &mut events,
-            &mut draw,
-        )
-    };
-    let actions = ui_out.actions.clone();
-    let content = ui_out.content_rect;
-    let repaint_delay = layout.repaint_delay;
-    {
-        let Nekoland {
-            backend, runtime, ..
-        } = state;
-        let paint_us = match runtime.ui.paint_surface(
-            backend.renderer(),
-            paint.entity,
-            layout.pixels,
-            layout.pixels_per_point,
-            &layout.primitives,
-            &mut layout.textures_delta,
-        ) {
-            Ok(paint_us) => paint_us,
-            Err(error) => {
-                tracing::warn!(%error, "{} render failed", paint.label);
-                if let Some(surface) = runtime.ui.surface_mut(paint.entity) {
-                    surface.rendered.dirty = true;
-                }
-                return None;
-            }
-        };
-        let surface = runtime.ui.surface_mut(paint.entity)?;
-        surface.record_paint_result(paint_us, iteration);
-        surface.rendered.dirty = false;
-        surface.rendered.view_hash = Some(paint.hash);
-        surface.rendered.view_scale = Some(paint.scale.to_bits());
-        surface.rendered.widgets = layout.widgets;
-        surface.rendered.slots = ui_out.slots.clone();
-    }
-    for action in &actions {
-        state
-            .ui
-            .push_action(paint.output, paint.entity, action.clone());
-    }
-    let key = nekoland_shell::ops::TimerKey::UiRepaint(paint.entity);
-    if repaint_delay.is_zero() {
-        state.ui.request_redraw(paint.entity);
-    } else if repaint_delay != std::time::Duration::MAX {
-        state.arm_timer_after(key, repaint_delay);
-    } else {
-        state.timers.disarm(&key);
-    }
-    Some(content)
+    result.map(|_| ())
 }

@@ -127,13 +127,9 @@ pub(super) fn build_launchpad(
     if let Some(input) = &input {
         refresh_launchpad(state, output, entity, input);
     }
-    let mut elements = launchpad_icons(state, entity, scale);
-    elements.extend(
-        launchpad_elements(state, entity, scale)
-            .map(|frame| frame.elements)
-            .unwrap_or_default(),
-    );
-    Some(LaunchpadFrame { elements })
+    let mut frame = launchpad_elements(state, entity, scale)?;
+    append_launchpad_icons(state, entity, scale, &mut frame.elements);
+    Some(frame)
 }
 
 fn ensure_launchpad_surface(
@@ -208,9 +204,14 @@ fn launchpad_elements(state: &mut Nekoland, entity: Entity, scale: f64) -> Optio
     })
 }
 
-fn launchpad_icons(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec<NekoElement> {
+fn append_launchpad_icons(
+    state: &mut Nekoland,
+    entity: Entity,
+    scale: f64,
+    elements: &mut Vec<NekoElement>,
+) {
     let Some(surface) = state.ui.surface(entity) else {
-        return Vec::new();
+        return;
     };
     let composite = nekoland_shell::ui::UiComposite::of(state.shell.world(), entity);
     let origin = nekoland_shell::ui::UiSurface::composited_rect(surface.rect, composite);
@@ -224,19 +225,18 @@ fn launchpad_icons(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec<Neko
             nekoland_shell::UiAction::LaunchApp(id) => app_list
                 .and_then(|list| list.entry(id))
                 .filter(|app| !app.hidden)
-                .map(|app| {
-                    (
-                        app.id.clone(),
-                        app.icon_path.clone(),
-                        widget.icon_rect.unwrap_or(widget.rect),
-                    )
+                .and_then(|app| {
+                    Some((
+                        super::ui_pipeline::surface_hash(id),
+                        app.icon_path.clone()?,
+                        widget.icon_rect?,
+                    ))
                 }),
             _ => None,
         })
         .collect();
-    let mut elements = Vec::new();
+    let composite_scale = f64::from(composite.scale.0).max(1e-4);
     for (id, path, rect) in visible {
-        let composite_scale = f64::from(composite.scale.0).max(1e-4);
         let target_size = ShellSize::new(f64::from(rect.width()), f64::from(rect.height()));
         let dest = ShellRect::new(
             origin.x + f64::from(rect.min.x) * composite_scale,
@@ -244,11 +244,7 @@ fn launchpad_icons(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec<Neko
             target_size.width * composite_scale,
             target_size.height * composite_scale,
         );
-        let Some(path) = path else {
-            continue;
-        };
-        let slot =
-            crate::ui_runtime::InstanceSlot::LaunchpadIcon(super::ui_pipeline::surface_hash(&id));
+        let slot = crate::ui_runtime::InstanceSlot::LaunchpadIcon(id);
         if let Some(element) = super::icon_element(
             state,
             &path,
@@ -261,5 +257,4 @@ fn launchpad_icons(state: &mut Nekoland, entity: Entity, scale: f64) -> Vec<Neko
             elements.push(element);
         }
     }
-    elements
 }

@@ -25,7 +25,7 @@ nekoland-shell = { path = "../nekoland-shell" }
 nekoland-ui = { path = "../nekoland-ui" }
 png.workspace = true
 pinyin.workspace = true
-resvg.workspace = true
+resvg = { workspace = true, features = ["text", "raster-images"] }
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -147,6 +147,7 @@ pub fn equal_grid<R>(
     );
     let mut values = Vec::with_capacity(columns * rows);
     let response = ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = gap.y;
         for row in 0..rows {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap.x;
@@ -156,9 +157,6 @@ pub fn equal_grid<R>(
                     values.push(add_cell(index, slot, ui));
                 }
             });
-            if row + 1 < rows {
-                ui.add_space(gap.y);
-            }
         }
         grid
     });

@@ -3180,6 +3180,86 @@ fn stale_xdg_session_id_falls_back_to_the_active_local_session() {
 }
 
 #[test]
+fn launchpad_composites_theme_icons_above_the_panel_and_centers_names() {
+    let data = tempfile::tempdir().unwrap();
+    let applications = data.path().join("applications");
+    let icons = data.path().join("icons/hicolor/scalable/apps");
+    std::fs::create_dir_all(&applications).unwrap();
+    std::fs::create_dir_all(&icons).unwrap();
+    std::fs::write(
+        applications.join("demo.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Demo\nIcon=demo\nExec=true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        icons.join("demo.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><circle cx="40" cy="40" r="36" fill="lime"/></svg>"#,
+    )
+    .unwrap();
+    let compositor = Compositor::start_with_env(
+        &[],
+        "1200x800@60:touch",
+        &[(
+            "XDG_DATA_DIRS".to_owned(),
+            data.path().display().to_string(),
+        )],
+    )
+    .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Launchpad {
+            action: nekoland_ipc::LaunchpadCommand::Show,
+        })
+        .unwrap();
+    let dump = advance_until_json(&compositor, |dump| {
+        dump["launchpad"]["progress"]
+            .as_f64()
+            .is_some_and(|value| value >= 0.999)
+            && dump["ui_cache"]["icon_bytes"]
+                .as_u64()
+                .is_some_and(|bytes| bytes > 0)
+            && dump["ui"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["text"] == "Demo")
+    });
+    compositor.clock_advance(500).unwrap();
+    let app = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["text"] == "Demo")
+        .unwrap();
+    let rect = &app["icon_rect"];
+    let left = rect["x"].as_u64().unwrap() as usize;
+    let top = rect["y"].as_u64().unwrap() as usize;
+    let size = rect["width"].as_u64().unwrap() as usize;
+    let center = left + size / 2;
+    let path = screenshot(&compositor, "launchpad-demo.png");
+    save_artifact(&path, "launchpad-demo.png");
+    let (width, _, pixels) = common::read_png(&path).unwrap();
+    let pixel = |column, row| {
+        let offset: usize = (row * width as usize + column) * 4;
+        &pixels[offset..offset + 3]
+    };
+    let color = pixel(center, top + size / 2);
+    assert!(
+        color[1] > 230 && color[0] < 30 && color[2] < 30,
+        "icon center {color:?}"
+    );
+    assert_eq!(pixel(left + 5, top + 5), pixel(left - 5, top + 5));
+    let label: Vec<_> = (center - 72..center + 72)
+        .filter(|column| (top + size..top + size + 28).any(|row| pixel(*column, row)[0] > 170))
+        .collect();
+    assert!(!label.is_empty());
+    let midpoint = (label[0] + label[label.len() - 1]) / 2;
+    assert!(
+        midpoint.abs_diff(center) <= 2,
+        "label {midpoint}, icon {center}"
+    );
+}
+
+#[test]
 fn launchpad_open_animation_settles_and_stays_quiet() {
     let compositor = Compositor::start(&["--clock", "real"]).unwrap();
     compositor

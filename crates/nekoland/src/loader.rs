@@ -126,6 +126,7 @@ pub fn start(
         .spawn(move || {
             let mut fonts_config = initial_fonts;
             let (ui_fonts, font_selection) = load_fonts(&fonts_config);
+            let mut icon_options = svg_icon_options(&ui_fonts);
             if result_tx
                 .send(LoaderEvent::Ready {
                     ui_fonts,
@@ -141,7 +142,8 @@ pub fn start(
                 return;
             }
             for request in request_rx {
-                let Some(event) = handle_request(request, &mut fonts_config) else {
+                let Some(event) = handle_request(request, &mut fonts_config, &mut icon_options)
+                else {
                     continue;
                 };
                 if result_tx.send(event).is_err() {
@@ -162,7 +164,11 @@ pub fn start(
     Ok(())
 }
 
-fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<LoaderEvent> {
+fn handle_request(
+    request: LoaderRequest,
+    fonts: &mut FontConfig,
+    icon_options: &mut resvg::usvg::Options<'static>,
+) -> Option<LoaderEvent> {
     let event = match request {
         LoaderRequest::ScanApps { icon_theme } => {
             Some(LoaderEvent::Apps(crate::apps::scan_prepared(&icon_theme)))
@@ -171,6 +177,7 @@ fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<Load
             fonts.font = font;
             fonts.font_cjk = font_cjk;
             let (ui_fonts, font_selection) = load_fonts(fonts);
+            *icon_options = svg_icon_options(&ui_fonts);
             Some(LoaderEvent::Fonts {
                 ui_fonts,
                 font_selection,
@@ -182,7 +189,7 @@ fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<Load
             height,
             fit,
         } => Some(
-            if let Some(image) = decode_image(&path, width, height, fit) {
+            if let Some(image) = decode_image(&path, width, height, fit, icon_options) {
                 LoaderEvent::Image(image)
             } else {
                 LoaderEvent::ImageFailed {
@@ -199,7 +206,8 @@ fn handle_request(request: LoaderRequest, fonts: &mut FontConfig) -> Option<Load
             path,
             width,
             height,
-        } => decode_image(&path, width, height, ImageFit::Cover).map(LoaderEvent::Wallpaper),
+        } => decode_image(&path, width, height, ImageFit::Cover, icon_options)
+            .map(LoaderEvent::Wallpaper),
         LoaderRequest::LoadBlurredWallpaper {
             path,
             width,
@@ -502,18 +510,41 @@ fn apply_ui_fonts(
     state.queue_all_redraws();
 }
 
+fn svg_icon_options(fonts: &nekoland_ui::FontSet) -> resvg::usvg::Options<'static> {
+    let mut options = resvg::usvg::Options::default();
+    if let Some(face) = &fonts.regular {
+        let database = options.fontdb_mut();
+        database.load_font_source(resvg::usvg::fontdb::Source::Binary(face.bytes.clone()));
+        let family = database
+            .faces()
+            .next()
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| name.clone());
+        if let Some(family) = family {
+            database.set_serif_family(family.clone());
+            database.set_sans_serif_family(family.clone());
+            options.font_family = family;
+        }
+    }
+    options
+}
+
 fn decode_image(
     path: &Path,
     requested_width: u32,
     requested_height: u32,
     fit: ImageFit,
+    icon_options: &resvg::usvg::Options<'_>,
 ) -> Option<DecodedImage> {
     if let Some(name) = path.to_str().and_then(|path| path.strip_prefix("builtin:")) {
         let data = crate::icons::svg(name)?;
         let (width, height, rgba) = match fit {
-            ImageFit::Contain => {
-                decode_svg_data(data.as_bytes(), requested_width, requested_height)?
-            }
+            ImageFit::Contain => decode_svg_data(
+                data.as_bytes(),
+                requested_width,
+                requested_height,
+                icon_options,
+            )?,
             ImageFit::Cover => {
                 decode_svg_cover(data.as_bytes(), requested_width, requested_height)?
             }
@@ -552,7 +583,12 @@ fn decode_image(
             }
         }
         "svg" => match fit {
-            ImageFit::Contain => decode_svg(path, requested_width, requested_height)?,
+            ImageFit::Contain => decode_svg_data(
+                &std::fs::read(path).ok()?,
+                requested_width,
+                requested_height,
+                icon_options,
+            )?,
             ImageFit::Cover => decode_svg_cover(
                 &std::fs::read(path).ok()?,
                 requested_width,
@@ -578,7 +614,7 @@ fn decode_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let mut buffer = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buffer).ok()?;
     buffer.truncate(info.line_size * info.height as usize);
-    let rgba = match info.color_type {
+    let mut rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => buffer,
         png::ColorType::Rgb => buffer
             .as_chunks::<3>()
@@ -586,7 +622,10 @@ fn decode_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
             .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect(),
-        png::ColorType::Grayscale => buffer.iter().flat_map(|value| [*value; 4]).collect(),
+        png::ColorType::Grayscale => buffer
+            .iter()
+            .flat_map(|value| [*value, *value, *value, 255])
+            .collect(),
         png::ColorType::GrayscaleAlpha => buffer
             .as_chunks::<2>()
             .0
@@ -595,16 +634,23 @@ fn decode_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
             .collect(),
         png::ColorType::Indexed => return None,
     };
+    for [red, green, blue, alpha] in rgba.as_chunks_mut::<4>().0 {
+        if *alpha != 255 {
+            for channel in [red, green, blue] {
+                *channel = ((u16::from(*channel) * u16::from(*alpha) + 127) / 255) as u8;
+            }
+        }
+    }
     Some((info.width, info.height, rgba))
 }
 
-fn decode_svg(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let data = std::fs::read(path).ok()?;
-    decode_svg_data(&data, width, height)
-}
-
-fn decode_svg_data(data: &[u8], width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+fn decode_svg_data(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    options: &resvg::usvg::Options<'_>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let tree = resvg::usvg::Tree::from_data(data, options).ok()?;
     let source = tree.size();
     if source.width() <= 0.0 || source.height() <= 0.0 {
         return None;
@@ -639,7 +685,13 @@ fn decode_svg_cover(data: &[u8], width: u32, height: u32) -> Option<(u32, u32, V
 fn decode_blurred_wallpaper(path: &Path, width: u32, height: u32) -> Option<DecodedImage> {
     let requested = (width.max(1), height.max(1));
     let (blur_width, blur_height) = ((requested.0 / 8).max(1), (requested.1 / 8).max(1));
-    let small = decode_image(path, blur_width, blur_height, ImageFit::Cover)?;
+    let small = decode_image(
+        path,
+        blur_width,
+        blur_height,
+        ImageFit::Cover,
+        &Default::default(),
+    )?;
     let blurred = box_blur_rgba(small.width, small.height, &small.rgba, 2);
     let blurred = brighten_rgba(&blurred);
     Some(DecodedImage {
@@ -815,6 +867,49 @@ fn fit_rgba_cover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svg_icons_render_embedded_png_data() {
+        let data = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1" height="1">
+            <image width="1" height="1" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQI12P4z8DwHwAFAAH/cpxSZwAAAABJRU5ErkJggg=="/>
+        </svg>"#;
+        let (_, _, pixels) = decode_svg_data(data, 1, 1, &Default::default()).unwrap();
+        assert_eq!(pixels, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn svg_icons_with_only_text_use_the_loaded_font() {
+        let fonts = nekoland_ui::FontSet {
+            regular: Some(nekoland_ui::FontFace {
+                bytes: Arc::new(load_test_font_bytes().unwrap()),
+                index: 0,
+            }),
+            ..Default::default()
+        };
+        let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><text x="4" y="24" font-size="24" font-family="Missing">X</text></svg>"#;
+        let (_, _, pixels) = decode_svg_data(data, 32, 32, &svg_icon_options(&fonts)).unwrap();
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] == 255)
+        );
+    }
+
+    #[test]
+    fn png_icons_are_premultiplied_before_resampling() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("icon.png");
+        let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255, 0, 255, 0, 255, 128, 0, 128])
+            .unwrap();
+        assert_eq!(decode_png(&path).unwrap().2, [0, 0, 0, 0, 128, 64, 0, 128]);
+    }
 
     #[test]
     fn image_fit_preserves_aspect_ratio() {

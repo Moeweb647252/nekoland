@@ -446,6 +446,8 @@ pub struct IconIndex {
     files: HashMap<String, PathBuf>,
 }
 
+const ICON_EXTENSIONS: &[&str] = &["svg", "png"];
+
 impl IconIndex {
     pub fn build(theme: &str) -> Self {
         let roots = icon_roots();
@@ -455,9 +457,14 @@ impl IconIndex {
     pub fn find(&self, name: &str) -> Option<PathBuf> {
         if Path::new(name).is_absolute() {
             let direct = PathBuf::from(name);
-            return direct.is_file().then_some(direct);
+            let extension = direct.extension()?.to_str()?;
+            return (ICON_EXTENSIONS
+                .iter()
+                .any(|ext| extension.eq_ignore_ascii_case(ext))
+                && direct.is_file())
+            .then_some(direct);
         }
-        ["svg", "png", "xpm"].into_iter().find_map(|extension| {
+        ICON_EXTENSIONS.iter().find_map(|extension| {
             let file_name = if name.ends_with(&format!(".{extension}")) {
                 name.to_owned()
             } else {
@@ -468,7 +475,7 @@ impl IconIndex {
     }
 }
 
-fn insert_extensions(index: &mut IconIndex, dir: &Path, extensions: &[&str]) {
+fn insert_extensions(index: &mut IconIndex, dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -476,11 +483,11 @@ fn insert_extensions(index: &mut IconIndex, dir: &Path, extensions: &[&str]) {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if !kind.is_file() {
+        if !(kind.is_file() || kind.is_symlink() && entry.path().is_file()) {
             continue;
         }
         let file_name = entry.file_name().to_string_lossy().into_owned();
-        if extensions
+        if ICON_EXTENSIONS
             .iter()
             .any(|extension| file_name.ends_with(&format!(".{extension}")))
         {
@@ -524,21 +531,20 @@ fn build_index_roots(roots: &[PathBuf], theme: &str) -> IconIndex {
         "scalable", "512x512", "256x256", "192x192", "128x128", "96x96", "64x64", "48x48", "32x32",
     ];
     const CATEGORIES: &[&str] = &["apps", "applications"];
-    const EXTENSIONS: &[&str] = &["svg", "png", "xpm"];
     for root in roots {
         if root.ends_with("pixmaps") {
-            insert_extensions(&mut index, root, EXTENSIONS);
+            insert_extensions(&mut index, root);
             continue;
         }
         for theme_name in &themes {
             for size in SIZE_PRIORITY {
                 for category in CATEGORIES {
                     let dir = root.join(theme_name).join(size).join(category);
-                    insert_extensions(&mut index, &dir, EXTENSIONS);
+                    insert_extensions(&mut index, &dir);
                 }
             }
         }
-        insert_extensions(&mut index, root, EXTENSIONS);
+        insert_extensions(&mut index, root);
     }
     index
 }
@@ -633,6 +639,22 @@ mod tests {
         let icon = root.join("Paper/64x64/apps/demo.svg");
         write(&icon, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
         assert_eq!(find_icon_in_roots(&[root], "demo", "Paper"), Some(icon));
+    }
+
+    #[test]
+    fn icon_theme_lookup_follows_file_aliases_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("hicolor/scalable/apps");
+        write(&directory.join("original.svg"), "<svg/>");
+        let unsupported = directory.join("legacy.xpm");
+        write(&unsupported, "<xpm>");
+        std::os::unix::fs::symlink("original.svg", directory.join("alias.svg")).unwrap();
+        std::os::unix::fs::symlink("missing.svg", directory.join("broken.svg")).unwrap();
+        let index = build_index_roots(&[temp.path().to_owned()], "");
+        assert_eq!(index.find("alias"), Some(directory.join("alias.svg")));
+        assert_eq!(index.find("broken"), None);
+        assert_eq!(index.find("legacy"), None);
+        assert_eq!(index.find(unsupported.to_str().unwrap()), None);
     }
 
     #[test]

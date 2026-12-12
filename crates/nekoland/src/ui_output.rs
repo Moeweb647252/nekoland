@@ -44,7 +44,7 @@ pub struct OutputUi {
     system_theme: egui::Theme,
     mutation: u64,
     density: Density,
-    theme: nekoland_ui::Theme,
+    theme: Option<nekoland_ui::Theme>,
     time: f64,
     gl_max_texture_side: usize,
     max_texture_side: usize,
@@ -67,7 +67,7 @@ impl OutputUi {
             system_theme: egui::Theme::Dark,
             mutation: 0,
             density: Density::Compact,
-            theme: nekoland_ui::Theme::resolve(&Default::default(), true),
+            theme: None,
             time: 0.0,
             gl_max_texture_side,
             max_texture_side,
@@ -227,7 +227,7 @@ impl OutputUi {
             system_theme: egui::Theme::Dark,
             mutation: 0,
             density: Density::Compact,
-            theme: nekoland_ui::Theme::resolve(&Default::default(), true),
+            theme: None,
             time: 0.0,
             gl_max_texture_side: MAX_UI_ATLAS_SIDE,
             max_texture_side: MAX_UI_ATLAS_SIDE,
@@ -263,10 +263,10 @@ impl OutputUi {
     }
 
     pub fn set_theme(&mut self, theme: nekoland_ui::Theme, density: Density) {
-        if self.theme == theme && self.density == density {
+        if self.theme == Some(theme) && self.density == density {
             return;
         }
-        self.theme = theme;
+        self.theme = Some(theme);
         self.density = density;
         let egui_theme = if theme.surface_1.r() > 180 {
             egui::Theme::Light
@@ -319,6 +319,25 @@ mod tests {
     use super::*;
     use nekoland_shell::UiAction;
     use nekoland_shell::ui::SurfaceKind;
+
+    #[test]
+    fn first_compact_frame_disables_caret_blinking() {
+        let mut output = OutputUi::new_without_painter();
+        let key = SurfaceKey {
+            output: Entity::PLACEHOLDER,
+            kind: SurfaceKind::Launchpad,
+        };
+        let (mut paint, _) = output.run_surface(
+            key,
+            Vec2::new(640.0, 480.0),
+            Density::Compact,
+            nekoland_ui::Theme::resolve(&Default::default(), true),
+            1.0,
+            &mut Vec::new(),
+            |ui, _, _| assert!(!ui.visuals().text_cursor.blink),
+        );
+        paint.textures_delta.clear();
+    }
 
     #[test]
     fn first_frame_after_scale_change_uses_new_layout_size() {
