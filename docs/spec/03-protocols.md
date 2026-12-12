@@ -109,15 +109,15 @@
 | fractional-scale | 窗口换输出、输出缩放变化时，更新首选缩放 |
 | session-lock、text-input、input-method、virtual-keyboard | 分别见 09 §5、08 |
 
-**装饰协商**（xdg-decoration）。bin 把客户端的请求记成 `WantsDecoration`（02 §2.2），shell 定下 `Decoration`：
+**装饰协商**（xdg-decoration）。bin 把客户端的请求记成 `WantsDecoration`（02 §2.2），shell 结合 `[window].decoration` / 命中的 `[[window_rule]].decoration` 策略（`DecorationPolicy`：默认 `auto`）定下 `Decoration`：
 
-| 客户端做了什么 | `WantsDecoration` | `Decoration` |
-|---|---|---|
-| 没创建装饰对象 | `NoObject` | `Client`：协议规定这时由客户端自己画 |
-| `new_decoration`，还没指定模式 | `NoPreference` | `Server` |
-| `request_mode(ClientSide)` | `Client` | `Client` |
-| `request_mode(ServerSide)` | `Server` | `Server` |
-| `unset_mode` | `NoPreference` | `Server` |
+| 客户端做了什么 | `WantsDecoration` | `auto`（默认） | `server` | `client` |
+|---|---|---|---|---|
+| 没创建装饰对象 | `NoObject` | `Client` | `Client`（协议规定无对象时只能客户端自绘，不得强画双标题栏） | `Client` |
+| `new_decoration`，还没指定模式 | `NoPreference` | `Server` | `Server` | `Client` |
+| `request_mode(ClientSide)` | `Client` | `Client` | `Server` | `Client` |
+| `request_mode(ServerSide)` | `Server` | `Server` | `Server` | `Client` |
+| `unset_mode` | `NoPreference` | `Server` | `Server` | `Client` |
 | 销毁装饰对象 | `NoObject` | `Client`：协议规定下一次 commit 起回到客户端自己画 |
 
 - 回调里只记请求、调 `sync_window`，不当场发 configure（U0-18）。

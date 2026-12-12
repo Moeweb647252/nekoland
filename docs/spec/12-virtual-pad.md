@@ -22,21 +22,28 @@
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `pad_size` | 128 dp | 单个圆角方形边长（允许配置范围 104–152 dp） |
-| `corner_radius` | 22 dp | 圆角半径 |
-| `edge_margin` | 12 dp | 距屏幕左右边缘距离 |
-| `bottom_margin` | 28 dp | 下方块底边距屏幕底边距离（避开系统底部手势区） |
-| `vertical_gap` | 14 dp | 上下两个方块之间的垂直间距 |
+| `pad_size` | 128 dp | 默认基准方块边长（允许配置范围 **88–256 dp**，受屏幕尺寸动态夹紧） |
+| `chord_size` | `None`（回退 `pad_size`） | 可选：单独覆盖上区 8×8 和弦盘边长（88–256 dp） |
+| `touchpad_size` | `None`（回退 `[pad_size, pad_size]`） | 可选：单独覆盖下区双触控板 `[宽, 高]`（宽、高均 64–360 dp） |
+| `corner_radius` | 22 dp | 圆角半径（随尺寸夹紧不超过 `min(w, h) / 2`） |
+| `edge_margin` | 12 dp | 距屏幕左右边缘距离（允许配置范围 0–128 dp） |
+| `bottom_margin` | 28 dp | 下方块底边距屏幕底边距离（允许配置范围 0–256 dp，避开系统底部手势区） |
+| `vertical_gap` | 14 dp | 上下两个方块之间的垂直间距（允许配置范围 0–128 dp） |
 | `vertical_offset` | 0 dp | 用户可调垂直偏移（上限保证不压顶栏 `top_bar_height + 8dp`，下限保证不低于 `bottom_margin`） |
+| `pointer_speed` | 1.0 | 下区触控板指针速度倍率（0.2–4.0） |
+| `scroll_speed` | 1.0 | 下区触控板双指滚动倍率（0.2–4.0） |
+| `accel_profile` | `"adaptive"` | `adaptive`（非线性加速 × `pointer_speed`）或 `flat`（线性倍率 `pointer_speed`） |
+| `natural_scroll` | `false` | 是否反转双指滚轮方向（默认保持现有软件触控板方向） |
 | `idle_alpha` | 0.24 | 无触碰时的基础不透明度 |
 | `active_alpha` | 0.58 | 触碰激活时的目标不透明度（松手后 160 ms 线性/缓出回落） |
 
-四个方块定义枚举 `PadSlot { LeftTop, LeftBottom, RightTop, RightBottom }`：
+四个方块定义枚举 `PadSlot { LeftTop, LeftBottom, RightTop, RightBottom }`，记有效上区边长为 `cs`、有效下区尺寸为 `(tw, th)`：
 
-- `LeftBottom`: `x = edge_margin`, `y = H - bottom_margin - pad_size + vertical_offset`
-- `LeftTop`: `x = edge_margin`, `y = y_LB - vertical_gap - pad_size`
-- `RightBottom`: `x = W - edge_margin - pad_size`, `y = y_LB`
-- `RightTop`: `x = W - edge_margin - pad_size`, `y = y_LT`
+- **几何安全夹紧**：为防止大尺寸配置下左右重叠或压到顶栏，`PadRects::compute` 按当前屏幕 `(W, H)` 与 `top_bar_h` 动态夹紧：`cs`、`tw` 不超过 `max(64, (W - 2 * edge_margin - 16) / 2)`，`cs + th + vertical_gap` 不超过可用垂直高度 `H - top_bar_h - 8 - bottom_margin`（超出时按比例缩减）。
+- `LeftBottom`: `x = edge_margin`, `y = H - bottom_margin - th + vertical_offset`，尺寸 `(tw, th)`
+- `LeftTop`: `x = edge_margin`, `y = y_LB - vertical_gap - cs`，尺寸 `(cs, cs)`
+- `RightBottom`: `x = W - edge_margin - tw`, `y = y_LB`，尺寸 `(tw, th)`
+- `RightTop`: `x = W - edge_margin - cs`, `y = y_LT`，尺寸 `(cs, cs)`
 
 ---
 
@@ -60,13 +67,15 @@
 设上一采样点为 `p_{k-1}`、当前点为 `p_k`，采样间隔 `dt = max(t_k - t_{k-1}, 1 ms)`，位移 `dp = p_k - p_{k-1}`，瞬时速度 `v = ||dp|| / dt`（单位 dp/s）：
 
 - **起步死区：** 落指后累计最大位移 `< 3 dp` 不输出光标移动；移动状态触发阈值为 `8 dp`。
-- **加速公式：**
+- **加速公式**（受 `TouchpadTuning { pointer_speed, scroll_speed, accel_profile, natural_scroll }` 驱动；VirtualPad 下区读 `[virtual_pad]`，整屏触控板模式读 `[input.touchscreen].touchpad_*`）：
 
 ```text
-dp_out = dp * (s_min + (s_max - s_min) * clamp((v - v_0) / (v_1 - v_0), 0, 1)^gamma)
+adaptive: dp_out = dp * pointer_speed * (s_min + (s_max - s_min) * clamp((v - v_0) / (v_1 - v_0), 0, 1)^gamma)
+flat:     dp_out = dp * pointer_speed
 ```
 
-默认参数：`s_min = 0.8`，`s_max = 3.2`，`v_0 = 120 dp/s`，`v_1 = 1400 dp/s`，`gamma = 1.6`。
+默认参数：`pointer_speed = 1.0`，`scroll_speed = 1.0`，`accel_profile = adaptive`，`natural_scroll = false`，`s_min = 0.8`，`s_max = 3.2`，`v_0 = 120 dp/s`，`v_1 = 1400 dp/s`，`gamma = 1.6`。
+双指滚动输出 `(avg_dx, avg_dy) * k_scroll * scroll_speed * (natural_scroll ? -1 : 1)`。
 
 #### 2) 手势消歧规范
 
@@ -85,7 +94,7 @@ dp_out = dp * (s_min + (s_max - s_min) * clamp((v - v_0) / (v_1 - v_0), 0, 1)^ga
 
 以落指点 `p_0` 为原点，`dp = p - p_0`，半径 `r = ||dp||`：
 
-- **中心死区：** `r < 16 dp` 判为 `None`（未选方向）。
+- **中心死区：** `r < deadzone_dp` 判为 `None`（未选方向），其中 `deadzone_dp = clamp(effective_chord_size * 0.125, 12.0, 24.0)`（128 dp 时恰好为 16 dp）。
 - **顺时针北向角（必须与 GLSL 着色器完全一致）：**
 
 ```text
@@ -106,7 +115,7 @@ d = floor(((theta + pi/8) mod 2pi) / (pi/4))
 - **出键（右手 `PadRT`）：** 在当前选中或保持的组 `i` 下，右手划入扇区 `j` 后松手（`Release-to-Commit`），发射 `Key(i, j)`。
 - **同组连打：** 无论左手按住不松还是松手保持，右手均可反复落指划出多个同组字符。
 - **滑回取消：** 右手划出后若移回中心死区再松开，取消本次输入。
-- **中心轻点快捷（位移 `< 16 dp` 且时长 `<= 220 ms`）：**
+- **中心轻点快捷（位移 `< deadzone_dp` 且时长 `<= 220 ms`）：**
   - `PadLT` 中心短按：切换 `OneShotShift`（再短按取消）；中心长按满 350 ms 锁定 `ShiftLock`。
   - `PadRT` 中心轻点：发送 `KEY_SPACE`；若在中心死区内按住满 350 ms，触发 `KEY_BACKSPACE` 连续重复（每 75 ms 一次，直到松手）。
 
@@ -178,7 +187,7 @@ pub struct PadVisualState {
 | `u_mode` | `UniformType::_1f` | `0.0` = 触控板，`1.0` = 8 方向和弦键盘 |
 | `u_scale` | `UniformType::_1f` | 输出缩放因子（将 Smithay 逻辑 `size` 转为物理像素） |
 | `u_radius` | `UniformType::_1f` | 圆角半径（物理像素） |
-| `u_deadzone` | `UniformType::_1f` | 中心死区半径（物理像素，`16.0 * scale`） |
+| `u_deadzone` | `UniformType::_1f` | 中心死区半径（物理像素，`deadzone_dp * scale`） |
 | `u_touch_pos` | `UniformType::_2f` | 归一化触点 `[0,1]`；未触摸传 `(-1.0, -1.0)` |
 | `u_touch_origin` | `UniformType::_2f` | 归一化落指原点 `[0,1]`；未触摸传 `(-1.0, -1.0)` |
 | `u_active_sector` | `UniformType::_1f` | `-1.0` = 无选中；`0.0..7.0` = N..NW |
@@ -194,14 +203,15 @@ pub struct PadVisualState {
 
 ### 4.3 预烘焙静态文字图集（`crates/nekoland-ui/src/virtual_pad.rs`）
 
-- **图集网格：** 4 列 × 5 行（共 20 格，使用 18 格），单格物理尺寸为 `ceil(pad_size * scale)` 见方。
-  - Cell `0`：`PadLT` 8 组总览盘面（8 个扇区沿半径 `0.68 * (size / 2)` 放置组名 `A-G`、`H-N`、`O-U`、`V-Z`、`1-8`、`90符`、`方向`、`控制`，中心显示 `⇧`）。
-  - Cell `1..=8`：`PadRT` 对应 Group `0..=7` 的小写/默认 8 键盘面（中心显示 `␣`）。
-  - Cell `9..=16`：`PadRT` 对应 Group `0..=7` 的 Shift 大写/上档 8 键盘面。
-  - Cell `17`：`PadLB` / `PadRB` 触控板极简底纹（四角定位点与中心十字提示）。
+- **图集网格与触控板底纹：**
+  - 和弦盘 4 列 × 5 行图集（Cell `0..=16`），单格物理尺寸为 `ceil(effective_chord_size * scale)` 见方（支持 `chord_size` 独立尺寸；扇区标签字号按 `effective_chord_size / 128.0` 比例缩放）。
+    - Cell `0`：`PadLT` 8 组总览盘面（8 个扇区沿半径 `0.68 * (size / 2)` 放置组名 `A-G`、`H-N`、`O-U`、`V-Z`、`1-8`、`90符`、`方向`、`控制`，中心显示 `⇧`）。
+    - Cell `1..=8`：`PadRT` 对应 Group `0..=7` 的小写/默认 8 键盘面（中心显示 `␣`）。
+    - Cell `9..=16`：`PadRT` 对应 Group `0..=7` 的 Shift 大写/上档 8 键盘面。
+  - `PadLB` / `PadRB` 触控板极简底纹（四角定位点与中心十字提示）按有效触控板尺寸 `(ceil(effective_touchpad_w * scale), ceil(effective_touchpad_h * scale))` 独立烘焙（支持非正方形 `touchpad_size = [w, h]`，零拉伸变形）；与和弦图集一致，均预烘焙一次后永久复用，交互期间 0 次 egui 重绘（13 R-PERF-4）。
 - **烘焙与缓存失效：**
   - 通过现有 `OutputUi` / `egui` + `UiPainter` 离屏绘制一次到独立 `UiTexture`（透明底），之后永久复用。
-  - 缓存键 `AtlasKey { pad_px: u32, scale_bits: u32, theme: Theme, font: String, font_cjk: String }`；只有键变更时才重新烘焙。
+  - 缓存键 `AtlasKey { chord_px: u32, touchpad_px: [u32; 2], scale_bits: u32, theme: Theme, dark_bar: bool, accent: String, font: String, font_cjk: String }`；只有键变更时才重新烘焙。
 
 ### 4.4 Damage Tracking 与帧调度
 
@@ -216,7 +226,7 @@ pub struct PadVisualState {
 
 ## 5. 配置、入口与 Wayland 注入
 
-- **配置（`crates/nekoland-config/src/lib.rs`）：** 新增 `[virtual_pad]` 配置段：`enabled: bool`（默认 `false`）、`pad_size: f32`（默认 `128.0`）、`idle_alpha: f32`（默认 `0.24`）、`active_alpha: f32`（默认 `0.58`）、`vertical_offset: f32`（默认 `0.0`）。
+- **配置（`crates/nekoland-config/src/lib.rs`）：** `[virtual_pad]` 段包含 `enabled`、`pad_size`（88–256）、`chord_size`（可选，88–256）、`touchpad_size`（可选 `[w, h]`，64–360）、`edge_margin`、`bottom_margin`、`vertical_gap`、`vertical_offset`、`pointer_speed`、`scroll_speed`、`accel_profile`、`natural_scroll`、`idle_alpha`、`active_alpha`（详见 10 §1）。尺寸/边距/速度/透明度热重载立即生效；`enabled` 仅在该字段相对上一份配置发生变化时覆盖运行态，当从 `true` 变为 `false` 时，必须调用 `set_enabled(false)` 取消进行中的触点并释放按下态按键/按钮。
 - **控制入口：**
   - IPC / CLI 命令 `virtual-pad show|hide|toggle|status`（复用 `crates/nekoland-ipc` 与 `crates/nekoland/src/bridge/ipc.rs`）。
   - 控制面板在触屏输出上暴露“虚拟键鼠”开关。

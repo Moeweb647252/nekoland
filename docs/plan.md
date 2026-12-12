@@ -193,6 +193,8 @@
   | C-05 | `xkb_config_for` 供启动、重载、设备移除三处共用；启动不再是只传 `layout` |
   | C-06 | 背光按 `base × dim_level` 调暗、`Dimmed→Active` 恢复，调暗期间上报记录值不变（`power::tests`）；`debug.child_log` 由 `spawn_detached` 在 fork 前打开并接 stdout/stderr（`child_log_receives_stdout_and_stderr`）；tty 输出 `scale` 未配置时用 `guess_monitor_scale`（`auto_scale_uses_guess_monitor_scale_and_falls_back_to_one`） |
 
+  - 2026-12-13 配置能力补全规划（C2 阶段，C-07 到 C-18）：按用户反馈现有配置文件缺少日常必用原语（无触控板速度配置、VirtualPad 尺寸卡死在 104–152 dp 且仅支持单一正方形、`[bindings]` 写一条即清空全部默认且不支持 `spawn`、无 libinput 键鼠/触控板项、无 `[env]`、无窗口规则、校验漏项），更新 [`spec/10-config-ipc.md`](spec/10-config-ipc.md)（新增 **R-CFG-3** `[bindings]` 增量合并语义与 **R-CFG-4** 两层严格校验，补齐 `[input.pointer]` / `[input.touchpad]` / `[input.tablet]`、`[input.touchscreen].mode` 与 `touchpad_*`、`[virtual_pad]` 独立宽高/边距/速度、`[env]`、`[window]`、`[[window_rule]]`、`[output.*].enabled`、`[ui]` 可选光标尺寸/loader 壁纸模式/通知超时/勿扰、`[power]` 音量与亮度步进；运行态开关 `virtual_pad.enabled`/`touchscreen.mode`/`ui.dnd` 热重载采用差异覆盖），同步 [`spec/03-protocols.md`](spec/03-protocols.md)、[`spec/05-input.md`](spec/05-input.md)、[`spec/06-shell.md`](spec/06-shell.md)、[`spec/07-ui.md`](spec/07-ui.md)、[`spec/09-system.md`](spec/09-system.md)、[`spec/12-virtual-pad.md`](spec/12-virtual-pad.md)，并新增实施计划 [`plan-config-enhancement.md`](plan-config-enhancement.md)（C-07 到 C-18，分 4 个 Wave）。按 AGENTS.md §1，待用户确认后单独作 `spec:` 提交，再从 C-07 起实施代码。
+
 ## 1. 前提
 
 **开发机**：一台 Debian 13 x86_64 的 QEMU 虚拟机，2026-11-29 的状态如下。

@@ -36,11 +36,15 @@ pub enum Transition {
 ## 2. 窗口生命周期
 
 1. **创建**：`new_toplevel` 时 spawn 实体（03 §2.2），这时带 `Unmapped`，`OnOutput` 设为活动输出。活动输出是最近一次明确操作输入所在的输出（05 §1）：触摸按下、指针按键或滚轮、触控板/多指手势开始更新它；普通指针悬停和键盘不更新。
-2. **初始 configure**：客户端第一次 commit 时，用 `initial_configure` 计算：
-   - 应用窗口：按窗口自身尺寸/尺寸提示得到浮动尺寸，居中放进画布视口。
-   - 子对话框：尺寸填 0，让客户端自己决定。
-   - 状态：`activated`；不自动最大化或平铺。
-3. **映射**：第一次带 buffer 提交时，去掉 `Unmapped`，写 `ClientMsg::Mapped`。舞台按 §3 处理。
+2. **初始 configure 与窗口规则**：客户端第一次 commit 时，先按 `[window]` 全局默认策略再按 `[[window_rule]]` 声明顺序叠加匹配（`app_id` / `title` 支持 `*`、`?` 通配符；零外部依赖），计算 `initial_configure`：
+   - 应用窗口：
+     - 目标输出：规则指定 `output` 且存在并已启用时使用它，否则沿用活动输出；
+     - 装饰偏好：`decoration` 取规则值或 `[window].decoration`，按 03 §2.4 真值表与 `WantsDecoration` 协商（客户端未绑定装饰对象时始终为 `Client`）；
+     - 浮动尺寸：规则指定 `size` 时以该外框尺寸为基准并夹紧到工作区，否则按窗口自身尺寸/尺寸提示得到浮动尺寸，居中放进画布视口；
+     - 初始模式：取规则 `mode` 或 `[window].default_mode`（默认 `floating`；若为 `maximized` 或 `fullscreen`，首帧直接以对应状态 configure 并在映射时进入 `Single` / 全屏态）。
+   - 子对话框：不套用 `mode` / `size` / `output` 规则，尺寸填 0，让客户端自己决定。
+   - 状态：`activated`（以及规则/默认策略要求的 `maximized` / `fullscreen`）。
+3. **映射**：第一次带 buffer 提交时，去掉 `Unmapped`，写 `ClientMsg::Mapped`。舞台按 §3 处理；若客户端在 `initial_configure` 之后、`Mapped` 之前才补发 `app_id` 或 `title`，允许在首次 `Mapped` 时补匹配并应用一次 `mode`（`size` 与 `decoration` 以首次 configure 为准，避免二次跳变）。命中的 `[[window_rule]]` 的 `mode`/`size`/`output` 只在首次映射时生效，不因配置热重载强行改变既有窗口状态。
 4. **运行**：commit、标题变化等按 03 §2.1 同步。
 5. **销毁**：`toplevel_destroyed` 时写 `ClientMsg::Destroyed`，然后立刻 despawn。策略收到消息后，从 MRU、舞台和焦点里清掉这个实体。
    - v1 没有关闭动画。窗口列表里的缩略图动画只用缩略图自己的 `Visual`。
@@ -191,6 +195,6 @@ pub enum Transition {
 
 - 每个输出有自己的 `Stage`。新窗口和没有指定 `wl_output` 的 layer 打开在活动输出上。
 - 活动输出失效（输出移除）时，先回退到内置输出（`OutputInfo.internal`），没有内置输出再取第一个输出；没有输出时为 `None`。输出重新出现时不自动抢回，等下一次明确操作输入再更新。
-- 输出被拔掉时，它上面的窗口移到内置输出，放进 MRU 末尾，处于后台状态。
-- 把窗口移到另一个输出：窗口菜单的“移到另一个显示器”（07 §5.3），或者 IPC 命令 `move-window`。
+- 输出被拔掉或通过 `[output.*].enabled = false` 禁用时，它上面的窗口移到内置输出（或其余已启用输出），放进 MRU 末尾，处于后台状态；被禁用的输出同时停交帧并从活跃布局与 `ActiveOutput` 摘除，但保留其物理连接器/headless 规格缓存，直到热重载改回 `enabled = true`（重建输出）或物理拔出（清理缓存）。若禁用请求会令系统无任何可用输出，记录告警并忽略该禁用项。
+- 把窗口移到另一个输出：窗口菜单的“移到另一个显示器”（07 §5.3）、快捷键 `move-to-next-output`（05 §5），或者 IPC 命令 `move-window`。
 - 不做镜像。

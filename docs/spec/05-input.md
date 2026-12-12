@@ -20,7 +20,9 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 ## 2. 设备
 
 - 设备增删时更新 `InputDevices`：有没有物理键盘、触控板、触摸屏、笔。
+- 硬件指针与触控板配置：libinput 设备接入（`DeviceAdded`）及配置热重载时，按设备类型应用 `[input.touchpad]`（`config_tap_finger_count() > 0` 的触控板设备）或 `[input.pointer]`（其余指针设备）的加速度、加速曲线、自然滚动、左手模式、轻触点击、打字禁用（DWT）、点击与滚动方式；滚动增量在分发时乘以对应设备的 `scroll_factor`。
 - 触摸屏按 §7 的映射记到输出上。“有触摸屏的输出”指至少有一块触摸屏映射到它，内置界面按这个选尺寸（07 §2.4）。
+- 手写笔按 `[input.tablet].output` 映射到目标输出（未配置或输出不存在时回退内置输出）。
 - headless 后端没有真实设备，输出默认没有触摸屏；用 `--output` 的 `:touch` 后缀声明（10 §4）。
 - “有没有物理键盘”的判定：存在带字母键的键盘设备，并且它不是触摸屏、电源键、音量键这类只带少数按键的设备。这个结果影响屏幕键盘的自动弹出（08 §5）。
 - 平板模式开关：`Switch::TabletMode` 的初始状态和变化都写成 `SystemMsg::TabletMode`。
@@ -58,11 +60,11 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 - 下面几种情况也要把客户端的触摸流取消（`TouchHandle::cancel`）：会话锁定、输出旋转、熄屏。
 - 手势区宽度（逻辑像素，可配置）：底边 16，顶边 12，右边缘 12。左边缘不用，留给应用自己的返回手势。
 - 指针的归属用同一张表，去掉手势区那一行（`pointer_owner`，02 §6）。
-- **整屏触控板模式**：控制中心把它切到 `Touchpad` 后，除以下例外，所有触摸都按画布背景（`Stage`）处理，由触控板状态机转成指针移动和点按：
+- **整屏触控板模式**：初始模式由 `[input.touchscreen].mode`（默认 `mixed`）决定，运行中可通过控制中心或 `toggle-touch-mode` 快捷键切换；切到 `Touchpad` 后，除以下例外，所有触摸都按画布背景（`Stage`）处理，由触控板状态机转成指针移动和点按：
   - 电源对话框、overlay 层、屏幕键盘和 VirtualPad 仍按上表优先处理；系统手势区也归触控板，不再触发边缘手势；
   - 控制中心、菜单、通知中心、窗口切换器等内置界面不直接接收触摸，也不因面板外触摸而关闭；它们和客户端窗口一样由触控板指针操作；
   - 多指接管不再发生，所有触点都归触控板。
-  触控板上的短按在指针当前位置产生一次 `PointerClick`；移动超过 8 px 的拖动产生 `PointerMotion`，移动期间不按住任何键。控制中心切回 `Mixed` 后恢复上表。
+  触控板上的短按在指针当前位置产生一次 `PointerClick`；移动超过 8 px 的拖动产生 `PointerMotion`，移动期间不按住任何键；指针速度、加速曲线、双指滚动速度与自然滚动受 `[input.touchscreen]` 的 `touchpad_*` 项控制（10 §1、12 §3.2）。控制中心切回 `Mixed` 后恢复上表。
 
 ## 4. 手势识别
 
@@ -174,12 +176,19 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 | Super+Shift+↑ / Super+Shift+↓ | `pan-up` / `pan-down` | 竖屏方向平移画布一屏；和 `pan-left` / `pan-right` 成一组 |
 | XF86LaunchA / XF86LaunchB | `window-list` / `launchpad` | Apple 键盘的调度中心键和 Launchpad 键，键码等上了 MacBook Air 再核对 |
 
-动作清单（`BindingAction` 的全部取值）：`launchpad`、`window-list`、`switcher`、`close`、`maximize`、`restore`、`snap-left`、`snap-right`、`center`、`pan-left`、`pan-right`、`pan-up`、`pan-down`。
+动作清单（`BindingAction` 的全部取值）：
+
+- **舞台与窗口**：`launchpad`、`window-list`、`switcher`、`close`、`maximize`、`restore`、`fullscreen`、`snap-left`、`snap-right`、`center`、`pan-left`、`pan-right`、`pan-up`、`pan-down`、`move-to-next-output`。
+- **界面与输入开关**：`control-center`、`notification-center`、`toggle-osk`、`toggle-virtual-pad`、`toggle-touch-mode`、`toggle-rotation-lock`、`lock`。
+- **媒体与亮度**：`volume-up`、`volume-down`、`mute`、`brightness-up`、`brightness-down`（按 `[power]` 的 `volume_step` / `brightness_step` 调节并显示 OSD，与硬件媒体键走同一条 shell 路径）。
+- **外部命令**：`{ spawn = ["程序", "参数..."] }`，经 `Op::Spawn` 启动子进程，附带会话环境变量、`[env]` 和激活 token（09 §7）。
+- **解绑**：`none`，用于取消同键的默认绑定；配合 `"*" = "none"` 先清空全部内置默认绑定（10 R-CFG-3）。
 
 - `center` 只在 `Canvas` 有作用：视口平移到让焦点窗口居中（06 §3）；其余舞台忽略它。默认不绑定任何键，留给用户自己配（窗口菜单的“居中”走的是同一个动作）。
+- `fullscreen` 切换焦点窗口的全屏态（`Canvas` 下先切入 `Single` 再全屏，`Split` 下按 06 §3 忽略）；`move-to-next-output` 将焦点窗口移到按名称排序的下一个已启用输出（单输出时忽略）。
 - `launchpad`、`window-list`、`switcher`、`close`、`maximize`、`restore`、`snap-*`、`pan-*` 的含义和 06 §3 的转换表一致。
 
-- **单独按 Super**：Super 按下到松开之间，没有别的按键、指针按键或滚轮事件，松开时触发。判定在松开时完成，不需要 timer。
+- **单独按 Super**：Super 按下到松开之间，没有别的按键、指针按键或滚轮事件，松开时查找 `[bindings]` 中的 `"Super"`（回退 `"Logo"`）条目并派发对应动作；若该键被解绑（`"Super" = "none"` 或 `"*" = "none"`），松开时不触发任何动作。判定在松开时完成，不需要 timer。
 - **切换器**：`switcher` 绑定的修饰键（Alt 或 Super）按住期间，第一次按 Tab 只记下状态，并 arm `SwitcherShow` timer（150 ms）。
   - timer 到点前就松开修饰键：直接切到 MRU 里的上一个窗口，不显示切换器；
   - timer 到点：显示切换器。之后 Tab / Shift+Tab 前后移动，松开修饰键时切到选中的窗口，Esc 取消。
@@ -189,7 +198,7 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 ## 6. 指针和光标
 
 - 用鼠标或触控板时显示光标。手指一碰屏幕就隐藏光标；指针再动时重新显示。
-- 光标图像：客户端设置的 surface，或者 cursor-shape 请求的形状。主题用 `XCURSOR_THEME` / `XCURSOR_SIZE`，在第一次需要光标时才加载。
+- 光标图像：客户端设置的 surface，或者 cursor-shape 请求的形状。主题优先取 `[ui].cursor_theme`（留空回退 `XCURSOR_THEME` 或内置箭头）；尺寸优先取 `[ui].cursor_size`（未配置时继承 `XCURSOR_SIZE` 环境变量，无效或未设时回退 24 dp），尺寸同时作为内置默认 SDF 箭头的逻辑尺寸；在第一次需要光标时加载。
 - 指针在内置界面上时，移动、悬停、按键和滚轮都转成 `OwnedPointer`，交给对应的界面块（07 §2.3）。右键和长按等价。
 - 顶栏菜单的跟踪规则见 07 §2.3。
 - 指针在顶边停留 0.5 秒，露出全屏时隐藏的顶栏（07 §4）。bridge 每次移动都写 `PointerAt`（02 §4.1）；是否在顶边、前台是否全屏、`TopEdgeDwell` 的 arm 和 disarm，都由 shell 判断。

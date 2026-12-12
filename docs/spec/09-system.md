@@ -31,15 +31,16 @@
 - 设备：`/sys/class/backlight/*`，按 `type` 的优先级选一个：`firmware` > `platform` > `raw`。读 `max_brightness` 和 `brightness`。
 - 映射：滑块给出的是感知亮度 `p`（0–1），换算成原始值是 `raw = max × p^2.2`，最低不低于最大值的 1%，免得把屏幕调黑。
 - 写入：通过 logind 的 `SetBrightness`，不需要 root。如果合成器不在 logind 会话里（比如只用了 seatd），就看 sysfs 能不能直接写；也不能写的话，亮度控制标成不可用。
+- 亮度键与 `brightness-up` / `brightness-down` 快捷键的单次步进取 `[power].brightness_step`（默认 `0.05`）。
 - 调暗（§4）时，把背光设为 `当前亮度 × power.dim_level`；恢复时回到进入 `Dimmed` 前的值。调暗和恢复都不弹亮度 OSD，也不改动 `SystemStatus.backlight.percent` 记录的用户亮度。
 - 没有可用的活动亮度基准时（例如进程在熄屏状态下重启），使用 `power.brightness`。
 
 **音量**
 
 - 用 `wpctl` 子进程，不常驻 PipeWire 连接：
-  - 调节：`wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+`（或 `5%-`）、`wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle`；
+  - 调节：单次步进取 `[power].volume_step`（默认 `0.05`），由 shell 按 `(当前音量 ± volume_step).clamp(0, 1)` 算出目标百分比后经 `wpctl set-volume @DEFAULT_AUDIO_SINK@ <目标>%` 设置；静音走 `wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle`；
   - 读取：`wpctl get-volume @DEFAULT_AUDIO_SINK@`，只在打开控制中心和按音量键时读。
-- 按住音量键时，用 `VolumeRepeat` timer 连续调节：每次触发只 arm 下一次，松开就停（R-LOOP-2）。
+- 按住物理音量键时，用 `VolumeRepeat` timer 连续调节：每次触发只 arm 下一次，松开就停（R-LOOP-2）；快捷键绑定的 `volume-up` / `volume-down` 每次按键触发一次步进（不额外起 `VolumeRepeat`）。
 - 系统里没有 `wpctl` 时，音量功能标成不可用。
 
 ## 4. 电源状态机
@@ -127,13 +128,15 @@ pub struct LastActivity(pub Duration);   // 独立资源（13 R-PERF-7），高�
   - stdin 接 `/dev/null`；stdout、stderr 默认也接 `/dev/null`。`debug.child_log` 非空时（启动时读一次，重载不生效），合成器在 fork 前以追加方式打开这个文件，子进程的 stdout 和 stderr 都指向这个 fd；文件打不开就回退到 `/dev/null` 并写日志。
   - 用两次 fork，让子进程交给 init 收养，合成器不用处理 SIGCHLD，也不会留下僵尸进程。
 - satellite 例外：要等它退出，所以只 fork 一次，用 pidfd 监视（§8）。
-- 传给用户主动启动的应用（IPC `spawn`、`autostart`）的环境变量：
+- 传给用户主动启动的应用（IPC `spawn`、`[bindings]` 的 `spawn`、`autostart`）的环境变量按优先级叠加：合成器继承环境 < 配置的 `[env]` < 单个 `[[autostart]]` 条目的 `env`（如有）< 合成器强制变量：
   - `WAYLAND_DISPLAY`；
   - `DISPLAY`：启用了 XWayland 时。第一个 X11 应用靠这个变量连到监听
     socket，从而触发 satellite；
   - `XDG_CURRENT_DESKTOP=nekoland`、`XDG_SESSION_TYPE=wayland`；
   - `NEKOLAND_SOCKET`；
-  - `XDG_ACTIVATION_TOKEN`、`DESKTOP_STARTUP_ID`：有激活 token 时。
+  - `XDG_ACTIVATION_TOKEN`、`DESKTOP_STARTUP_ID`：有激活 token 时；
+  - 若 `[ui].cursor_theme` 非空且 `[env]` 未显式指定 `XCURSOR_THEME`，补充 `XCURSOR_THEME`；若 `[ui].cursor_size` 已显式配置且 `[env]` 未显式指定 `XCURSOR_SIZE`，补充 `XCURSOR_SIZE`（未配置时不覆写外部环境里已有的 `XCURSOR_SIZE`）。
+- 配置的 `[env]` 不得覆写 `WAYLAND_DISPLAY`、`NEKOLAND_SOCKET`、`DISPLAY`（10 R-CFG-4）。热重载 `[env]` 对后续新启动的子进程立即生效。
 
 **在 XWayland 启动前，autostart 和会话总线环境里不能有 `DISPLAY`。** 原因是
 fcitx5 这类 Wayland 服务也可能加载 X11 模块：只要 `DISPLAY` 指向已经绑定但
@@ -148,8 +151,8 @@ fcitx5 这类 Wayland 服务也可能加载 X11 模块：只要 `DISPLAY` 指向
 
 **会话环境**
 
-- Wayland socket 建好以后，启动：
-  - `systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE NEKOLAND_SOCKET`；
+- Wayland socket 建好以后，把 `[env]` 里配置的键值对写入当前进程或通过命令参数一并发布，启动：
+  - `systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE NEKOLAND_SOCKET [<env 键>...]`；
   - `dbus-update-activation-environment --systemd …`，变量同上，并把 `DISPLAY`
     先设为空；
   - 清掉 `DISPLAY` 的旧值，等 XWayland 启动时再发布 `DISPLAY=:N`。
