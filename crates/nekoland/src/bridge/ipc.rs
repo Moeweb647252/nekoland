@@ -399,6 +399,7 @@ impl Nekoland {
         self.ui.set_text_cache_limit_mb(config.debug.text_cache_mb);
         self.ui.cache.trim_to_limit();
         self.reload_keyboard(&config);
+        self.apply_libinput_config(&config.input);
         self.input.parsed_bindings = crate::bridge::parse_bindings(&config);
         self.apply_output_config(&config)?;
         self.queue_all_outputs();

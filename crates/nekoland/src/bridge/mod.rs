@@ -73,6 +73,7 @@ mod input_device;
 mod input_state;
 mod ipc;
 mod launchpad;
+mod libinput_config;
 mod menu;
 mod notification;
 mod notification_center;
@@ -130,6 +131,8 @@ pub(crate) use input::{
 use input::{inject_sensor, millis_u32};
 pub(crate) use input_state::{InputState, ParsedBinding};
 use launchpad::build_launchpad;
+pub(crate) use libinput_config::scroll_factor_for;
+pub(crate) use libinput_config::{DeviceSetting, PointerKind};
 use notification::apply_notification;
 use notification_center::build_notification_center;
 pub(crate) use ops::apply_update;

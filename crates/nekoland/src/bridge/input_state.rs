@@ -45,6 +45,9 @@ pub struct InputState {
     pub injected_tablet_descriptor: Option<smithay::input::tablet::TabletDescriptor>,
     pub injected_tool_descriptor: Option<smithay::backend::input::TabletToolDescriptor>,
     pub parsed_bindings: Vec<ParsedBinding>,
+    /// Live libinput pointer/touchpad devices, keyed by their stable id so
+    /// config reloads can re-apply `[input.pointer]`/`[input.touchpad]`.
+    pub libinput_devices: HashMap<String, smithay::reexports::input::Device>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +107,7 @@ impl Default for InputState {
             injected_tablet_descriptor: None,
             injected_tool_descriptor: None,
             parsed_bindings: Vec::new(),
+            libinput_devices: HashMap::new(),
         }
     }
 }

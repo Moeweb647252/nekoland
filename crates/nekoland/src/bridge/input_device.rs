@@ -105,6 +105,33 @@ impl Nekoland {
         }
     }
 
+    fn config_input(&self) -> nekoland_config::InputConfig {
+        self.shell
+            .world()
+            .get_resource::<nekoland_shell::ShellConfig>()
+            .map(|config| config.0.input.clone())
+            .unwrap_or_default()
+    }
+
+    /// Resolve `[input.tablet].output`: configured name, then the internal
+    /// output, then the first output (05 §8).
+    fn tablet_output_for(&self, input: &nekoland_config::InputConfig) -> Option<Entity> {
+        self.outputs
+            .output_entities
+            .get(&input.tablet.output)
+            .copied()
+            .or_else(|| {
+                self.outputs.iter().find_map(|(entity, _)| {
+                    self.shell
+                        .world()
+                        .get::<nekoland_shell::components::OutputInfo>(*entity)
+                        .filter(|info| info.internal)
+                        .map(|_| *entity)
+                })
+            })
+            .or_else(|| self.outputs.first().map(|(entity, _)| *entity))
+    }
+
     fn touch_output(&self) -> Option<Entity> {
         let output = self
             .shell
@@ -128,7 +155,7 @@ impl Nekoland {
             .or_else(|| self.outputs.first().map(|(entity, _)| *entity))
     }
 
-    fn on_device_added(&mut self, device: smithay::reexports::input::Device) {
+    fn on_device_added(&mut self, mut device: smithay::reexports::input::Device) {
         use smithay::backend::input::Device as InputDevice;
         use smithay::reexports::input::DeviceCapability;
 
@@ -140,6 +167,8 @@ impl Nekoland {
                 ));
         }
         if device.has_capability(DeviceCapability::Pointer) {
+            self.apply_input_device_config(&mut device);
+            self.libinput_devices.insert(device.id(), device.clone());
             self.shell
                 .send(nekoland_shell::policy::SystemMsg::InputDevice(
                     nekoland_shell::policy::InputDeviceMsg::PointerAdded,
@@ -191,6 +220,7 @@ impl Nekoland {
         if let Some(output) = touch_output {
             let _ = output;
         }
+        self.libinput_devices.remove(&device.id());
         if let Some(path) = InputDevice::syspath(&device) {
             self.touch_device_outputs.remove(&path);
         }
@@ -198,6 +228,29 @@ impl Nekoland {
             use smithay::input::tablet::TabletSeatTrait;
             self.seat.tablet_seat().clear_tablets();
             self.tablet_devices.clear();
+        }
+    }
+
+    fn apply_input_device_config(&mut self, device: &mut smithay::reexports::input::Device) {
+        let input = self.config_input();
+        let kind =
+            crate::bridge::PointerKind::from_tap_finger_count(device.config_tap_finger_count());
+        apply_device_settings(device, kind, &input);
+    }
+
+    fn pointer_scroll_factor(&self, device: &smithay::reexports::input::Device) -> f64 {
+        let input = self.config_input();
+        let kind =
+            crate::bridge::PointerKind::from_tap_finger_count(device.config_tap_finger_count());
+        crate::bridge::scroll_factor_for(kind, &input)
+    }
+
+    pub(crate) fn apply_libinput_config(&mut self, input: &nekoland_config::InputConfig) {
+        let mut devices: Vec<_> = self.libinput_devices.values().cloned().collect();
+        for device in &mut devices {
+            let kind =
+                crate::bridge::PointerKind::from_tap_finger_count(device.config_tap_finger_count());
+            apply_device_settings(device, kind, input);
         }
     }
 
@@ -307,14 +360,18 @@ impl Nekoland {
                 // `amount()` (finger/continuous) and `amount_v120()`
                 // (wheel/wheel-tilt) are alternative representations of the
                 // same scroll. Never add them together.
+                let factor = {
+                    use smithay::backend::input::Event;
+                    self.pointer_scroll_factor(&event.device())
+                };
                 let dx = axis_delta(
                     event.amount(Axis::Horizontal),
                     event.amount_v120(Axis::Horizontal),
-                );
+                ) * factor;
                 let dy = axis_delta(
                     event.amount(Axis::Vertical),
                     event.amount_v120(Axis::Vertical),
-                );
+                ) * factor;
                 let output = self
                     .pointer_output
                     .or_else(|| self.outputs.first().map(|(entity, _)| *entity));
@@ -610,9 +667,21 @@ impl Nekoland {
     {
         use smithay::backend::input::Device as InputDevice;
 
-        let output = InputDevice::syspath(&event.device())
-            .and_then(|path| self.touch_device_outputs.get(&path).copied())
-            .unwrap_or_else(|| self.default_touch_output());
+        let device = event.device();
+        let is_tablet = InputDevice::has_capability(
+            &device,
+            smithay::backend::input::DeviceCapability::TabletTool,
+        );
+        let output = if is_tablet {
+            InputDevice::syspath(&device)
+                .and_then(|path| self.touch_device_outputs.get(&path).copied())
+                .or_else(|| self.tablet_output_for(&self.config_input()))
+                .unwrap_or_else(|| self.default_touch_output())
+        } else {
+            InputDevice::syspath(&device)
+                .and_then(|path| self.touch_device_outputs.get(&path).copied())
+                .unwrap_or_else(|| self.default_touch_output())
+        };
         let (size, transform) = self.output_geometry(output)?;
         let target = transform.invert().transform_size(logical_size_i32(size));
         let position = event.position_transformed(target);
@@ -1148,6 +1217,61 @@ impl Nekoland {
             },
         );
         tool.frame(self, event.time());
+    }
+}
+
+fn apply_device_settings(
+    device: &mut smithay::reexports::input::Device,
+    kind: crate::bridge::PointerKind,
+    input: &nekoland_config::InputConfig,
+) {
+    use crate::bridge::DeviceSetting;
+    for setting in crate::bridge::libinput_config::settings_for(kind, input) {
+        let result = match setting {
+            DeviceSetting::AccelSpeed(speed) => device.config_accel_set_speed(speed),
+            DeviceSetting::AccelProfile(profile) => {
+                device.config_accel_set_profile(match profile {
+                    nekoland_config::AccelProfile::Adaptive => {
+                        smithay::reexports::input::AccelProfile::Adaptive
+                    }
+                    nekoland_config::AccelProfile::Flat => {
+                        smithay::reexports::input::AccelProfile::Flat
+                    }
+                })
+            }
+            DeviceSetting::NaturalScroll(enabled) => {
+                device.config_scroll_set_natural_scroll_enabled(enabled)
+            }
+            DeviceSetting::LeftHanded(enabled) => device.config_left_handed_set(enabled),
+            DeviceSetting::TapEnabled(enabled) => device.config_tap_set_enabled(enabled),
+            DeviceSetting::TapAndDrag(enabled) => device.config_tap_set_drag_enabled(enabled),
+            DeviceSetting::Dwt(enabled) => device.config_dwt_set_enabled(enabled),
+            DeviceSetting::ClickMethod(method) => device.config_click_set_method(match method {
+                nekoland_config::ClickMethod::ButtonAreas => {
+                    smithay::reexports::input::ClickMethod::ButtonAreas
+                }
+                nekoland_config::ClickMethod::Clickfinger => {
+                    smithay::reexports::input::ClickMethod::Clickfinger
+                }
+            }),
+            DeviceSetting::ScrollMethod(method) => device.config_scroll_set_method(match method {
+                nekoland_config::ScrollMethod::TwoFinger => {
+                    smithay::reexports::input::ScrollMethod::TwoFinger
+                }
+                nekoland_config::ScrollMethod::Edge => {
+                    smithay::reexports::input::ScrollMethod::Edge
+                }
+                nekoland_config::ScrollMethod::None => {
+                    smithay::reexports::input::ScrollMethod::NoScroll
+                }
+            }),
+            DeviceSetting::MiddleEmulation(enabled) => {
+                device.config_middle_emulation_set_enabled(enabled)
+            }
+        };
+        if let Err(error) = result {
+            tracing::debug!(?error, "libinput device setting unavailable");
+        }
     }
 }
 
