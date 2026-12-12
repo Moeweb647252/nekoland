@@ -37,6 +37,9 @@ pub struct Config {
     pub bindings: BTreeMap<String, BindingAction>,
     pub autostart: Vec<Autostart>,
     pub debug: DebugConfig,
+    pub window: WindowConfig,
+    pub window_rule: Vec<WindowRule>,
+    pub env: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -56,6 +59,9 @@ impl Default for Config {
             bindings: default_bindings(),
             autostart: default_autostart(),
             debug: DebugConfig::default(),
+            window: WindowConfig::default(),
+            window_rule: Vec::new(),
+            env: BTreeMap::new(),
         }
     }
 }
@@ -80,6 +86,9 @@ impl Default for OutputConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutputSettings {
+    /// `false` turns this output off (06 §10); disabling the last usable
+    /// output is refused at runtime with a warning.
+    pub enabled: bool,
     pub scale: Option<f64>,
     pub transform: Transform,
     pub mode: Option<OutputMode>,
@@ -93,6 +102,7 @@ pub struct OutputSettings {
 impl Default for OutputSettings {
     fn default() -> Self {
         Self {
+            enabled: true,
             scale: None,
             transform: Transform::Rotate90,
             mode: None,
@@ -198,7 +208,101 @@ impl<'de> Deserialize<'de> for OutputMode {
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
     pub keyboard: KeyboardConfig,
+    pub pointer: PointerConfig,
+    pub touchpad: TouchpadConfig,
     pub touchscreen: TouchscreenConfig,
+    pub tablet: TabletConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccelProfile {
+    #[default]
+    Adaptive,
+    Flat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClickMethod {
+    ButtonAreas,
+    #[default]
+    Clickfinger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScrollMethod {
+    #[default]
+    TwoFinger,
+    Edge,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PointerConfig {
+    pub accel_speed: f64,
+    pub accel_profile: AccelProfile,
+    pub natural_scroll: bool,
+    pub left_handed: bool,
+    pub scroll_factor: f64,
+}
+
+impl Default for PointerConfig {
+    fn default() -> Self {
+        Self {
+            accel_speed: 0.0,
+            accel_profile: AccelProfile::Adaptive,
+            natural_scroll: false,
+            left_handed: false,
+            scroll_factor: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TouchpadConfig {
+    pub tap: bool,
+    pub tap_and_drag: bool,
+    pub natural_scroll: bool,
+    pub dwt: bool,
+    pub accel_speed: f64,
+    pub accel_profile: AccelProfile,
+    pub scroll_factor: f64,
+    pub click_method: ClickMethod,
+    pub scroll_method: ScrollMethod,
+    pub left_handed: bool,
+    pub middle_emulation: bool,
+}
+
+impl Default for TouchpadConfig {
+    fn default() -> Self {
+        // Modern laptop defaults: tap to click, tap-and-drag, natural scroll
+        // and disable-while-typing on.
+        Self {
+            tap: true,
+            tap_and_drag: true,
+            natural_scroll: true,
+            dwt: true,
+            accel_speed: 0.0,
+            accel_profile: AccelProfile::Adaptive,
+            scroll_factor: 1.0,
+            click_method: ClickMethod::Clickfinger,
+            scroll_method: ScrollMethod::TwoFinger,
+            left_handed: false,
+            middle_emulation: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum TouchscreenMode {
+    #[default]
+    Mixed,
+    Touchpad,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,9 +335,37 @@ impl Default for KeyboardConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct TouchscreenConfig {
     pub output: String,
+    /// Initial whole-screen touchpad mode (05 §3).
+    pub mode: TouchscreenMode,
+    pub touchpad_speed: f64,
+    pub touchpad_scroll_speed: f64,
+    pub touchpad_accel_profile: AccelProfile,
+    pub touchpad_natural_scroll: bool,
 }
 
 impl Default for TouchscreenConfig {
+    fn default() -> Self {
+        // The software touchpad keeps the current scroll direction unless
+        // natural scrolling is explicitly requested.
+        Self {
+            output: "internal".to_owned(),
+            mode: TouchscreenMode::Mixed,
+            touchpad_speed: 1.0,
+            touchpad_scroll_speed: 1.0,
+            touchpad_accel_profile: AccelProfile::Adaptive,
+            touchpad_natural_scroll: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TabletConfig {
+    /// Stylus maps to this output (05 §8); falls back to the internal output.
+    pub output: String,
+}
+
+impl Default for TabletConfig {
     fn default() -> Self {
         Self {
             output: "internal".to_owned(),
@@ -312,9 +444,14 @@ pub struct UiConfig {
     pub accent: String,
     pub icon_theme: String,
     pub wallpaper: PathBuf,
+    pub wallpaper_mode: WallpaperMode,
     pub wallpaper_color: String,
+    pub cursor_theme: String,
+    pub cursor_size: Option<u32>,
     pub clock_format: String,
     pub size: UiSize,
+    pub notification_timeout_ms: u64,
+    pub dnd: bool,
 }
 
 impl Default for UiConfig {
@@ -326,11 +463,25 @@ impl Default for UiConfig {
             accent: "#2f6fe0".to_owned(),
             icon_theme: String::new(),
             wallpaper: PathBuf::new(),
+            wallpaper_mode: WallpaperMode::Fill,
             wallpaper_color: "#202124".to_owned(),
+            cursor_theme: String::new(),
+            cursor_size: None,
             clock_format: "%-m月%-d日 %A %H:%M".to_owned(),
             size: UiSize::Auto,
+            notification_timeout_ms: 5000,
+            dnd: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperMode {
+    #[default]
+    Fill,
+    Fit,
+    Center,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -388,9 +539,30 @@ pub enum OskMode {
 pub struct VirtualPadConfig {
     pub enabled: bool,
     pub pad_size: f32,
+    pub chord_size: Option<f32>,
+    pub touchpad_size: Option<[f32; 2]>,
+    pub edge_margin: f32,
+    pub bottom_margin: f32,
+    pub vertical_gap: f32,
+    pub vertical_offset: f32,
+    pub pointer_speed: f64,
+    pub scroll_speed: f64,
+    pub accel_profile: AccelProfile,
+    pub natural_scroll: bool,
     pub idle_alpha: f32,
     pub active_alpha: f32,
-    pub vertical_offset: f32,
+}
+
+impl VirtualPadConfig {
+    /// Effective chord-pad side length (12 §2).
+    pub fn chord_size(&self) -> f32 {
+        self.chord_size.unwrap_or(self.pad_size)
+    }
+
+    /// Effective touchpad `[width, height]` (12 §2).
+    pub fn touchpad_size(&self) -> [f32; 2] {
+        self.touchpad_size.unwrap_or([self.pad_size, self.pad_size])
+    }
 }
 
 impl Default for VirtualPadConfig {
@@ -398,9 +570,18 @@ impl Default for VirtualPadConfig {
         Self {
             enabled: false,
             pad_size: 128.0,
+            chord_size: None,
+            touchpad_size: None,
+            edge_margin: 12.0,
+            bottom_margin: 28.0,
+            vertical_gap: 14.0,
+            vertical_offset: 0.0,
+            pointer_speed: 1.0,
+            scroll_speed: 1.0,
+            accel_profile: AccelProfile::Adaptive,
+            natural_scroll: false,
             idle_alpha: 0.24,
             active_alpha: 0.58,
-            vertical_offset: 0.0,
         }
     }
 }
@@ -415,6 +596,8 @@ pub struct PowerConfig {
     pub dim_level: f64,
     pub brightness: f64,
     pub menu_hold_ms: u32,
+    pub volume_step: f64,
+    pub brightness_step: f64,
 }
 
 impl Default for PowerConfig {
@@ -427,6 +610,8 @@ impl Default for PowerConfig {
             dim_level: 0.3,
             brightness: 0.8,
             menu_hold_ms: 800,
+            volume_step: 0.05,
+            brightness_step: 0.05,
         }
     }
 }
@@ -496,6 +681,63 @@ impl Default for XwaylandConfig {
             satellite: "xwayland-satellite".to_owned(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowConfig {
+    pub default_mode: WindowMode,
+    pub decoration: DecorationPolicy,
+    pub corner_radius: u32,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        // Matches the pre-config hard-coded 10 logical pixels (07 §3.4).
+        Self {
+            default_mode: WindowMode::Floating,
+            decoration: DecorationPolicy::Auto,
+            corner_radius: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowMode {
+    #[default]
+    Floating,
+    Maximized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowRuleMode {
+    #[default]
+    Floating,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DecorationPolicy {
+    #[default]
+    Auto,
+    Server,
+    Client,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowRule {
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub mode: Option<WindowRuleMode>,
+    pub size: Option<[f64; 2]>,
+    pub output: Option<String>,
+    pub decoration: Option<DecorationPolicy>,
+    pub corner_radius: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -890,11 +1132,53 @@ fn is_connector_name(name: &str) -> bool {
 }
 
 fn validate_virtual_pad(vp: &VirtualPadConfig) -> Result<(), ConfigError> {
-    if !vp.pad_size.is_finite() || !(104.0..=152.0).contains(&vp.pad_size) {
+    if !vp.pad_size.is_finite() || !(88.0..=256.0).contains(&vp.pad_size) {
         return Err(invalid(
             "virtual_pad.pad_size",
-            "must be between 104 and 152",
+            "must be between 88 and 256",
         ));
+    }
+    if let Some(chord) = vp.chord_size
+        && (!chord.is_finite() || !(88.0..=256.0).contains(&chord))
+    {
+        return Err(invalid(
+            "virtual_pad.chord_size",
+            "must be between 88 and 256",
+        ));
+    }
+    if let Some([width, height]) = vp.touchpad_size
+        && (!width.is_finite()
+            || !height.is_finite()
+            || !(64.0..=360.0).contains(&width)
+            || !(64.0..=360.0).contains(&height))
+    {
+        return Err(invalid(
+            "virtual_pad.touchpad_size",
+            "width and height must be between 64 and 360",
+        ));
+    }
+    for (name, value, max) in [
+        ("edge_margin", vp.edge_margin, 128.0),
+        ("bottom_margin", vp.bottom_margin, 256.0),
+        ("vertical_gap", vp.vertical_gap, 128.0),
+    ] {
+        if !value.is_finite() || !(0.0..=max).contains(&value) {
+            return Err(invalid(
+                format!("virtual_pad.{name}"),
+                format!("must be between 0 and {max}"),
+            ));
+        }
+    }
+    for (name, value) in [
+        ("pointer_speed", vp.pointer_speed),
+        ("scroll_speed", vp.scroll_speed),
+    ] {
+        if !value.is_finite() || !(0.2..=4.0).contains(&value) {
+            return Err(invalid(
+                format!("virtual_pad.{name}"),
+                "must be between 0.2 and 4",
+            ));
+        }
     }
     if !vp.idle_alpha.is_finite() || !(0.0..=1.0).contains(&vp.idle_alpha) {
         return Err(invalid("virtual_pad.idle_alpha", "must be between 0 and 1"));
@@ -1110,6 +1394,104 @@ command = ["foot"]
     }
 
     #[test]
+    fn new_sections_default_matches_the_documented_values() {
+        let input = InputConfig::default();
+        assert!(input.touchpad.tap);
+        assert!(input.touchpad.tap_and_drag);
+        assert!(input.touchpad.natural_scroll);
+        assert!(input.touchpad.dwt);
+        assert_eq!(input.touchpad.click_method, ClickMethod::Clickfinger);
+        assert_eq!(input.touchpad.scroll_method, ScrollMethod::TwoFinger);
+        assert!(!input.pointer.natural_scroll);
+        assert_eq!(input.touchscreen.mode, TouchscreenMode::Mixed);
+        assert!(!input.touchscreen.touchpad_natural_scroll);
+        assert_eq!(input.tablet.output, "internal");
+
+        let vp = VirtualPadConfig::default();
+        assert_eq!(vp.chord_size(), 128.0);
+        assert_eq!(vp.touchpad_size(), [128.0, 128.0]);
+        assert_eq!(vp.edge_margin, 12.0);
+        assert_eq!(vp.bottom_margin, 28.0);
+        assert_eq!(vp.vertical_gap, 14.0);
+        assert!(!vp.natural_scroll);
+
+        let ui = UiConfig::default();
+        assert_eq!(ui.wallpaper_mode, WallpaperMode::Fill);
+        assert_eq!(ui.notification_timeout_ms, 5000);
+        assert!(!ui.dnd);
+        assert_eq!(ui.cursor_size, None);
+
+        let window = WindowConfig::default();
+        assert_eq!(window.default_mode, WindowMode::Floating);
+        assert_eq!(window.decoration, DecorationPolicy::Auto);
+        assert_eq!(window.corner_radius, 10);
+
+        let power = PowerConfig::default();
+        assert_eq!(power.volume_step, 0.05);
+        assert_eq!(power.brightness_step, 0.05);
+        assert!(Config::default().window_rule.is_empty());
+        assert!(Config::default().env.is_empty());
+    }
+
+    #[test]
+    fn partial_sections_keep_their_defaults() {
+        let parsed = parse(
+            r#"
+[input.touchpad]
+tap = false
+scroll_factor = 2.0
+
+[virtual_pad]
+pad_size = 200.0
+chord_size = 96.0
+touchpad_size = [220.0, 160.0]
+
+[ui]
+wallpaper_mode = "fit"
+cursor_size = 32
+"#
+            .trim(),
+        )
+        .expect("partial sections must parse");
+        assert!(!parsed.input.touchpad.tap);
+        assert_eq!(parsed.input.touchpad.scroll_factor, 2.0);
+        assert!(parsed.input.touchpad.tap_and_drag, "default not kept");
+        assert_eq!(parsed.virtual_pad.pad_size, 200.0);
+        assert_eq!(parsed.virtual_pad.chord_size(), 96.0);
+        assert_eq!(parsed.virtual_pad.touchpad_size(), [220.0, 160.0]);
+        assert_eq!(parsed.ui.wallpaper_mode, WallpaperMode::Fit);
+        assert_eq!(parsed.ui.cursor_size, Some(32));
+        assert_eq!(parsed.ui.notification_timeout_ms, 5000);
+    }
+
+    #[test]
+    fn window_rules_and_env_parse() {
+        let parsed = parse(
+            r#"
+[env]
+MOZ_ENABLE_WAYLAND = "1"
+
+[[window_rule]]
+app_id = "org.mozilla.*"
+mode = "maximized"
+
+[[window_rule]]
+title = "*视频*"
+size = [1200.0, 800.0]
+output = "internal"
+corner_radius = 20
+"#
+            .trim(),
+        )
+        .expect("window rules must parse");
+        assert_eq!(parsed.env["MOZ_ENABLE_WAYLAND"], "1");
+        assert_eq!(parsed.window_rule.len(), 2);
+        assert_eq!(parsed.window_rule[0].mode, Some(WindowRuleMode::Maximized));
+        assert_eq!(parsed.window_rule[1].size, Some([1200.0, 800.0]));
+        assert_eq!(parsed.window_rule[1].corner_radius, Some(20));
+    }
+
+    #[test]
     fn unknown_fields_are_rejected() {
         let error = parse("not_a_real_option = true").expect_err("unknown field must fail");
         assert!(matches!(error, ConfigError::Parse(_)));
@@ -1217,8 +1599,15 @@ long_press_ms = 500
         assert_eq!(parsed.virtual_pad.idle_alpha, 0.24);
 
         for bad in [
-            "[virtual_pad]\npad_size = 96.0",
-            "[virtual_pad]\npad_size = 160.0",
+            "[virtual_pad]\npad_size = 64.0",
+            "[virtual_pad]\npad_size = 300.0",
+            "[virtual_pad]\nchord_size = 64.0",
+            "[virtual_pad]\ntouchpad_size = [32.0, 200.0]",
+            "[virtual_pad]\nedge_margin = -1.0",
+            "[virtual_pad]\nbottom_margin = 300.0",
+            "[virtual_pad]\nvertical_gap = 200.0",
+            "[virtual_pad]\npointer_speed = 0.1",
+            "[virtual_pad]\nscroll_speed = 5.0",
             "[virtual_pad]\nidle_alpha = -0.1",
             "[virtual_pad]\nactive_alpha = 1.2",
             "[virtual_pad]\nidle_alpha = 0.7\nactive_alpha = 0.5",
