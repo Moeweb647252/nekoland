@@ -31,7 +31,7 @@
 - 设备：`/sys/class/backlight/*`，按 `type` 的优先级选一个：`firmware` > `platform` > `raw`。读 `max_brightness` 和 `brightness`。
 - 映射：滑块给出的是感知亮度 `p`（0–1），换算成原始值是 `raw = max × p^2.2`，最低不低于最大值的 1%，免得把屏幕调黑。
 - 写入：通过 logind 的 `SetBrightness`，不需要 root。如果合成器不在 logind 会话里（比如只用了 seatd），就看 sysfs 能不能直接写；也不能写的话，亮度控制标成不可用。
-- 调暗（§4）时，按 `power.dim_level` 乘以当前亮度；恢复时回到原值。
+- 调暗（§4）时，把背光设为 `当前亮度 × power.dim_level`；恢复时回到进入 `Dimmed` 前的值。调暗和恢复都不弹亮度 OSD，也不改动 `SystemStatus.backlight.percent` 记录的用户亮度。
 - 没有可用的活动亮度基准时（例如进程在熄屏状态下重启），使用 `power.brightness`。
 
 **音量**
@@ -124,7 +124,7 @@ pub struct LastActivity(pub Duration);   // 独立资源（13 R-PERF-7），高�
 
 - `Op::Spawn` 用 `std::process::Command` 启动：
   - `pre_exec` 里 `setsid()`；
-  - stdin、stdout、stderr 都接 `/dev/null`。配置 `debug.child_log` 可以改成写到文件。
+  - stdin 接 `/dev/null`；stdout、stderr 默认也接 `/dev/null`。`debug.child_log` 非空时（启动时读一次，重载不生效），合成器在 fork 前以追加方式打开这个文件，子进程的 stdout 和 stderr 都指向这个 fd；文件打不开就回退到 `/dev/null` 并写日志。
   - 用两次 fork，让子进程交给 init 收养，合成器不用处理 SIGCHLD，也不会留下僵尸进程。
 - satellite 例外：要等它退出，所以只 fork 一次，用 pidfd 监视（§8）。
 - 传给用户主动启动的应用（IPC `spawn`、`autostart`）的环境变量：

@@ -176,6 +176,22 @@
   - 2026-12-11 E-16 已通过全量验证并部署到 `yunluo`。Launchpad 和亮度 OSD 已在 DSI-1 上复测，纹理与面板尺寸一致。构建校验值与截图见 [`metrics.md`](metrics.md#egui-重构-e-16--2026-12-11)。
   - 2026-12-11 整屏触控板模式：控制中心新增触摸模式开关，`Mixed` 保留原有“窗口原生、背景触控板”，`Touchpad` 把整屏（OSK、VirtualPad、电源对话框和 overlay 除外；手势区也归触控板）交给触控板，短按在指针位置点击、拖动产生指针移动。spec 05 §3、07 §3 已同步；实现、回归测试、全量门禁和真机复验见 [`metrics.md`](metrics.md#整屏触控板模式--2026-12-11)。整屏模式下控制中心、菜单等内置界面由触控板指针操作，不直接接收面板触摸。
   - 2026-12-11 动画系统重构规划（A 阶段，排在 E 阶段之后）：更新 [`spec/06-shell.md`](spec/06-shell.md) §9（新增 **R-SHELL-3** 规定纯 `dt` 弹簧区分量纲精度、到站必吸到目标且 `has_work == !is_at_rest`、逻辑与呈现分离、离散零初速与手势带速释放、retarget、配置单一来源、动画不污染布局与焦点）、[`spec/02-ecs.md`](spec/02-ecs.md)（§1 调整 `PolicySet::Animate` 排在 `PolicySet::System` 之后、§2.4 新增 `UiTransition` 组件、§3 剥离业务资源里的进度/弹簧/退场字段、§4.1 登记 `UiMotionCmd` 手势驱动通道）和 [`spec/07-ui.md`](spec/07-ui.md) §10（`WindowList` 遮罩随 `UiOpacity` 同步淡出），并新增实施计划 [`plan-animation-refactor.md`](plan-animation-refactor.md)（A-01 到 A-11）。按 AGENTS.md §1，spec 修改单独作 `spec:` 提交；代码待 E 阶段完成后从 A-01 起实施。
+  - 2026-12-12 配置审计（C 阶段，穿插在 E/A 之间，不阻塞它们）：逐项核对了 `nekoland-config` 的每个字段在 bin 和 shell 里的读取方，查出三类问题，任务为 C-01 到 C-06（§4 的“C 配置补漏”）。开工前先做单独一个 `spec:` 提交，内容：
+    - **实现了但没接上**：`power.dim_level` 没有乘到背光；`debug.child_log` 没写文件；`output.*.scale` 不写时的自动推算（`guess_monitor_scale`，M2-12）从没被调用；`rotation.locked` 热重载不更新；热重载不出“配置有误”提示（10 §2）；`input.keyboard` 的 `rules`/`model`/`variant`/`options` 只在重载时生效，启动只传了 `layout`。
+    - **spec 没覆盖但代码有**：`[virtual_pad]` 段（只在 spec 12 里）、`ui.wallpaper_color`、`debug.text_cache_mb`、`[bindings]` 的 `center` / `pan-up` / `pan-down` 三个动作，都要补进 10 §1 和 05 §5 的表。
+    - **spec 有但结构体没有**：`output.notch` 现在会被 `deny_unknown_fields` 拒绝。按 plan 的“推迟到 Asahi”只做**接受并忽略**（字段进结构体、热重载不报错），不做刘海避让。
+    - **解析层小毛病**：`[output]` 用 `flatten`，拼错 section 名（`[output.intrnal]`）被当成一个不存在的输出名静默忽略，要改成校验时报错（新增 10 R-CFG-2）。
+    - **用户 2026-12-12 的决定**：`center` / `pan-up` / `pan-down` 补进 spec（`center` 默认不绑定，留给用户自己配）；`rotation.locked` 热重载跟随配置，覆盖运行中通过 IPC 改的值。
+    - 2026-12-12 已完成 **spec: 配置补漏** 和 C-01 到 C-06 的代码（C-05 的测试为 `xkb_config_for` 三处共用；C-06 的调暗、`child_log`、tty 自动缩放均已实现并补测试）：10 §1 补 `[virtual_pad]`、`ui.wallpaper_color`、`debug.text_cache_mb`、`notch`（注明不生效）、`scale` 自动推算的适用范围，新增 **R-CFG-2**（输出 section 名白名单）；05 §5 补 `pan-up` / `pan-down` 的默认绑定行、`center` 的说明和完整动作清单；10 §2 的热重载表补 `virtual_pad`、`rotation.locked`→立即、`debug`→重启；09 §3 写清调暗 = 当前亮度乘 `dim_level` 且不弹 OSD、不动记录的亮度；09 §7 写清 `child_log` 的 fd 继承做法。`tests/config/default.toml` 与 10 §1 的 TOML 现在已同步（`notch` 不进默认文档，因为它只是可选字段）。
+
+  | 任务 | 状态 |
+  |---|---|
+  | C-01 | 结构/默认值/default.toml 对齐；`notch: Option<[i32; 4]>` 接受但不生效。测试 `output_notch_is_accepted_and_ignored` |
+  | C-02 | 新增 `validate_output_name`（internal / `headless-N` / 连接器名），`output_section_names_are_validated` |
+  | C-03 | spec 的 TOML 与 `default_bindings` 一致；`center` 仍可配置但不默认绑定；`text_cache_mb` 已在文档里 |
+  | C-04 | 热重载跟随 `rotation.locked`（`config_reload_applies_rotation_lock`）；坏 TOML 重载经 `show_system_prompt("配置有误")` 走系统提示 |
+  | C-05 | `xkb_config_for` 供启动、重载、设备移除三处共用；启动不再是只传 `layout` |
+  | C-06 | 背光按 `base × dim_level` 调暗、`Dimmed→Active` 恢复，调暗期间上报记录值不变（`power::tests`）；`debug.child_log` 由 `spawn_detached` 在 fork 前打开并接 stdout/stderr（`child_log_receives_stdout_and_stderr`）；tty 输出 `scale` 未配置时用 `guess_monitor_scale`（`auto_scale_uses_guess_monitor_scale_and_falls_back_to_one`） |
 
 ## 1. 前提
 
@@ -634,6 +650,37 @@ U0-25 到 U0-28 的验收（2026-12-04 第五次 review 后补，U0-28 是同一
 - 刘海避让，以及顶栏左侧放不下时把菜单收进系统菜单（07 §4）；`notch` 配置项；
 - Apple 键盘的 `XF86LaunchA` / `XF86LaunchB` 绑定和键码核对（05 §5）；
 - 在 MacBook 上看紧凑尺寸的实际效果。紧凑尺寸的逻辑在虚拟机上用没有触摸屏的 headless 输出测。
+
+#### C 配置补漏
+
+2026-12-12 配置审计的收尾任务（§0 已记录）。不改变任何默认值，也不和 E、A 阶段抢同样的文件：C-01 到 C-03 只碰 `nekoland-config` 和 `nekoland-ui`，C-04 到 C-06 只碰 bin 的 `bridge/` 和 `state/`。
+
+**先做 `spec:` 提交**（单独提交，经用户确认后）：
+
+- 10 §1：补上 `[virtual_pad]` 段（引用 12 §5）、`ui.wallpaper_color`、`debug.text_cache_mb`、`output.notch`（字段接受但暂不实现，注明推迟）；05 §5 的默认绑定表补 `center` / `pan-up` / `pan-down` 三行，并写清 `center` 只在 `Canvas` 有作用（06 §3 已列为窗口菜单动作）。**已完成 2026-12-12。**
+- 10 §1：`[output]` 的 section 名只允许 `internal`、`--output` 用的 `headless-N` 和 DRM 连接器名（形如 `DSI-1`、`HDMI-A-1`、`eDP-1`），拼错的名字在校验时报错（R-CFG-2）。**已完成 2026-12-12。**
+- 10 §1：`scale` 不写时的自动推算在 tty 输出注册时做（`register_tty_output` 用物理尺寸和首选模式调用 `guess_monitor_scale`），之后重载时配置里写了 `scale` 就覆盖它；headless 输出保持现有 `--output` 带来的缩放。
+- 10 §2：补上 `[virtual_pad]` 和 `rotation.locked` 的热重载行为（见 C-04）。
+- 09 §3：调暗的行为写得更具体——`Dimmed` 时把背光设为 `current × dim_level`，恢复时回到进入调暗前的值；没有可用活动亮度基准时用 `power.brightness`。
+- 09 §7：`debug.child_log` 的写法定下来（`SpawnRequest::Command` 带 `child_log: Option<PathBuf>`，`spawn_detached` 用它替换 `/dev/null`）。
+- 10 §1 的 `scale` 注释与 M2-12：见上面第三条，内容以 10 §1 修订为准。
+
+| 编号 | 任务 | spec | 产出 |
+|---|---|---|---|
+| C-01 | 配置解析补字段 | 10 §1 | `OutputSettings` 加 `notch: Option<[i32; 4]>`（接受、不生效、热重载不报错）；`wallpaper_color`、`text_cache_mb`、`[virtual_pad]` 的 spec 文档已补好，本任务只核对结构体、默认值和 `tests/config/default.toml` 三者一致。测试：`documented_default_toml_matches_defaults`；`notch` 写进配置后 `parse` 成功且热重载不报错 |
+| C-02 | `[output]` 拼错的 section 报错 | 10 §1 | `OutputConfig` 的 `flatten` map 会把任何键都当成输出名，拼错的 section 静默忽略。在 `validate` 里检查键名：只允许 `internal`、`headless-N`（`--output` 用的名字）或连接器名（大写字母 + `-` + 数字，如 `DSI-1`），其余返回 `ConfigError::InvalidValue`，`nekoland validate-config` 返回非零。测试：`parse("[output.intrnal]\n")` 和 `parse("[output.internal]\n")` 各一个 |
+| C-03 | 默认绑定与结构对齐 | 05 §5；10 §1 | `default_bindings` 和 `docs/spec/05-input.md` 的表、`10 §1` 的 TOML 三者一致：`pan-up` / `pan-down` 现已写进 spec；`center` 默认不绑定，但要保留 `BindingAction::Center` 让用户可配。`tests/config/default.toml` 同步 `text_cache_mb` 等字段。测试：`Config::default()` 的 `bindings` 与 10 §1 的 TOML 一致（现有 `documented_default_toml_matches_defaults` 覆盖） |
+| C-04 | 热重载补项 | 10 §2；07 §8 | `ingest_config_messages` 里补 `rotation.locked = next.rotation.locked`（按用户 2026-12-12 的决定：跟随配置，覆盖运行中通过 IPC 改的值）；`reload_config` 里补“配置有误”的系统提示（07 §8），详细信息写日志。布局已经随 `ShellConfig` 变化重算（`work_area_inputs_changed` 里 `config.is_changed()`），不用另加。测试：改 `rotation.locked` 重载后 `Rotation.locked` 跟上；坏 TOML 重载发出提示且保留旧配置 |
+| C-05 | 启动 keymap 用全部字段 | 09 §6；05 §5 | `create_seat` 的 `XkbConfig` 传 `rules`/`model`/`layout`/`variant`/`options`，与 `reload_keyboard` 完全一致；`DeviceRemoved` 的恢复 keymap 已是同一份代码，抽成 `xkb_config_for(&KeyboardConfig)` 供三处调用。测试：带 `variant` 的配置启动后 `set_xkb_config` 收到的和重载一致 |
+| C-06 | 没接上的三处 | 09 §3、§7；10 §1 | `power.dim_level` 按 C 修订的 09 §3 接到背光（`Dimmed` 进入时 `SetBrightness(base × dim_level)`，恢复时还原 `backlight_base`，并且不触发亮度 OSD）；`debug.child_log` 接到 `SpawnRequest::Command` 和所有 `spawn_detached*`；tty 输出注册时 `scale` 不写就调用 `guess_monitor_scale(size_mm, mode)`，headless 保持现状。测试：调暗前后背光值；`child_log` 为空的子进程仍是 `/dev/null`，非空时写文件；`guess_monitor_scale` 落到 `OutputMode.scale` |
+
+**验收：**
+
+- `nekoland validate-config` 对拼错的输出 section 失败，对合法配置（含 `notch`、`[virtual_pad]`）成功。
+- 热重载：改 `rotation.locked`、`osk` 后行为跟随；坏 TOML 保留旧配置并显示提示。
+- `dim_level > 0` 且 `dim_after` 到点时背光是 `base × dim_level`；任意输入恢复原值；没有亮度 OSD。
+- 启动装键盘不是只有 `layout` 生效：`variant` 等字段从第一次输入就生效。
+- 全量门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`；`shell_write_api` 白名单不变，`Shell` 写方法不新增。
 
 ## 5. 工作约定
 

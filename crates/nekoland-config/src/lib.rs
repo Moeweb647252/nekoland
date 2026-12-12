@@ -77,6 +77,10 @@ pub struct OutputSettings {
     pub transform: Transform,
     pub mode: Option<OutputMode>,
     pub position: [i32; 2],
+    /// Physical-pixel notch rectangle `[x, y, width, height]` (07 §4). Accepted
+    /// and validated but not applied yet; notches are deferred until Asahi
+    /// support (plan.md, "推迟到 Asahi 支持…").
+    pub notch: Option<[i32; 4]>,
 }
 
 impl Default for OutputSettings {
@@ -86,6 +90,7 @@ impl Default for OutputSettings {
             transform: Transform::Rotate90,
             mode: None,
             position: [0, 0],
+            notch: None,
         }
     }
 }
@@ -605,6 +610,9 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 pub fn validate(config: &Config) -> Result<(), ConfigError> {
+    for name in config.output.outputs.keys() {
+        validate_output_name(name)?;
+    }
     if config.gestures.bottom_edge > 512 {
         return Err(invalid("gestures.bottom_edge", "must be at most 512"));
     }
@@ -653,6 +661,51 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
     }
     Ok(())
+}
+
+fn validate_output_name(name: &str) -> Result<(), ConfigError> {
+    // R-CFG-2: `[output.*]` only accepts `internal`, the `headless-N` names
+    // `--output` produces, or a DRM connector name such as `DSI-1`,
+    // `HDMI-A-1` or `eDP-1`. Anything else is a typo and must be reported
+    // instead of being silently treated as an absent output.
+    if name == "internal" {
+        return Ok(());
+    }
+    if let Some(index) = name.strip_prefix("headless-") {
+        return if index.parse::<u32>().is_ok_and(|value| value >= 1) {
+            Ok(())
+        } else {
+            Err(invalid(
+                format!("output.{name}"),
+                "headless output indexes start at 1",
+            ))
+        };
+    }
+    if is_connector_name(name) {
+        return Ok(());
+    }
+    Err(invalid(
+        format!("output.{name}"),
+        "unknown output name; expected \"internal\", \"headless-N\" or a connector name",
+    ))
+}
+
+fn is_connector_name(name: &str) -> bool {
+    let Some((interface, rest)) = name.split_once('-') else {
+        return false;
+    };
+    let valid_interface = !interface.is_empty()
+        && interface
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_lowercase());
+    let mut parts = rest.split('-');
+    let Some(port) = parts.next() else {
+        return false;
+    };
+    let valid_port = !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    valid_interface
+        && valid_port
+        && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn validate_virtual_pad(vp: &VirtualPadConfig) -> Result<(), ConfigError> {
@@ -707,6 +760,42 @@ mod tests {
     fn documented_default_toml_matches_defaults() {
         let parsed = parse(DEFAULT_CONFIG_TOML).expect("default config must parse");
         assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn output_section_names_are_validated() {
+        for valid in [
+            "[output.internal]\n",
+            "[output.\"headless-1\"]\n",
+            "[output.\"DSI-1\"]\n",
+            "[output.\"HDMI-A-1\"]\n",
+            "[output.\"eDP-1\"]\n",
+        ] {
+            parse(valid).unwrap_or_else(|error| panic!("{valid} should parse: {error}"));
+        }
+        for invalid in [
+            "[output.intrnal]\n",
+            "[output.dsi1]\n",
+            "[output.\"DSI\"]\n",
+            "[output.\"headless\"]\n",
+            "[output.\"headless-0\"]\n",
+        ] {
+            let error = parse(invalid).expect_err("unknown output name must fail");
+            assert!(matches!(
+                error,
+                ConfigError::InvalidValue { ref field, .. } if field.starts_with("output.")
+            ));
+        }
+    }
+
+    #[test]
+    fn output_notch_is_accepted_and_ignored() {
+        let parsed =
+            parse("[output.internal]\nnotch = [0, 0, 200, 30]\n").expect("notch must be accepted");
+        assert_eq!(
+            parsed.output.outputs["internal"].notch,
+            Some([0, 0, 200, 30])
+        );
     }
 
     #[test]

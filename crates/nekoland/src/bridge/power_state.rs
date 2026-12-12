@@ -11,6 +11,12 @@ pub struct PowerState {
     pub last_activity: Duration,
     pub activity_pending: bool,
     pub status_bus_subscribed: bool,
+    /// Power state as last applied by `crate::power::set_state`. The shell's
+    /// `Power` resource is already updated by the time the `Op` reaches the
+    /// bin, so it cannot tell which state the bin is transitioning from.
+    pub state: nekoland_shell::system::PowerState,
+    /// Brightness of the user's slider (09 §3), restored on wake from `Dimmed`.
+    pub dim_base: Option<f64>,
 }
 
 impl Default for PowerState {
@@ -20,6 +26,8 @@ impl Default for PowerState {
             last_activity: Duration::ZERO,
             activity_pending: false,
             status_bus_subscribed: true,
+            state: nekoland_shell::system::PowerState::default(),
+            dim_base: None,
         }
     }
 }

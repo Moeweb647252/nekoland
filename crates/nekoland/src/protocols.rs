@@ -1091,13 +1091,7 @@ impl VirtualKeyboardHandler for Nekoland {
                     .get_resource::<nekoland_shell::ShellConfig>()
                     .map(|config| config.0.input.keyboard.clone())
                     .unwrap_or_default();
-                let xkb = smithay::input::keyboard::XkbConfig {
-                    rules: &config.rules,
-                    model: &config.model,
-                    layout: &config.layout,
-                    variant: &config.variant,
-                    options: Some(config.options.clone()),
-                };
+                let xkb = crate::state::xkb_config_for(&config);
                 if let Err(error) = keyboard.set_xkb_config(self, xkb) {
                     tracing::warn!(%error, "failed to restore physical keymap");
                 }

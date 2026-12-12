@@ -110,7 +110,8 @@ use banner::build_banner;
 use control_center::build_control_center;
 use dbus_bridge::{InternalEdit, edit_internal_field, show_osd};
 pub(crate) use dbus_bridge::{
-    handle_dbus_event, refresh_fcitx_availability, sync_accelerometer, sync_fcitx_osk_mode,
+    handle_dbus_event, refresh_fcitx_availability, show_system_prompt, sync_accelerometer,
+    sync_fcitx_osk_mode,
 };
 pub(crate) use debug_runtime::DebugRuntime;
 use frame::{visible_layers, visible_windows, window_content_offset, window_intersects_output};

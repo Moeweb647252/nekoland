@@ -123,6 +123,7 @@ pub fn ingest_config_messages(
             config.set_if_neq(crate::ShellConfig(next.clone()));
             rotation.set_if_neq(crate::components::Rotation {
                 auto: next.rotation.applies_sensor(),
+                locked: next.rotation.locked,
                 ..*rotation
             });
             virtual_pad.apply_config(&next.virtual_pad);
@@ -340,6 +341,20 @@ pub fn ingest_ui_messages(
     for message in messages.read() {
         match message {
             SystemMsg::NotificationReceived(notification) => {
+                if notification.is_system_prompt() {
+                    // System prompts (07 §8) only reuse the banner; they never
+                    // enter the notification center.
+                    if !status.do_not_disturb {
+                        banner.visible = true;
+                        banner.notification = Some(notification.clone());
+                        banner.output = active.0;
+                        ops.push(Op::ArmTimer(
+                            TimerKey::NotificationHide,
+                            Duration::from_secs(5),
+                        ));
+                    }
+                    continue;
+                }
                 if let Some(existing) = center
                     .items
                     .iter_mut()

@@ -171,7 +171,13 @@ libinput / IPC inject ──► process_input_event(&mut Nekoland, InputEvent)
 | Super+↑ / Super+↓ | `maximize` / `restore` | 和 Windows、GNOME 一致 |
 | Super+Shift+←/→ | `snap-left` / `snap-right` | Super+←/→ 已经用来平移画布 |
 | Super+←/→ | `pan-left` / `pan-right` | 平移画布一屏 |
+| Super+Shift+↑ / Super+Shift+↓ | `pan-up` / `pan-down` | 竖屏方向平移画布一屏；和 `pan-left` / `pan-right` 成一组 |
 | XF86LaunchA / XF86LaunchB | `window-list` / `launchpad` | Apple 键盘的调度中心键和 Launchpad 键，键码等上了 MacBook Air 再核对 |
+
+动作清单（`BindingAction` 的全部取值）：`launchpad`、`window-list`、`switcher`、`close`、`maximize`、`restore`、`snap-left`、`snap-right`、`center`、`pan-left`、`pan-right`、`pan-up`、`pan-down`。
+
+- `center` 只在 `Canvas` 有作用：视口平移到让焦点窗口居中（06 §3）；其余舞台忽略它。默认不绑定任何键，留给用户自己配（窗口菜单的“居中”走的是同一个动作）。
+- `launchpad`、`window-list`、`switcher`、`close`、`maximize`、`restore`、`snap-*`、`pan-*` 的含义和 06 §3 的转换表一致。
 
 - **单独按 Super**：Super 按下到松开之间，没有别的按键、指针按键或滚轮事件，松开时触发。判定在松开时完成，不需要 timer。
 - **切换器**：`switcher` 绑定的修饰键（Alt 或 Super）按住期间，第一次按 Tab 只记下状态，并 arm `SwitcherShow` timer（150 ms）。

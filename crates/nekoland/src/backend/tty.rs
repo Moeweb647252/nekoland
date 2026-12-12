@@ -517,6 +517,11 @@ fn device_has_display(session: &mut LibSeatSession, path: &Path) -> bool {
     result
 }
 
+pub fn auto_scale(size_mm: (u32, u32), mode: Mode) -> f64 {
+    let physical = (mode.size.w.max(0) as u32, mode.size.h.max(0) as u32);
+    nekoland_config::guess_monitor_scale(size_mm, physical)
+}
+
 fn output_identity(drm: &DrmDevice, connector: &connector::Info) -> (String, bool, Output) {
     let display_info = display_info::for_connector(drm, connector.handle());
     let make = display_info
@@ -570,11 +575,19 @@ fn create_output(
     };
     let (name, internal, output) = output_identity(drm, &connector);
     let wl_mode = Mode::from(mode);
+    let settings = config
+        .output
+        .outputs
+        .get(if internal { "internal" } else { name.as_str() })
+        .or_else(|| config.output.outputs.get(&name));
+    let scale = settings
+        .and_then(|settings| settings.scale)
+        .unwrap_or_else(|| auto_scale(connector.size().unwrap_or((0, 0)), wl_mode));
     output.set_preferred(wl_mode);
     output.change_current_state(
         Some(wl_mode),
         Some(Transform::Normal),
-        Some(Scale::Integer(1)),
+        Some(Scale::Fractional(scale)),
         Some(Point::from((0, 0))),
     );
     let surface = drm.create_surface(crtc, mode, &[connector.handle()])?;
@@ -619,13 +632,13 @@ fn create_output(
         internal,
         mode: wl_mode,
         size,
-        scale: 1.0,
+        scale,
         transform: Transform::Normal,
         refresh_mhz: wl_mode.refresh as u32,
         scanout_formats,
         compositor,
         capture: None,
-        capture_damage: OutputDamageTracker::new(capture_size, 1.0, Transform::Normal),
+        capture_damage: OutputDamageTracker::new(capture_size, scale, Transform::Normal),
         capture_age: 0,
         frames_rendered: 0,
         frames_skipped: 0,
@@ -685,8 +698,18 @@ pub fn input_event_kind(event: &InputEvent<LibinputInputBackend>) -> &'static st
 
 #[cfg(test)]
 mod tests {
-    use super::filter_formats;
+    use super::{auto_scale, filter_formats};
     use smithay::backend::allocator::{Format, Fourcc, Modifier};
+
+    #[test]
+    fn auto_scale_uses_guess_monitor_scale_and_falls_back_to_one() {
+        let mode = smithay::output::Mode {
+            size: smithay::utils::Size::from((2560, 1600)),
+            refresh: 60_000,
+        };
+        assert_eq!(auto_scale((286, 179), mode), 1.75);
+        assert_eq!(auto_scale((0, 0), mode), 1.0);
+    }
 
     #[test]
     fn linear_buffer_debug_filter_keeps_only_linear_formats() {

@@ -42,6 +42,12 @@ fn install_signals(
     Ok(())
 }
 
+fn report_config_error(state: &mut Nekoland) {
+    // The old configuration stays in effect (10 §2); the prompt only tells the
+    // user the file failed to parse, details go to the log.
+    crate::bridge::show_system_prompt(state, "配置有误");
+}
+
 fn install_config_watcher(state: &mut Nekoland) -> anyhow::Result<()> {
     let Some(path) = state.paths.config.clone() else {
         return Ok(());
@@ -241,6 +247,18 @@ struct NekolandInit {
     config_path: Option<PathBuf>,
 }
 
+pub(crate) fn xkb_config_for(
+    config: &nekoland_config::KeyboardConfig,
+) -> smithay::input::keyboard::XkbConfig<'_> {
+    smithay::input::keyboard::XkbConfig {
+        rules: &config.rules,
+        model: &config.model,
+        layout: &config.layout,
+        variant: &config.variant,
+        options: Some(config.options.clone()),
+    }
+}
+
 fn create_seat(
     config: &nekoland_config::Config,
     dh: &DisplayHandle,
@@ -248,10 +266,7 @@ fn create_seat(
     let mut seat_state = SeatState::<Nekoland>::new();
     let mut seat: Seat<Nekoland> = seat_state.new_wl_seat(dh, "seat0");
     seat.add_keyboard(
-        smithay::input::keyboard::XkbConfig {
-            layout: &config.input.keyboard.layout,
-            ..Default::default()
-        },
+        xkb_config_for(&config.input.keyboard),
         config.input.keyboard.repeat_delay as i32,
         config.input.keyboard.repeat_rate as i32,
     )?;
@@ -306,6 +321,7 @@ fn start_services(state: &mut Nekoland, config: &nekoland_config::Config) -> any
     }
     state.ui.cache.set_limit_mb(config.debug.icon_cache_mb);
     state.ui.set_text_cache_limit_mb(config.debug.text_cache_mb);
+    crate::spawn::configure_child_log(Some(config.debug.child_log.clone()));
     crate::loader::start(
         state,
         config.ui.font.clone(),
@@ -524,6 +540,7 @@ impl Nekoland {
             nekoland_shell::ops::TimerKey::Debounce(nekoland_shell::ops::Debounce::Config) => {
                 if let Err(error) = self.reload_config() {
                     tracing::warn!(%error, "config reload failed");
+                    report_config_error(self);
                 }
             }
             nekoland_shell::ops::TimerKey::Debounce(nekoland_shell::ops::Debounce::Apps) => {

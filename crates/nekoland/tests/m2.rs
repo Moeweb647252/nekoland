@@ -1085,6 +1085,15 @@ fn config_hot_reload_is_debounced_and_keeps_last_good_value() {
     }
     let dump = compositor.msg(Command::Dump).unwrap();
     assert_eq!(dump["config"]["gestures"]["bottom_edge"], 32);
+    // 10 §2: a bad reload keeps the old config and shows a system prompt.
+    assert_eq!(
+        dump["notifications"]["banner"], true,
+        "config error prompt missing: {dump}"
+    );
+    assert_eq!(
+        dump["notifications"]["banner_id"], 0,
+        "system prompt should reuse the reserved id: {dump}"
+    );
 }
 
 #[test]

@@ -2,15 +2,13 @@ use super::*;
 
 pub(super) fn show_osd(state: &mut Nekoland, text: &str, value: Option<f32>, kind: ui::OsdKind) {
     let _ = (value, kind);
-    let notification = nekoland_shell::system::Notification {
-        id: 0,
-        app_name: "系统".to_owned(),
-        summary: text.to_owned(),
-        body: String::new(),
-        urgency: 1,
-        actions: Vec::new(),
-        received: state.clock_now(),
-    };
+    show_system_prompt(state, text);
+}
+
+/// System prompts (07 §8) share the notification banner's look, are labelled
+/// "系统" and never enter the notification center.
+pub(crate) fn show_system_prompt(state: &mut Nekoland, text: &str) {
+    let notification = nekoland_shell::system::Notification::system_prompt(text, state.clock_now());
     state
         .shell
         .send(nekoland_shell::policy::SystemMsg::NotificationReceived(
@@ -179,6 +177,14 @@ fn handle_system_event(state: &mut Nekoland, event: crate::dbus::SystemEvent) {
                     );
                 }
                 state.power.backlight_base = backlight.percent;
+            } else if matches!(
+                power_state,
+                Some(nekoland_shell::system::PowerState::Dimmed)
+            ) && state.power.backlight_base > 0.0
+            {
+                // While dimmed the hardware reports `base × dim_level` (09 §3).
+                // Keep reporting the user's level so the slider does not move.
+                backlight.percent = state.power.backlight_base;
             }
             state
                 .shell

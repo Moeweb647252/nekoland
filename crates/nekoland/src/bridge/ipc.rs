@@ -408,13 +408,7 @@ impl Nekoland {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        let xkb = smithay::input::keyboard::XkbConfig {
-            rules: &config.input.keyboard.rules,
-            model: &config.input.keyboard.model,
-            layout: &config.input.keyboard.layout,
-            variant: &config.input.keyboard.variant,
-            options: Some(config.input.keyboard.options.clone()),
-        };
+        let xkb = crate::state::xkb_config_for(&config.input.keyboard);
         if let Err(error) = keyboard.set_xkb_config(self, xkb) {
             tracing::warn!(%error, "failed to apply keyboard config");
         }

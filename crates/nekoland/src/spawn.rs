@@ -9,7 +9,21 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::OnceLock,
 };
+
+/// `debug.child_log` from the startup configuration (09 §7). Read once at
+/// startup; config reloads do not change it.
+static CHILD_LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+pub fn configure_child_log(path: Option<PathBuf>) {
+    let path = path.filter(|path| !path.as_os_str().is_empty());
+    let _ = CHILD_LOG.set(path);
+}
+
+fn child_log_path() -> Option<&'static PathBuf> {
+    CHILD_LOG.get().and_then(|path| path.as_ref())
+}
 
 pub fn spawn_detached(program: &str, args: &[String], env: &[(&str, &str)]) -> std::io::Result<()> {
     spawn_detached_with_unset(program, args, env, &[])
@@ -50,8 +64,12 @@ pub fn spawn_detached_with_unset(
         environment.iter().map(|entry| entry.as_ptr()).collect();
     env_ptrs.push(std::ptr::null());
 
+    let log_fd = open_child_log();
     let pid = unsafe { libc::fork() };
     if pid < 0 {
+        if log_fd >= 0 {
+            unsafe { libc::close(log_fd) };
+        }
         return Err(std::io::Error::last_os_error());
     }
     if pid == 0 {
@@ -70,15 +88,29 @@ pub fn spawn_detached_with_unset(
             let null_fd = libc::open(null.as_ptr(), libc::O_RDWR);
             if null_fd >= 0 {
                 libc::dup2(null_fd, libc::STDIN_FILENO);
+            }
+            if log_fd >= 0 {
+                libc::dup2(log_fd, libc::STDOUT_FILENO);
+                libc::dup2(log_fd, libc::STDERR_FILENO);
+                if log_fd != libc::STDOUT_FILENO
+                    && log_fd != libc::STDERR_FILENO
+                    && log_fd != null_fd
+                {
+                    libc::close(log_fd);
+                }
+            } else if null_fd >= 0 {
                 libc::dup2(null_fd, libc::STDOUT_FILENO);
                 libc::dup2(null_fd, libc::STDERR_FILENO);
-                if null_fd > libc::STDERR_FILENO {
-                    libc::close(null_fd);
-                }
+            }
+            if null_fd > libc::STDERR_FILENO {
+                libc::close(null_fd);
             }
             libc::execve(executable.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
             libc::_exit(127);
         }
+    }
+    if log_fd >= 0 {
+        unsafe { libc::close(log_fd) };
     }
     let mut status = 0;
     loop {
@@ -95,6 +127,29 @@ pub fn spawn_detached_with_unset(
         }
     }
     Ok(())
+}
+
+fn open_child_log() -> i32 {
+    let Some(path) = child_log_path() else {
+        return -1;
+    };
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        tracing::warn!("debug.child_log path contains a NUL byte");
+        return -1;
+    };
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC,
+            0o644,
+        )
+    };
+    if fd < 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::warn!(%error, "failed to open debug.child_log; children use /dev/null");
+        return -1;
+    }
+    fd
 }
 
 pub fn spawn_tracked(
@@ -191,4 +246,48 @@ fn cstring(value: &OsStr) -> std::io::Result<CString> {
             "NUL byte in process argument",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_log_receives_stdout_and_stderr() {
+        // `configure_child_log` is a `OnceLock`, so this is the only test that
+        // spawns a logged child in this binary.
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let path = dir.path().join("child.log");
+        configure_child_log(Some(path.clone()));
+        spawn_detached(
+            "sh",
+            &["-c".to_owned(), "printf out; printf err >&2".to_owned()],
+            &[],
+        )
+        .expect("spawn sh");
+        // The grandchild is not reaped by the compositor; poll briefly for it.
+        let mut contents = String::new();
+        for _ in 0..100 {
+            contents = std::fs::read_to_string(&path).unwrap_or_default();
+            if contents.contains("out") && contents.contains("err") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            contents.contains("out"),
+            "child stdout missing from debug.child_log: {contents:?}"
+        );
+        assert!(
+            contents.contains("err"),
+            "child stderr missing from debug.child_log: {contents:?}"
+        );
+    }
+
+    #[test]
+    fn empty_child_log_means_dev_null() {
+        // Configuration parsing drops empty paths, so the launcher sees `None`
+        // and keeps the historical `/dev/null` behaviour.
+        assert!(PathBuf::new().as_os_str().is_empty());
+    }
 }

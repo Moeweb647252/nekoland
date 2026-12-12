@@ -2869,3 +2869,26 @@ accept/read/flush 轮次不算空闲唤醒。
   Shell 写 API 白名单 13，`relayout()` 与 `dispatch()` 合计 0，
   `queue_redraw` 与 `queue_all_outputs()` 合计 33，`UiActionMsg` 构造点 1，
   shell 接收 `&mut World` 的函数 2。
+
+## 2026-12-12 配置补漏（C-01 到 C-06）
+
+- `nekoland-config` 新增输出名校验（R-CFG-2）：`[output.intrnal]` 这类
+  拼错的名字在 `validate` 时报错；`output.notch` 进结构体但暂不生效。
+  测试 `output_section_names_are_validated`、`output_notch_is_accepted_and_ignored`。
+- 热重载跟随 `rotation.locked`（`config_reload_applies_rotation_lock`）；
+  坏 TOML 保留旧配置，并通过系统提示显示“配置有误”。
+  `m2::config_hot_reload_is_debounced_and_keeps_last_good_value` 断言
+  `notifications.banner = true`、`banner_id = 0`。
+- 调暗按 09 §3：进入 `Dimmed` 时把背光设为 `base × dim_level`，唤醒时恢复；
+  调暗期间 D-Bus 上报的 `backlight.percent` 仍为用户值，滑块不动。
+  单元测试 `power::tests`。
+- `debug.child_log` 非空时，`spawn_detached` 在 fork 前打开文件并让子进程
+  stdout/stderr 指向它；`spawn::tests::child_log_receives_stdout_and_stderr`。
+- tty 输出 `scale` 未配置时按物理尺寸和首选模式调用
+  `guess_monitor_scale`；`backend::tty::tests::auto_scale_uses_guess_monitor_scale_and_falls_back_to_one`。
+- 启动 `XkbConfig` 与热重载共用 `state::xkb_config_for`，`rules`/`model`/
+  `variant`/`options` 不再只在重载时生效。
+- `cargo fmt --check`、工作区 Clippy 和 668 项测试通过。
+  Shell 写 API 白名单 13，`relayout()` 与 `dispatch()` 合计 0，
+  `queue_redraw` 与 `queue_all_outputs()` 合计 33，`UiActionMsg` 构造点 1，
+  shell 接收 `&mut World` 的函数 2（都是测试辅助函数）。

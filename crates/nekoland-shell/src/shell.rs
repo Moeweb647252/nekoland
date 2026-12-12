@@ -3403,6 +3403,33 @@ mod tests {
     }
 
     #[test]
+    fn config_reload_applies_rotation_lock() {
+        let mut shell = shell();
+        let mut out = UpdateOutput::default();
+        let mut config = nekoland_config::Config::default();
+        config.rotation.locked = true;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(config));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::components::Rotation>()
+                .locked
+        );
+
+        let mut config = nekoland_config::Config::default();
+        config.rotation.locked = false;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(config));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            !shell
+                .world()
+                .resource::<crate::components::Rotation>()
+                .locked
+        );
+    }
+
+    #[test]
     fn super_tap_closes_the_window_list_without_another_key_binding() {
         let (mut shell, output, _first, _second) = overview_with_two_windows();
         shell.send(crate::policy::SystemMsg::SuperPressed);
@@ -6264,6 +6291,43 @@ mod tests {
         );
         let first_rect = shell.world().get::<TargetRect>(first).unwrap().0;
         assert!((first_rect.width - 800.0 * 2.0 / 3.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn system_prompts_use_the_banner_but_stay_out_of_the_center() {
+        let (mut shell, output) = output_shell();
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::SystemMsg::NotificationReceived(
+            crate::system::Notification {
+                id: 0,
+                app_name: "系统".to_owned(),
+                summary: "配置有误".to_owned(),
+                body: String::new(),
+                urgency: 1,
+                actions: Vec::new(),
+                received: Duration::ZERO,
+            },
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::NotificationCenter>()
+                .items
+                .is_empty(),
+            "system prompt entered the notification center"
+        );
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::NotificationBanner>()
+                .visible
+        );
+        assert!(
+            out.redraw.contains(&output),
+            "system prompt did not redraw the active output"
+        );
     }
 
     #[test]

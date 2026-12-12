@@ -172,6 +172,24 @@ impl Notification {
         self.action_pairs()
             .find_map(|(action_key, label)| (action_key == key).then_some(label))
     }
+
+    /// System prompts (07 §8) reuse the banner's look and are labelled
+    /// "系统"; they never enter the notification center.
+    pub fn is_system_prompt(&self) -> bool {
+        self.app_name == "系统"
+    }
+
+    pub fn system_prompt(summary: impl Into<String>, received: Duration) -> Self {
+        Self {
+            id: 0,
+            app_name: "系统".to_owned(),
+            summary: summary.into(),
+            body: String::new(),
+            urgency: 1,
+            actions: Vec::new(),
+            received,
+        }
+    }
 }
 
 #[cfg(test)]

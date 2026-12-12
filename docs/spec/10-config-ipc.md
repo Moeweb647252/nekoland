@@ -4,17 +4,18 @@
 
 - 路径：`$XDG_CONFIG_HOME/nekoland/config.toml`，可以用 `--config` 指定别的路径。文件不存在就全部用默认值。
 - 格式是 TOML，解析和校验在 `nekoland-config` 里完成。未知字段报错，免得拼错的键被悄悄忽略。
+- **R-CFG-2**：`[output.*]` 的 section 名只允许三种：`internal`、`headless-N`（对应 `--output` 的顺序）和 DRM 连接器名（`接口-端口[-序号]`，比如 `DSI-1`、`HDMI-A-1`）。其余拼错的名字（比如 `[output.intrnal]`）在校验时报错，不当成一个不存在的输出名静默忽略。
 - `nekoland validate-config [路径]`：只校验、不启动，校验结果作为退出码返回。
 
 下面是全部配置项和默认值：
 
 ```toml
-[output.internal]            # "internal" 表示内置屏；也可以写连接器名，比如 [output."DSI-1"]
-# scale = 1.5                # 不写就按物理尺寸和分辨率自动推算（移植 niri 的 guess_monitor_scale）
+[output.internal]            # "internal" 表示内置屏；也可以写连接器名（DSI-1、HDMI-A-1、eDP-1）或 headless-N
+# scale = 1.5                # 不写就按物理尺寸和分辨率自动推算（移植 niri 的 guess_monitor_scale，只对 tty 输出做）
 transform = "90"             # 所有输出默认横屏；竖屏外接显示器写 normal。可选 normal | 90 | 180 | 270 | flipped | flipped-90 | flipped-180 | flipped-270
 # mode = "1920x1200@60"      # 不写就用首选模式
 position = [0, 0]            # 在全局逻辑空间里的位置
-# notch = [x, y, 宽, 高]      # 物理像素。MacBook 用 apple_dcp.show_notch=1 打开刘海显示时填，顶栏避开这块（07 §4）
+# notch = [x, y, 宽, 高]      # 物理像素。MacBook 用 apple_dcp.show_notch=1 打开刘海显示时填，顶栏避开这块（07 §4）。目前只解析、不生效（推迟到 Asahi 支持后）
 
 [input.keyboard]
 rules = ""
@@ -58,6 +59,7 @@ theme = "dark"               # dark | light
 accent = "#2f6fe0"
 size = "auto"                # auto | compact | comfortable（07 §2.4）
 wallpaper = ""               # 图片路径；留空就用内置壁纸
+wallpaper_color = "#202124"  # 没有壁纸或壁纸还没加载时的画布清屏色；壁纸加载后也用它判断顶栏明暗
 icon_theme = ""              # 应用图标主题；留空就只找 hicolor
 clock_format = "%-m月%-d日 %A %H:%M"   # %a/%A 都显示中文星期，例如“周三/星期三”
 
@@ -68,6 +70,13 @@ height_landscape = 0.38      # 停靠形态的高度（08 §2）
 height_portrait = 0.30
 resize_apps = false          # 只对停靠形态生效：true 时缩小应用
 long_press_ms = 350          # 长按弹出候选字符
+
+[virtual_pad]
+enabled = false              # 贴边虚拟键鼠（12 §2）
+pad_size = 128.0             # 单个方块边长，104 到 152
+idle_alpha = 0.24            # 静止不透明度
+active_alpha = 0.58          # 触碰激活的不透明度
+vertical_offset = 0.0        # 垂直偏移，用于避开不同机型的手势区
 
 [power]
 dim_after = 0                # 秒；0 表示不调暗
@@ -103,6 +112,8 @@ satellite = "xwayland-satellite"
 "Super+Shift+Right" = "snap-right"
 "Super+Left" = "pan-left"
 "Super+Right" = "pan-right"
+"Super+Shift+Up" = "pan-up"  # 平移画布一屏，竖屏方向
+"Super+Shift+Down" = "pan-down"
 "XF86LaunchA" = "window-list"
 "XF86LaunchB" = "launchpad"
 
@@ -112,6 +123,7 @@ command = ["fcitx5", "-d"]
 [debug]
 render_node = ""             # 手动指定 DRM 设备
 linear_buffers = false
+text_cache_mb = 8            # 每个输出字形图集的预算（13 R-PERF-6）
 icon_cache_mb = 16
 child_log = ""               # 子进程输出写到这个文件；留空就丢弃
 ```
@@ -130,7 +142,8 @@ child_log = ""               # 子进程输出写到这个文件；留空就丢�
 |---|---|
 | `output` | 立即：模式、缩放、变换、位置 |
 | `input.keyboard` | 立即：`set_xkb_config`，重复参数通过 `repeat_info` 通知客户端 |
-| `gestures`、`animation`、`ui`、`osk`、`power`、`rotation`、`lock`、`bindings` | 立即 |
+| `gestures`、`animation`、`ui`、`osk`、`virtual_pad`、`power`、`lock`、`bindings` | 立即 |
+| `rotation` | 立即：`auto`、`orientation`、`locked` 都跟随配置（会覆盖 IPC `rotation-lock` 运行中改的值） |
 | `xwayland` | 重启合成器后生效 |
 | `autostart` | 只在启动时执行 |
 | `debug` | 重启合成器后生效 |
