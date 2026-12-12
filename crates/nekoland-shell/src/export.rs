@@ -401,7 +401,12 @@ fn export_resource_damage(
     }
     if state.osk.is_changed() {
         queue_kind(all_surfaces, redraw, |kind| {
-            matches!(kind, crate::ui::SurfaceKind::Osk)
+            matches!(
+                kind,
+                crate::ui::SurfaceKind::Osk
+                    | crate::ui::SurfaceKind::TopBar
+                    | crate::ui::SurfaceKind::Menu(crate::ui::TopBarMenuKind::Ime)
+            )
         });
         if state.virtual_pad.enabled
             && let Some(output) = state.virtual_pad.active_output

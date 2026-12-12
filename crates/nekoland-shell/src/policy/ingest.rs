@@ -393,6 +393,8 @@ pub fn ingest_fcitx_messages(
         let SystemMsg::Fcitx(message) = message else {
             continue;
         };
+        let ime_changed =
+            |name: &str| osk.current_ime != name || (!name.is_empty() && osk.ime_name.is_empty());
         match message {
             FcitxMsg::ShowRequested => {
                 if osk.text_input_active && !suppress_osk {
@@ -426,10 +428,16 @@ pub fn ingest_fcitx_messages(
                 osk.preedit.clear();
             }
             FcitxMsg::InputMethods { entries, current } => {
-                osk.ime_group = entries.clone();
-                osk.apply_current_ime(current);
+                if osk.ime_group != *entries || ime_changed(current) {
+                    osk.ime_group.clone_from(entries);
+                    osk.apply_current_ime(current);
+                }
             }
-            FcitxMsg::CurrentIme(name) => osk.apply_current_ime(name),
+            FcitxMsg::CurrentIme(name) => {
+                if ime_changed(name) {
+                    osk.apply_current_ime(name);
+                }
+            }
             FcitxMsg::Available(available) => {
                 if osk.fcitx_available != *available {
                     osk.fcitx_available = *available;

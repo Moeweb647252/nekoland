@@ -6049,6 +6049,23 @@ mod tests {
     }
 
     #[test]
+    fn input_method_changes_redraw_the_bar_with_the_keyboard_hidden() {
+        use crate::policy::{FcitxMsg, SystemMsg};
+
+        let (mut shell, output) = output_shell();
+        let mut update = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut update);
+        assert!(!shell.world().resource::<crate::osk::Osk>().visible);
+        let changed = SystemMsg::Fcitx(FcitxMsg::CurrentIme("keyboard-us".to_owned()));
+        shell.send(changed.clone());
+        shell.update(&FrameInput::default(), &mut update);
+        assert_eq!(update.redraw, vec![output]);
+        shell.send(changed);
+        shell.update(&FrameInput::default(), &mut update);
+        assert!(update.redraw.is_empty());
+    }
+
+    #[test]
     fn ui_timers_without_visible_changes_do_not_redraw() {
         let (mut shell, _output) = output_shell();
         let mut out = UpdateOutput::default();
