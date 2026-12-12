@@ -20,6 +20,7 @@ pub enum BatteryState {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BatteryInfo {
     pub present: bool,
+    pub estimated: bool,
     pub percent: f64,
     pub state: BatteryState,
     pub time_to_empty: Option<Duration>,

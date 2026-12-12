@@ -535,7 +535,19 @@ impl Nekoland {
                     .unwrap_or_default();
                 crate::loader::request_app_scan(self, &icon_theme);
             }
-            other => self.shell.send(nekoland_shell::time::TimerFired(other)),
+            other => {
+                if other == nekoland_shell::ops::TimerKey::Clock
+                    && crate::dbus_system::battery_helper().is_some()
+                {
+                    crate::dbus::send(
+                        self,
+                        crate::dbus::DbusRequest::System(
+                            crate::dbus::SystemRequest::RefreshBatteryEstimate,
+                        ),
+                    );
+                }
+                self.shell.send(nekoland_shell::time::TimerFired(other));
+            }
         }
     }
 

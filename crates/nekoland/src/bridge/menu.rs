@@ -191,6 +191,17 @@ fn menu_anchor(
     })
 }
 
+fn battery_status(info: &nekoland_shell::system::BatteryInfo) -> &'static str {
+    use nekoland_shell::system::BatteryState;
+    match info.state {
+        BatteryState::Charging => "充电中",
+        BatteryState::Discharging => "使用电池",
+        BatteryState::Empty => "电量耗尽",
+        BatteryState::Full => "已充满",
+        BatteryState::Unknown => "充电状态未知",
+    }
+}
+
 fn menu_context(state: &mut Nekoland, output: Entity, target: Option<Entity>) -> MenuContext {
     let osk = state
         .shell
@@ -273,14 +284,12 @@ fn menu_context(state: &mut Nekoland, output: Entity, target: Option<Entity>) ->
                     .any(|mapped| *mapped == output)
             }),
         battery_present: system.battery.present,
-        battery_percent: system
-            .battery
-            .present
-            .then_some(system.battery.percent.clamp(0.0, 100.0) as u8),
+        battery_percent: nekoland_ui::BatteryDisplay::from_info(&system.battery)
+            .map(|battery| battery.label()),
         battery_state: system
             .battery
             .present
-            .then(|| format!("{:?}", system.battery.state)),
+            .then(|| battery_status(&system.battery).to_owned()),
         battery_time: system
             .battery
             .time_to_full

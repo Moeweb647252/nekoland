@@ -1144,6 +1144,7 @@ fn dump_system(input: DumpSystemInput<'_>) -> serde_json::Value {
         "system": {
             "battery": {
                 "present": system.battery.present,
+                "estimated": system.battery.estimated,
                 "percent": system.battery.percent,
                 "state": format!("{:?}", system.battery.state),
             },

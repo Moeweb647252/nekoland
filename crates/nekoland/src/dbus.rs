@@ -150,6 +150,7 @@ pub enum SystemRequest {
     PowerOff,
     Reboot,
     RefreshVolume,
+    RefreshBatteryEstimate,
     RefreshNetwork,
     ClaimAccelerometer(bool),
     SetStatusSubscriptions(bool),
@@ -423,9 +424,7 @@ async fn run_system(
         Some(connection) => crate::dbus_system::status_signal_stream(connection).await,
         None => None,
     };
-    if let Some(connection) = &system {
-        crate::dbus_system::refresh_status_services(connection, &events, &mut cache).await;
-    }
+    crate::dbus_system::refresh_status_services(system.as_ref(), &events, &mut cache).await;
     loop {
         let deadline = crate::dbus_system::network_refresh_deadline(&signal_state);
         let incoming = next_system_incoming(&requests, &mut status_stream, deadline).await;
@@ -463,13 +462,18 @@ async fn run_system(
         let DbusRequest::System(request) = request.clone() else {
             continue;
         };
+        if let SystemRequest::RefreshBatteryEstimate = request {
+            crate::dbus_system::refresh_battery_estimate(system.as_ref(), &events, &mut cache)
+                .await;
+            continue;
+        }
         if let SystemRequest::SetStatusSubscriptions(enabled) = request {
             if enabled && status_stream.is_none() {
                 if let Some(connection) = &system {
                     status_stream = crate::dbus_system::status_signal_stream(connection).await;
-                    crate::dbus_system::refresh_status_services(connection, &events, &mut cache)
-                        .await;
                 }
+                crate::dbus_system::refresh_status_services(system.as_ref(), &events, &mut cache)
+                    .await;
             } else if !enabled {
                 // Drop removes the match rules (zbus queues their removal).
                 status_stream = None;

@@ -1,7 +1,10 @@
-//! Material Symbols Rounded assets bundled with the UI crate.
+//! SVG assets bundled with the UI crate.
 
 pub fn svg(name: &str) -> Option<&'static str> {
     Some(match name {
+        "nekoland" => include_str!("../../nekoland/assets/icons/nekoland.svg"),
+        "control_center" => include_str!("../../nekoland/assets/icons/control_center.svg"),
+        "battery_charging" => include_str!("../../nekoland/assets/icons/battery_charging.svg"),
         "keyboard" => include_str!("../../nekoland/assets/icons/keyboard.svg"),
         "wifi" => include_str!("../../nekoland/assets/icons/wifi.svg"),
         "wifi_off" => include_str!("../../nekoland/assets/icons/wifi_off.svg"),

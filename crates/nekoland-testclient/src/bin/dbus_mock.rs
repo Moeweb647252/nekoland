@@ -33,6 +33,7 @@ type ImeInfo = (
 
 #[derive(Debug)]
 struct MockState {
+    battery_present: bool,
     battery_percent: f64,
     battery_state: u32,
     wireless_enabled: bool,
@@ -58,6 +59,7 @@ struct MockState {
 impl Default for MockState {
     fn default() -> Self {
         Self {
+            battery_present: true,
             battery_percent: 73.0,
             battery_state: 2,
             wireless_enabled: true,
@@ -91,7 +93,7 @@ struct UPowerDevice(Shared);
 impl UPowerDevice {
     #[zbus(property)]
     fn is_present(&self) -> bool {
-        true
+        self.0.0.lock().unwrap().battery_present
     }
 
     #[zbus(property)]
@@ -587,6 +589,27 @@ impl Control {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) {
         self.0.0.lock().unwrap().battery_percent = percent;
+        emit_properties(
+            connection,
+            emitter,
+            UPOWER_PATH,
+            "org.freedesktop.UPower.Device",
+        )
+        .await;
+    }
+
+    async fn set_battery_status(
+        &self,
+        present: bool,
+        state: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) {
+        {
+            let mut mock = self.0.0.lock().unwrap();
+            mock.battery_present = present;
+            mock.battery_state = state;
+        }
         emit_properties(
             connection,
             emitter,

@@ -37,7 +37,7 @@ pub struct MenuContext {
     pub current_ime: Option<String>,
     pub touchscreen: bool,
     pub battery_present: bool,
-    pub battery_percent: Option<u8>,
+    pub battery_percent: Option<String>,
     pub battery_state: Option<String>,
     pub battery_time: Option<String>,
     pub wifi: WifiMenuState,
@@ -270,7 +270,7 @@ pub fn menu_model(
         TopBarMenuKind::Battery if context.battery_present => Some(MenuDetail::Battery {
             percent: context
                 .battery_percent
-                .map(|value| format!("{value}%"))
+                .clone()
                 .unwrap_or_else(|| "不可用".to_owned()),
             state: context
                 .battery_state

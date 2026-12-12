@@ -22,8 +22,7 @@ struct TopBarContext {
     network_enabled: bool,
     network_strength: u8,
     network_connected: Option<String>,
-    battery_present: bool,
-    battery_percent: f64,
+    battery: Option<nekoland_ui::BatteryDisplay>,
     osk_item: bool,
     ime_language_zh: bool,
     density: nekoland_shell::ui::Density,
@@ -140,9 +139,7 @@ fn top_bar_input(
             0
         }),
         wifi_connected: ctx.network_connected,
-        battery: ctx
-            .battery_present
-            .then_some(ctx.battery_percent.clamp(0.0, 100.0) as u8),
+        battery: ctx.battery,
         control_center_open: state
             .shell
             .world()
@@ -226,8 +223,7 @@ fn top_bar_context(
         network_enabled: system.is_some_and(|system| system.network.enabled),
         network_strength: system.map_or(0, |system| system.network.strength),
         network_connected: system.and_then(|system| system.network.connected.clone()),
-        battery_present: system.is_some_and(|system| system.battery.present),
-        battery_percent: system.map_or(0.0, |system| system.battery.percent),
+        battery: system.and_then(|system| nekoland_ui::BatteryDisplay::from_info(&system.battery)),
         osk_item: osk.is_none_or(|osk| !osk.focused_has_text_input),
         ime_language_zh: osk.is_some_and(|osk| osk.ime_language.starts_with("zh")),
         density,

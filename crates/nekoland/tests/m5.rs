@@ -2259,7 +2259,8 @@ fn system_keys_adjust_volume_brightness_and_repeat() {
 #[test]
 fn status_bar_uses_bundled_icons_and_updates_clock() {
     let dbus = DbusMock::start().unwrap();
-    let compositor = Compositor::start_with_env(&[], "640x480@60", &dbus.compositor_env()).unwrap();
+    let compositor =
+        Compositor::start_with_env(&[], "640x480@60:touch", &dbus.compositor_env()).unwrap();
     let dump = wait_for_json(&compositor, |dump| {
         dump["ui"].as_array().is_some_and(|nodes| {
             nodes.iter().any(|node| {
@@ -2318,7 +2319,17 @@ fn status_bar_uses_bundled_icons_and_updates_clock() {
     });
     let shot = compositor.runtime_dir().join("status-bar.png");
     compositor.screenshot(Some("headless-1"), &shot).unwrap();
-    let (_, _, pixels) = common::read_png(&shot).unwrap();
+    save_artifact(&shot, "status-bar.png");
+    let (width, _, pixels) = common::read_png(&shot).unwrap();
+    for action in ["system", "osk", "battery", "control-center"] {
+        let node = dump["ui"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["layer"] == "TopBar" && node["action"] == action)
+            .unwrap();
+        assert!(text_pixels(&pixels, width, &node["icon_rect"]), "{node}");
+    }
     assert!(
         pixels
             .as_chunks::<4>()
@@ -2326,6 +2337,86 @@ fn status_bar_uses_bundled_icons_and_updates_clock() {
             .iter()
             .any(|pixel| { pixel[0] > 80 && pixel[1] > 80 && pixel[2] > 80 })
     );
+    control(&dbus.address, &["SetBatteryStatus", "bu", "true", "1"]);
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["battery"]["state"] == "Charging"
+    });
+    compositor.clock_advance(32).unwrap();
+    compositor.screenshot(Some("headless-1"), &shot).unwrap();
+    save_artifact(&shot, "status-bar-charging.png");
+    let (_, _, charging) = common::read_png(&shot).unwrap();
+    let battery = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["action"] == "battery")
+        .unwrap();
+    let bounds = &battery["icon_rect"];
+    let left = bounds["x"].as_u64().unwrap() as usize;
+    let top = bounds["y"].as_u64().unwrap() as usize;
+    let size = bounds["width"].as_u64().unwrap() as usize;
+    assert!(text_pixels(&charging, width, bounds));
+    assert!(
+        (top..top + size).any(|row| {
+            let start = (row * width as usize + left) * 4;
+            let range = start..start + size * 4;
+            pixels[range.clone()] != charging[range]
+        }),
+        "charging did not change the battery icon"
+    );
+}
+
+#[test]
+fn status_bar_estimates_only_when_upower_has_no_battery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dbus = DbusMock::start().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let helper = temp.path().join("battery");
+    let sample = temp.path().join("sample");
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\ntest \"$1\" = -p && cat \"${0%/*}/sample\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&sample, "68\n").unwrap();
+    let mut env = dbus.compositor_env();
+    env.push((
+        "NEKOLAND_BATTERY_HELPER".to_owned(),
+        helper.display().to_string(),
+    ));
+    let compositor = Compositor::start_with_env(&[], "640x480@60", &env).unwrap();
+    let label = |dump: &serde_json::Value, expected: &str| {
+        dump["ui"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["action"] == "battery" && node["text"] == expected)
+    };
+    wait_for_json(&compositor, |dump| label(dump, "73%"));
+    control(&dbus.address, &["SetBatteryStatus", "bu", "false", "0"]);
+    let dump = wait_for_json(&compositor, |dump| label(dump, "≈68%"));
+    assert_eq!(dump["system"]["battery"]["estimated"], true);
+    assert_eq!(dump["system"]["battery"]["state"], "Unknown");
+    let shot = screenshot(&compositor, "battery-estimate.png");
+    save_artifact(&shot, "battery-estimate.png");
+    std::fs::write(&sample, "100\n").unwrap();
+    compositor.clock_advance(60_000).unwrap();
+    wait_for_json(&compositor, |dump| label(dump, "≈100%"));
+    std::fs::write(&sample, "101\n").unwrap();
+    compositor.clock_advance(60_000).unwrap();
+    wait_for_json(&compositor, |dump| {
+        dump["system"]["battery"]["present"] == false
+            && !dump["ui"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["action"] == "battery")
+    });
+    control(&dbus.address, &["SetBatteryStatus", "bu", "true", "2"]);
+    let dump = wait_for_json(&compositor, |dump| label(dump, "73%"));
+    assert_eq!(dump["system"]["battery"]["estimated"], false);
 }
 
 #[test]

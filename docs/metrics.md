@@ -2850,3 +2850,22 @@ accept/read/flush 轮次不算空闲唤醒。
   包含空闲唤醒与熄屏 60 秒测试。Shell 写 API 白名单 13，`relayout()` 与
   `dispatch()` 合计 0，`queue_redraw` 与 `queue_all_outputs()` 合计 33，
   `UiActionMsg` 构造点 1，shell 接收 `&mut World` 的函数 2。
+
+## 2026-12-12 顶栏图标与电量（U1-5、U1-6）
+
+- yunluo 的 UPower `DisplayDevice` 返回 `IsPresent=false`。在用户服务的
+  `battery-helper.conf` 中配置 `NEKOLAND_BATTERY_HELPER=/usr/local/bin/battery`。
+  仅当 UPower 无有效电量时，后台执行配置的绝对路径并传入 `-p`，成功时
+  读取标准输出的 0 至 100 整数。启动、恢复和顶栏整分钟刷新沿用现有调度。
+  两个来源都不可用时隐藏电量。
+- ARM64 dist 版本 `103129ee5389` 已部署。DSI-1 的 2000×1200 截图中能看到
+  猫头、键盘、输入法、信号格、电池、双拨杆和时钟。电压估算显示 `≈73%`，
+  充电状态未知。静置 1.2 秒，`rendered` 保持 32，`skipped` 保持 1，
+  定时器仅剩 `Clock`。截图见 `target/test-artifacts/top-bar-yunluo.png`。
+- 同机独立 headless 会话验证系统菜单、电量菜单、控制中心开关和 OSK 三种
+  模式切换。模拟 UPower 验证充电标记、估算刷新、无效读数隐藏与恢复。
+  更新 `canvas.png` 和 `overview.png`，差异只在顶栏，像素容差保持不变。
+- `cargo fmt --check`、工作区 Clippy 和 659 项测试通过，含熄屏 60 秒测试。
+  Shell 写 API 白名单 13，`relayout()` 与 `dispatch()` 合计 0，
+  `queue_redraw` 与 `queue_all_outputs()` 合计 33，`UiActionMsg` 构造点 1，
+  shell 接收 `&mut World` 的函数 2。

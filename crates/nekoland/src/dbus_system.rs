@@ -49,21 +49,22 @@ const BLUEZ_DEVICE: &str = "org.bluez.Device1";
 const SENSOR: &str = "net.hadess.SensorProxy";
 const SENSOR_PATH: &str = "/net/hadess/SensorProxy";
 const SENSOR_IFACE: &str = "net.hadess.SensorProxy";
-const WPCTL_TIMEOUT: Duration = Duration::from_secs(2);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const NETWORK_DEBOUNCE: Duration = Duration::from_millis(250);
 
-struct WpctlJob {
+struct CommandJob {
+    program: &'static str,
     args: Vec<String>,
     capture_stdout: bool,
-    reply: async_channel::Sender<WpctlReply>,
+    reply: async_channel::Sender<CommandReply>,
 }
 
-struct WpctlReply {
+struct CommandReply {
     success: bool,
     stdout: Vec<u8>,
 }
 
-static WPCTL_QUEUE: OnceLock<mpsc::Sender<WpctlJob>> = OnceLock::new();
+static COMMAND_QUEUE: OnceLock<mpsc::Sender<CommandJob>> = OnceLock::new();
 static BACKLIGHT: OnceLock<Option<(PathBuf, u64)>> = OnceLock::new();
 
 #[derive(Default)]
@@ -112,11 +113,12 @@ pub async fn start(connection: zbus::Connection, events: calloop::channel::Sende
 }
 
 pub async fn refresh_status_services(
-    connection: &zbus::Connection,
+    connection: Option<&zbus::Connection>,
     events: &calloop::channel::Sender<DbusEvent>,
     cache: &mut StatusCache,
 ) {
     refresh_battery(connection, events, cache).await;
+    let Some(connection) = connection else { return };
     send_status(
         cache,
         SystemEvent::Network(full_network_info(connection).await),
@@ -232,7 +234,7 @@ pub async fn handle_status_signal(
                 return;
             };
             if iface == UPOWER_IFACE {
-                refresh_battery(connection, events, cache).await;
+                refresh_battery(Some(connection), events, cache).await;
             } else if iface.starts_with("org.freedesktop.NetworkManager") {
                 signals.network_refresh_at = Some(Instant::now() + NETWORK_DEBOUNCE);
             } else if iface.starts_with("org.bluez") {
@@ -362,7 +364,7 @@ pub async fn handle_system_request(
                 refresh_sensor(connection, events).await;
             }
         }
-        SystemRequest::SetStatusSubscriptions(_) => {}
+        SystemRequest::SetStatusSubscriptions(_) | SystemRequest::RefreshBatteryEstimate => {}
     }
     Ok(())
 }
@@ -398,22 +400,74 @@ async fn set_wifi(
     Ok(())
 }
 
-async fn refresh_battery(
-    connection: &zbus::Connection,
+pub async fn refresh_battery_estimate(
+    connection: Option<&zbus::Connection>,
     events: &calloop::channel::Sender<DbusEvent>,
     cache: &mut StatusCache,
 ) {
-    let Ok(values) = get_all(connection, UPOWER, UPOWER_PATH, UPOWER_IFACE).await else {
-        return;
+    if cache
+        .battery
+        .as_ref()
+        .is_none_or(|info| !info.present || info.estimated)
+    {
+        refresh_battery(connection, events, cache).await;
+    }
+}
+
+async fn refresh_battery(
+    connection: Option<&zbus::Connection>,
+    events: &calloop::channel::Sender<DbusEvent>,
+    cache: &mut StatusCache,
+) {
+    let battery = match connection {
+        Some(connection) => upower_battery(connection).await,
+        None if battery_helper().is_none() => return,
+        None => None,
     };
-    let present = values
-        .get("IsPresent")
-        .and_then(owned::<bool>)
-        .unwrap_or(false);
-    let percent = values
-        .get("Percentage")
-        .and_then(owned::<f64>)
-        .unwrap_or(0.0);
+    let battery = match battery {
+        Some(info) => info,
+        None => estimated_battery().await.unwrap_or_default(),
+    };
+    send_status(cache, SystemEvent::Battery(battery), events);
+}
+
+pub(crate) fn battery_helper() -> Option<&'static str> {
+    static HELPER: OnceLock<Option<String>> = OnceLock::new();
+    HELPER
+        .get_or_init(|| {
+            std::env::var("NEKOLAND_BATTERY_HELPER")
+                .ok()
+                .filter(|program| Path::new(program).is_absolute())
+        })
+        .as_deref()
+}
+
+async fn estimated_battery() -> Option<BatteryInfo> {
+    let reply = run_command(battery_helper()?, &["-p"], true).await?;
+    if !reply.success {
+        return None;
+    }
+    let percent = std::str::from_utf8(&reply.stdout)
+        .ok()?
+        .trim()
+        .parse::<u8>()
+        .ok()?;
+    (percent <= 100).then_some(BatteryInfo {
+        present: true,
+        estimated: true,
+        percent: f64::from(percent),
+        ..Default::default()
+    })
+}
+
+async fn upower_battery(connection: &zbus::Connection) -> Option<BatteryInfo> {
+    let values = get_all(connection, UPOWER, UPOWER_PATH, UPOWER_IFACE)
+        .await
+        .ok()?;
+    let percent = values.get("Percentage").and_then(owned::<f64>)?;
+    if !values.get("IsPresent").and_then(owned::<bool>)? || !(0.0..=100.0).contains(&percent) {
+        return None;
+    }
     let state = match values.get("State").and_then(owned::<u32>).unwrap_or(0) {
         1 | 5 => BatteryState::Charging,
         2 | 6 => BatteryState::Discharging,
@@ -428,14 +482,14 @@ async fn refresh_battery(
             .filter(|seconds| *seconds > 0)
             .map(|seconds| Duration::from_secs(seconds as u64))
     };
-    let battery = BatteryInfo {
-        present,
+    Some(BatteryInfo {
+        present: true,
+        estimated: false,
         percent,
         state,
         time_to_empty: time("TimeToEmpty"),
         time_to_full: time("TimeToFull"),
-    };
-    send_status(cache, SystemEvent::Battery(battery), events);
+    })
 }
 
 async fn refresh_network(
@@ -616,7 +670,8 @@ async fn refresh_bluetooth(
 }
 
 async fn refresh_volume(events: &calloop::channel::Sender<DbusEvent>, cache: &mut StatusCache) {
-    let Some(reply) = wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"], true).await else {
+    let Some(reply) = run_command("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"], true).await
+    else {
         send_status(cache, SystemEvent::Volume(VolumeInfo::default()), events);
         return;
     };
@@ -1093,20 +1148,27 @@ where
 }
 
 async fn run_wpctl(args: &[&str]) -> bool {
-    wpctl(args, false).await.is_some_and(|reply| reply.success)
+    run_command("wpctl", args, false)
+        .await
+        .is_some_and(|reply| reply.success)
 }
 
-async fn wpctl(args: &[&str], capture_stdout: bool) -> Option<WpctlReply> {
+async fn run_command(
+    program: &'static str,
+    args: &[&str],
+    capture_stdout: bool,
+) -> Option<CommandReply> {
     let (reply, response) = async_channel::bounded(1);
-    let queue = WPCTL_QUEUE.get_or_init(|| {
+    let queue = COMMAND_QUEUE.get_or_init(|| {
         let (queue, jobs) = mpsc::channel();
         let _ = std::thread::Builder::new()
-            .name("wpctl".to_owned())
-            .spawn(move || wpctl_worker(jobs));
+            .name("system-command".to_owned())
+            .spawn(move || command_worker(jobs));
         queue
     });
     queue
-        .send(WpctlJob {
+        .send(CommandJob {
+            program,
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             capture_stdout,
             reply,
@@ -1115,9 +1177,10 @@ async fn wpctl(args: &[&str], capture_stdout: bool) -> Option<WpctlReply> {
     response.recv().await.ok()
 }
 
-fn wpctl_worker(jobs: mpsc::Receiver<WpctlJob>) {
+fn command_worker(jobs: mpsc::Receiver<CommandJob>) {
     while let Ok(job) = jobs.recv() {
-        let reply = command_with_timeout("wpctl", &job.args, job.capture_stdout, WPCTL_TIMEOUT);
+        let reply =
+            command_with_timeout(job.program, &job.args, job.capture_stdout, COMMAND_TIMEOUT);
         let _ = job.reply.send_blocking(reply);
     }
 }
@@ -1127,7 +1190,7 @@ fn command_with_timeout(
     args: &[String],
     capture_stdout: bool,
     timeout: Duration,
-) -> WpctlReply {
+) -> CommandReply {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -1139,7 +1202,7 @@ fn command_with_timeout(
         })
         .stderr(Stdio::null());
     let Ok(mut child) = command.spawn() else {
-        return WpctlReply {
+        return CommandReply {
             success: false,
             stdout: Vec::new(),
         };
@@ -1148,7 +1211,7 @@ fn command_with_timeout(
     let stdout = child.stdout.take();
     let (stdout_tx, stdout_rx) = mpsc::channel();
     let stdout_reader = std::thread::Builder::new()
-        .name("wpctl-stdout".to_owned())
+        .name("command-stdout".to_owned())
         .spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut stdout) = stdout {
@@ -1158,7 +1221,7 @@ fn command_with_timeout(
         });
     let (done_tx, done_rx) = mpsc::channel();
     let waiter = std::thread::Builder::new()
-        .name("wpctl-wait".to_owned())
+        .name("command-wait".to_owned())
         .spawn(move || {
             let status = child.wait();
             let _ = done_tx.send(status);
@@ -1179,7 +1242,7 @@ fn command_with_timeout(
         let _ = reader.join();
     }
     let stdout = stdout_rx.recv().unwrap_or_default();
-    WpctlReply { success, stdout }
+    CommandReply { success, stdout }
 }
 
 fn backlight() -> Option<&'static (PathBuf, u64)> {
