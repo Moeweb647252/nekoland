@@ -95,6 +95,12 @@ impl Shell {
                 .resource_mut::<crate::virtual_pad::VirtualPad>();
             pad.apply_config(&config.virtual_pad);
         }
+        app.world_mut()
+            .resource_mut::<crate::components::InputDevices>()
+            .touch_mode = match config.input.touchscreen.mode {
+            nekoland_config::TouchscreenMode::Mixed => crate::components::TouchMode::Mixed,
+            nekoland_config::TouchscreenMode::Touchpad => crate::components::TouchMode::Touchpad,
+        };
         app.finish();
         app.cleanup();
         Self {
@@ -3426,6 +3432,60 @@ mod tests {
                 .world()
                 .resource::<crate::components::Rotation>()
                 .locked
+        );
+    }
+
+    #[test]
+    fn touchscreen_mode_starts_from_config_and_reloads_only_on_change() {
+        let mut config = nekoland_config::Config::default();
+        config.input.touchscreen.mode = nekoland_config::TouchscreenMode::Touchpad;
+        let mut shell = crate::Shell::new(
+            config,
+            crate::osk::OskState::default(),
+            Vec::new(),
+            crate::time::ClockMode::Manual,
+        );
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::components::InputDevices>()
+                .touch_mode,
+            crate::components::TouchMode::Touchpad
+        );
+
+        // The control center switches back to Mixed; a reload that only
+        // changes touchpad_speed must keep that runtime choice.
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::components::InputDevices>()
+            .touch_mode = crate::components::TouchMode::Mixed;
+        let mut out = UpdateOutput::default();
+        let mut config = nekoland_config::Config::default();
+        config.input.touchscreen.mode = nekoland_config::TouchscreenMode::Touchpad;
+        config.input.touchscreen.touchpad_speed = 2.0;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(config.clone()));
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::components::InputDevices>()
+                .touch_mode,
+            crate::components::TouchMode::Mixed,
+            "unchanged mode must not override the control center"
+        );
+
+        // An explicit mode change is followed.
+        config.input.touchscreen.mode = nekoland_config::TouchscreenMode::Mixed;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(config));
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell
+                .world()
+                .resource::<crate::components::InputDevices>()
+                .touch_mode,
+            crate::components::TouchMode::Mixed
         );
     }
 

@@ -358,15 +358,74 @@ pub const CHORD_KEYMAP: [[ChordAction; 8]; 8] = [
     ],
 ];
 
+/// Software touchpad feel: pointer and scroll speed multipliers plus the
+/// acceleration curve (12 §3.2). The VirtualPad reads `[virtual_pad]`; the
+/// whole-screen touchpad mode reads `[input.touchscreen]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchpadTuning {
+    pub pointer_speed: f64,
+    pub scroll_speed: f64,
+    pub accel_profile: nekoland_config::AccelProfile,
+    pub natural_scroll: bool,
+}
+
+impl Default for TouchpadTuning {
+    fn default() -> Self {
+        Self {
+            pointer_speed: 1.0,
+            scroll_speed: 1.0,
+            accel_profile: nekoland_config::AccelProfile::Adaptive,
+            natural_scroll: false,
+        }
+    }
+}
+
+impl From<&nekoland_config::VirtualPadConfig> for TouchpadTuning {
+    fn from(config: &nekoland_config::VirtualPadConfig) -> Self {
+        Self {
+            pointer_speed: config.pointer_speed,
+            scroll_speed: config.scroll_speed,
+            accel_profile: config.accel_profile,
+            natural_scroll: config.natural_scroll,
+        }
+    }
+}
+
+impl TouchpadTuning {
+    pub fn from_touchscreen(config: &nekoland_config::TouchscreenConfig) -> Self {
+        Self {
+            pointer_speed: config.touchpad_speed,
+            scroll_speed: config.touchpad_scroll_speed,
+            accel_profile: config.touchpad_accel_profile,
+            natural_scroll: config.touchpad_natural_scroll,
+        }
+    }
+
+    fn scroll_sign(self) -> f64 {
+        if self.natural_scroll { -1.0 } else { 1.0 }
+    }
+}
+
 /// Compute accelerated pointer delta from raw displacement and sample interval.
-pub fn accelerate_delta(delta: Point, dt: Duration) -> Point {
-    let dt_secs = dt.as_secs_f64().max(0.001);
-    let dist = delta.x.hypot(delta.y);
-    let speed = dist / dt_secs;
-    let t = ((speed - TOUCHPAD_ACCEL_V0) / (TOUCHPAD_ACCEL_V1 - TOUCHPAD_ACCEL_V0)).clamp(0.0, 1.0);
-    let gain = TOUCHPAD_ACCEL_S_MIN
-        + (TOUCHPAD_ACCEL_S_MAX - TOUCHPAD_ACCEL_S_MIN) * t.powf(TOUCHPAD_ACCEL_GAMMA);
+pub fn accelerate_delta_with(delta: Point, dt: Duration, tuning: TouchpadTuning) -> Point {
+    let gain = match tuning.accel_profile {
+        nekoland_config::AccelProfile::Adaptive => {
+            let dt_secs = dt.as_secs_f64().max(0.001);
+            let dist = delta.x.hypot(delta.y);
+            let speed = dist / dt_secs;
+            let t = ((speed - TOUCHPAD_ACCEL_V0) / (TOUCHPAD_ACCEL_V1 - TOUCHPAD_ACCEL_V0))
+                .clamp(0.0, 1.0);
+            TOUCHPAD_ACCEL_S_MIN
+                + (TOUCHPAD_ACCEL_S_MAX - TOUCHPAD_ACCEL_S_MIN) * t.powf(TOUCHPAD_ACCEL_GAMMA)
+        }
+        nekoland_config::AccelProfile::Flat => 1.0,
+    } * tuning.pointer_speed;
     Point::new(delta.x * gain, delta.y * gain)
+}
+
+/// Default-tuning wrapper kept for existing call sites and tests.
+pub fn accelerate_delta(delta: Point, dt: Duration) -> Point {
+    accelerate_delta_with(delta, dt, TouchpadTuning::default())
 }
 
 /// Clockwise angle from North in `[0, 2*PI)` matching the GLSL shader formula.
@@ -454,9 +513,26 @@ pub struct TouchpadState {
     last_tap: Option<LastTap>,
     ring_progress: f32,
     ring_side: Option<TouchpadSide>,
+    tuning: TouchpadTuning,
 }
 
 impl TouchpadState {
+    pub fn set_tuning(&mut self, tuning: TouchpadTuning) {
+        self.tuning = tuning;
+    }
+
+    pub fn with_tuning(tuning: TouchpadTuning) -> Self {
+        Self {
+            tuning,
+            ..Self::default()
+        }
+    }
+
+    fn scroll_delta(&self, delta: Point) -> Point {
+        let scale = TOUCHPAD_SCROLL_SCALE * self.tuning.scroll_speed * self.tuning.scroll_sign();
+        Point::new(delta.x * scale, delta.y * scale)
+    }
+
     pub fn on_down(
         &mut self,
         slot: TouchSlot,
@@ -543,7 +619,7 @@ impl TouchpadState {
                     } else {
                         self.mode = TouchpadMode::Moving;
                     }
-                    let out = accelerate_delta(delta, dt);
+                    let out = accelerate_delta_with(delta, dt, self.tuning);
                     events.push(VirtualPadEvent::PointerMotion {
                         dx: out.x,
                         dy: out.y,
@@ -555,7 +631,7 @@ impl TouchpadState {
                     self.clear_ring();
                     self.last_tap = None;
                     self.mode = TouchpadMode::Moving;
-                    let out = accelerate_delta(delta, dt);
+                    let out = accelerate_delta_with(delta, dt, self.tuning);
                     events.push(VirtualPadEvent::PointerMotion {
                         dx: out.x,
                         dy: out.y,
@@ -564,7 +640,7 @@ impl TouchpadState {
             }
             TouchpadMode::Moving | TouchpadMode::Dragging => {
                 if max_disp >= TOUCHPAD_DEADZONE_DP {
-                    let out = accelerate_delta(delta, dt);
+                    let out = accelerate_delta_with(delta, dt, self.tuning);
                     events.push(VirtualPadEvent::PointerMotion {
                         dx: out.x,
                         dy: out.y,
@@ -576,17 +652,19 @@ impl TouchpadState {
                     self.last_tap = None;
                     self.clear_ring();
                     self.mode = TouchpadMode::Scrolling;
+                    let scroll = self.scroll_delta(delta);
                     events.push(VirtualPadEvent::PointerAxis {
-                        dx: delta.x * 0.5 * TOUCHPAD_SCROLL_SCALE,
-                        dy: delta.y * 0.5 * TOUCHPAD_SCROLL_SCALE,
+                        dx: scroll.x * 0.5,
+                        dy: scroll.y * 0.5,
                     });
                 }
             }
             TouchpadMode::Scrolling => {
                 let count = self.contacts.len().max(1) as f64;
+                let scroll = self.scroll_delta(delta);
                 events.push(VirtualPadEvent::PointerAxis {
-                    dx: (delta.x / count) * TOUCHPAD_SCROLL_SCALE,
-                    dy: (delta.y / count) * TOUCHPAD_SCROLL_SCALE,
+                    dx: scroll.x / count,
+                    dy: scroll.y / count,
                 });
             }
             TouchpadMode::Idle | TouchpadMode::Consumed => {}
@@ -1234,6 +1312,7 @@ impl VirtualPad {
     pub fn apply_config(&mut self, config: &VirtualPadConfig) {
         self.config = config.clone();
         self.enabled = config.enabled;
+        self.touchpad.set_tuning(TouchpadTuning::from(config));
     }
 
     pub fn set_enabled(&mut self, enabled: bool) -> Vec<VirtualPadEvent> {
@@ -1952,6 +2031,92 @@ mod tests {
             .unwrap();
         assert!(up1.events.is_empty());
         assert!(up0.events.is_empty());
+    }
+
+    #[test]
+    fn pointer_speed_scales_motion_linearly() {
+        let base = accelerate_delta(Point::new(10.0, 0.0), ms(20));
+        let doubled = accelerate_delta_with(
+            Point::new(10.0, 0.0),
+            ms(20),
+            TouchpadTuning {
+                pointer_speed: 2.0,
+                ..TouchpadTuning::default()
+            },
+        );
+        assert!((doubled.x - base.x * 2.0).abs() < 1e-9);
+        assert!((doubled.y - base.y * 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn flat_profile_has_constant_gain() {
+        let tuning = TouchpadTuning {
+            accel_profile: nekoland_config::AccelProfile::Flat,
+            pointer_speed: 1.5,
+            ..TouchpadTuning::default()
+        };
+        let slow = accelerate_delta_with(Point::new(1.0, 0.0), ms(20), tuning);
+        let fast = accelerate_delta_with(Point::new(40.0, 0.0), ms(20), tuning);
+        assert!((slow.x - 1.5).abs() < 1e-9);
+        assert!((fast.x - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn scroll_speed_and_natural_scroll_change_the_axis() {
+        let mut pad = enabled_pad();
+        pad.config.scroll_speed = 1.5;
+        pad.config.natural_scroll = true;
+        pad.touchpad.set_tuning(TouchpadTuning::from(&pad.config));
+        let rects = pad.rects(SCREEN, TOP_BAR);
+        let lb = center(rects.left_bottom);
+        pad.on_touch_down(
+            Entity::PLACEHOLDER,
+            TouchSlot(0),
+            lb,
+            SCREEN,
+            TOP_BAR,
+            ms(0),
+        )
+        .unwrap();
+        pad.on_touch_down(
+            Entity::PLACEHOLDER,
+            TouchSlot(1),
+            lb,
+            SCREEN,
+            TOP_BAR,
+            ms(0),
+        )
+        .unwrap();
+        pad.on_touch_motion(
+            TouchSlot(0),
+            Point::new(lb.x, lb.y + 4.0),
+            SCREEN,
+            TOP_BAR,
+            ms(20),
+        )
+        .unwrap();
+        pad.on_touch_motion(
+            TouchSlot(1),
+            Point::new(lb.x, lb.y + 4.0),
+            SCREEN,
+            TOP_BAR,
+            ms(20),
+        )
+        .unwrap();
+        let scroll = pad
+            .on_touch_motion(
+                TouchSlot(0),
+                Point::new(lb.x, lb.y + 12.0),
+                SCREEN,
+                TOP_BAR,
+                ms(40),
+            )
+            .unwrap();
+        // 8 dp * 0.5 * 1.5 with natural scroll reversed.
+        assert_eq!(
+            scroll.events,
+            vec![VirtualPadEvent::PointerAxis { dx: 0.0, dy: -6.0 }]
+        );
     }
 
     #[test]

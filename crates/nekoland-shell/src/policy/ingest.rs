@@ -114,12 +114,16 @@ pub fn ingest_config_messages(
     mut messages: MessageReader<SystemMsg>,
     mut config: ResMut<crate::ShellConfig>,
     mut rotation: ResMut<crate::components::Rotation>,
+    mut devices: ResMut<crate::components::InputDevices>,
     mut virtual_pad: ResMut<crate::virtual_pad::VirtualPad>,
     mut transitions: Query<&mut crate::ui::UiTransition>,
     mut visual_animations: Query<&mut crate::animation::VisualAnimation>,
 ) {
     for message in messages.read() {
         if let SystemMsg::ConfigReloaded(next) = message {
+            // 10 §2: only an explicit change of `[input.touchscreen].mode`
+            // overrides the control-center toggle; other reloads keep it.
+            let previous_mode = config.0.input.touchscreen.mode;
             config.set_if_neq(crate::ShellConfig(next.clone()));
             rotation.set_if_neq(crate::components::Rotation {
                 auto: next.rotation.applies_sensor(),
@@ -127,6 +131,14 @@ pub fn ingest_config_messages(
                 ..*rotation
             });
             virtual_pad.apply_config(&next.virtual_pad);
+            if next.input.touchscreen.mode != previous_mode {
+                devices.touch_mode = match next.input.touchscreen.mode {
+                    nekoland_config::TouchscreenMode::Mixed => crate::components::TouchMode::Mixed,
+                    nekoland_config::TouchscreenMode::Touchpad => {
+                        crate::components::TouchMode::Touchpad
+                    }
+                };
+            }
             let spring = crate::animation::SpringConfig::from_config(&next.animation);
             for mut transition in &mut transitions {
                 transition.set_config(spring);

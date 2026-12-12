@@ -9,7 +9,9 @@ use crate::{
     system::{LockState, Power, PowerState, SessionLock},
     time::FrameClock,
     ui::PointerButton,
-    virtual_pad::{BTN_LEFT, BTN_RIGHT, TouchpadSide, TouchpadState, VirtualPadEvent},
+    virtual_pad::{
+        BTN_LEFT, BTN_RIGHT, TouchpadSide, TouchpadState, TouchpadTuning, VirtualPadEvent,
+    },
 };
 
 use super::{InputCmd, OwnedTouch, PointerGestures};
@@ -17,6 +19,7 @@ use super::{InputCmd, OwnedTouch, PointerGestures};
 pub fn update_screen_touchpad(
     mut touches: MessageReader<OwnedTouch>,
     mut gestures: ResMut<PointerGestures>,
+    config: Res<crate::ShellConfig>,
     devices: Res<InputDevices>,
     clock: Res<FrameClock>,
     outputs: Query<(), With<OutputMode>>,
@@ -26,7 +29,11 @@ pub fn update_screen_touchpad(
     let enabled = devices.touch_mode == TouchMode::Touchpad
         && lock.state == LockState::Unlocked
         && matches!(power.state, PowerState::Active | PowerState::Dimmed);
+    let tuning = TouchpadTuning::from_touchscreen(&config.0.input.touchscreen);
     let screen = &mut gestures.bypass_change_detection().screen_touchpad;
+    if let Some((_, pad)) = screen.as_mut() {
+        pad.set_tuning(tuning);
+    }
     if !enabled && screen.is_none() {
         touches.clear();
         return;
@@ -54,7 +61,7 @@ pub fn update_screen_touchpad(
                 .as_ref()
                 .is_none_or(|(output, pad)| *output != touch.output && !pad.has_active_touch())
         {
-            *screen = Some((touch.output, TouchpadState::default()));
+            *screen = Some((touch.output, TouchpadState::with_tuning(tuning)));
         }
         let Some((output, pad)) = screen
             .as_mut()
