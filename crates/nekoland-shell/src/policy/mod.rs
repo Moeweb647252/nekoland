@@ -89,6 +89,11 @@ pub enum StageCmd {
         output: Entity,
         window: Entity,
     },
+    /// Toggle fullscreen on the focused root window (05 §5).
+    ToggleFullscreen {
+        output: Entity,
+        window: Entity,
+    },
     OpenFromOverview {
         output: Entity,
         window: Entity,
@@ -983,6 +988,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: true,
+                enabled: true,
             },
             crate::components::OutputMode {
                 size_px: crate::geometry::Size::new(800.0, 600.0),

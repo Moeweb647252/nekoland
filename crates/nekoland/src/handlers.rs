@@ -764,6 +764,7 @@ mod tests {
                     model: String::new(),
                     size_mm: (0, 0),
                     internal: false,
+                    enabled: true,
                 },
                 OutputPosition(position),
                 OutputMode {

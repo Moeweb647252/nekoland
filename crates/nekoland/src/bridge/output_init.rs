@@ -136,6 +136,7 @@ fn spawn_output(
             model: format!("{:?}", output.physical_properties().model),
             size_mm: (0, 0),
             internal,
+            enabled: true,
         },
         nekoland_shell::components::OutputMode {
             size_px: ShellSize::new(mode.size.w as f64, mode.size.h as f64),

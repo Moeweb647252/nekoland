@@ -535,6 +535,7 @@ impl Nekoland {
                 model: physical.model,
                 size_mm: (physical.size.w.max(0) as u32, physical.size.h.max(0) as u32),
                 internal,
+                enabled: true,
             },
             nekoland_shell::components::OutputMode {
                 size_px: ShellSize::new(mode.size.w as f64, mode.size.h as f64),

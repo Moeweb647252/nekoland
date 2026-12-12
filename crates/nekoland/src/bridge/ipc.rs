@@ -859,6 +859,7 @@ impl Nekoland {
                     "bottom_edge": config.gestures.bottom_edge,
                     "top_edge": config.gestures.top_edge,
                 },
+                "bindings": config.bindings,
             }),
         );
         object.insert(

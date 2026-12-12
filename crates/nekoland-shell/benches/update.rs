@@ -23,6 +23,7 @@ fn bench_shell() -> (Shell, UpdateOutput) {
             model: "bench".to_owned(),
             size_mm: (0, 0),
             internal: true,
+            enabled: true,
         },
         OutputMode {
             size_px: Size::new(1280.0, 800.0),

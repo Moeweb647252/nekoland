@@ -191,6 +191,8 @@ pub fn ingest_input_messages(
     mut internal_focus: ResMut<crate::system::InternalFocus>,
     mut osk: ResMut<crate::osk::Osk>,
     mut stage_cmds: MessageWriter<StageCmd>,
+    mut key_actions: MessageWriter<super::KeyAction>,
+    config: Res<crate::ShellConfig>,
     outputs: Query<Entity, With<crate::components::OutputStage>>,
 ) {
     for message in messages.read() {
@@ -203,19 +205,37 @@ pub fn ingest_input_messages(
             SystemMsg::SuperReleased => {
                 if input.super_pressed && !input.super_used {
                     input.super_taps = input.super_taps.saturating_add(1);
-                    super::ui_input::set_launchpad(
-                        true,
-                        InputKind::Keyboard,
-                        &mut control,
-                        &mut notification,
-                        &mut top_bar,
-                        &mut launchpad,
-                        &mut window_list,
-                        &mut internal_focus,
-                        &mut osk,
-                    );
-                    for output in &outputs {
-                        stage_cmds.write(StageCmd::ExitOverview { output });
+                    // 05 §5: a bare Super (or Logo) tap dispatches whatever
+                    // `[bindings]` maps it to; "none" leaves it unbound.
+                    let action = config
+                        .0
+                        .bindings
+                        .get("Super")
+                        .or_else(|| config.0.bindings.get("Logo"))
+                        .cloned();
+                    match action {
+                        Some(nekoland_config::BindingAction::Builtin(
+                            nekoland_config::BuiltinBinding::Launchpad,
+                        )) => {
+                            super::ui_input::set_launchpad(
+                                true,
+                                InputKind::Keyboard,
+                                &mut control,
+                                &mut notification,
+                                &mut top_bar,
+                                &mut launchpad,
+                                &mut window_list,
+                                &mut internal_focus,
+                                &mut osk,
+                            );
+                            for output in &outputs {
+                                stage_cmds.write(StageCmd::ExitOverview { output });
+                            }
+                        }
+                        Some(action) => {
+                            key_actions.write(super::KeyAction(action));
+                        }
+                        None => {}
                     }
                 }
                 input.super_pressed = false;

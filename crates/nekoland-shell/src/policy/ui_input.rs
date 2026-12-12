@@ -1147,6 +1147,65 @@ pub(crate) fn toggle_launchpad(
     }
 }
 
+/// Keyboard-driven control-center toggle reusing the same state changes as
+/// `UiAction::ToggleControlCenter` (05 §5).
+pub(crate) fn toggle_control_center(
+    opened_by: InputKind,
+    control: &mut ResMut<ControlCenter>,
+    notification_panel: &mut ResMut<NotificationPanel>,
+    menu: &mut TopBarMenu,
+    internal_focus: &mut InternalFocus,
+    osk: &mut crate::osk::Osk,
+    ops: &mut crate::ops::PendingOps,
+) {
+    let open = !control.open;
+    control.set_if_neq(ControlCenter {
+        open,
+        opened_by: if open { opened_by } else { control.opened_by },
+        focus: if open { 0 } else { control.focus },
+        focus_visible: open && opened_by == InputKind::Keyboard,
+        ..**control
+    });
+    if open {
+        menu.close();
+        notification_panel.set_if_neq(NotificationPanel {
+            open: false,
+            ..notification_panel.clone()
+        });
+        ops.push(crate::ops::Op::Dbus(
+            crate::ops::DbusRequest::RefreshNetwork,
+        ));
+    } else {
+        clear_internal_text_focus(internal_focus, osk);
+    }
+}
+
+/// Keyboard-driven notification-center toggle (05 §5).
+pub(crate) fn toggle_notification_center(
+    opened_by: InputKind,
+    control: &mut ResMut<ControlCenter>,
+    notification_panel: &mut ResMut<NotificationPanel>,
+    menu: &mut TopBarMenu,
+) {
+    if notification_panel.open {
+        notification_panel.set_if_neq(NotificationPanel {
+            open: false,
+            ..notification_panel.clone()
+        });
+        return;
+    }
+    notification_panel.set_if_neq(NotificationPanel {
+        open: true,
+        opened_by,
+        ..notification_panel.clone()
+    });
+    control.set_if_neq(ControlCenter {
+        open: false,
+        ..**control
+    });
+    menu.close();
+}
+
 pub(crate) fn set_launchpad(
     open: bool,
     opened_by: InputKind,

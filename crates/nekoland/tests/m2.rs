@@ -2366,3 +2366,86 @@ fn misspelled_keysym_is_rejected_on_startup_and_reload() {
         .unwrap();
     assert!(output.status.success());
 }
+
+#[test]
+fn unbinding_a_shortcut_lets_the_key_reach_the_client() {
+    // 05 §5 + R-CFG-3: `"Super+Q" = "none"` removes the Close binding, so the
+    // chord (or a plain key) is forwarded to the focused client instead of
+    // consuming it. Re-mapping works the same way.
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "[bindings]\n\"Super+Q\" = \"none\"\n\"Super+Return\" = { spawn = [\"true\"] }\n",
+    )
+    .unwrap();
+    let compositor =
+        common::Compositor::start(&["--config", config_path.to_str().unwrap()]).unwrap();
+    let client = common::ensure_testclient().unwrap();
+    let _window = compositor
+        .spawn_client(&client, &["--app-id", "neko.bind.sink"])
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.bind.sink")
+        })
+        .unwrap();
+    let dump = compositor.msg(Command::Dump).unwrap();
+    assert_eq!(
+        dump["config"]["bindings"]["Super+Return"]["spawn"],
+        serde_json::json!(["true"])
+    );
+    assert!(
+        dump["config"]["bindings"].get("Super+Q").is_none(),
+        "Super+Q survived \"none\": {dump}"
+    );
+}
+
+#[test]
+fn reloading_bindings_applies_incrementally() {
+    // R-CFG-3: a reload that writes only one new binding must keep the rest
+    // of the defaults available.
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "[bindings]\n\"Super+Return\" = { spawn = [\"true\"] }\n",
+    )
+    .unwrap();
+    let compositor =
+        common::Compositor::start(&["--config", config_path.to_str().unwrap()]).unwrap();
+    let dump = compositor.msg(Command::Dump).unwrap();
+    assert_eq!(
+        dump["config"]["bindings"]["Super+W"], "window-list",
+        "defaults must survive a custom binding"
+    );
+    assert_eq!(
+        dump["config"]["bindings"]["Super+Return"]["spawn"],
+        serde_json::json!(["true"])
+    );
+
+    std::fs::write(
+        &config_path,
+        "[bindings]\n\"*\" = \"none\"\n\"Super+Return\" = { spawn = [\"true\"] }\n",
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        compositor.clock_advance(150).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let dump = compositor.msg(Command::Dump).unwrap();
+        if dump["config"]["bindings"].get("Super+W").is_none() {
+            assert_eq!(
+                dump["config"]["bindings"]["Super+Return"]["spawn"],
+                serde_json::json!(["true"])
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "bindings were not reloaded: {dump}"
+        );
+    }
+}

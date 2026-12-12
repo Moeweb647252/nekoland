@@ -104,6 +104,7 @@ mod tests {
                     model: String::new(),
                     size_mm: (0, 0),
                     internal,
+                    enabled: true,
                 },
                 OutputMode {
                     size_px: Size::new(800.0, 600.0),

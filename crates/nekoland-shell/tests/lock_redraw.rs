@@ -19,6 +19,7 @@ fn make_shell() -> (Shell, bevy_ecs::entity::Entity, bevy_ecs::entity::Entity) {
             model: String::new(),
             size_mm: (0, 0),
             internal: true,
+            enabled: true,
         },
         OutputMode {
             size_px: Size::new(800.0, 600.0),

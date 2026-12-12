@@ -464,6 +464,7 @@ mod tests {
                     model: String::new(),
                     size_mm: (0, 0),
                     internal: true,
+                    enabled: true,
                 },
                 OutputMode {
                     size_px: crate::geometry::Size::new(800.0, 600.0),
@@ -527,6 +528,7 @@ mod tests {
                     model: String::new(),
                     size_mm: (0, 0),
                     internal: true,
+                    enabled: true,
                 },
                 OutputMode {
                     size_px: crate::geometry::Size::new(800.0, 600.0),

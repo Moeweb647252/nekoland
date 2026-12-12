@@ -157,6 +157,8 @@ pub enum Op {
         output: Entity,
         path: String,
     },
+    /// Show a neutral system prompt through the notification banner (07 §8).
+    SystemPrompt(String),
     OpenPath(std::path::PathBuf),
     SaveLaunchpadState {
         order: Vec<String>,

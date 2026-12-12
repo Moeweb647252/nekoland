@@ -5,7 +5,7 @@ use bevy_ecs::prelude::*;
 use crate::{
     components::{
         CanvasRect, CanvasViewport, OnOutput, OutputStage, ParentWindow, SizeHints, SnapPreview,
-        Stacking, TargetRect, TargetStates, WorkArea,
+        Stacking, TargetRect, TargetStates, WantsFullscreen, WorkArea,
     },
     geometry::Point,
     stage::{Side, StageMode},
@@ -19,7 +19,12 @@ pub fn apply_stage_commands(
     mut viewports: Query<&mut CanvasViewport>,
     mut stacking: Query<(Entity, &mut Stacking)>,
     windows: Query<
-        (Entity, Option<&OnOutput>, Option<&ParentWindow>),
+        (
+            Entity,
+            Option<&OnOutput>,
+            Option<&ParentWindow>,
+            Option<&crate::components::WantsFullscreen>,
+        ),
         (
             With<crate::components::Window>,
             Without<bevy_ecs::resource::IsResource>,
@@ -87,7 +92,12 @@ fn apply_stage_command(
     viewports: &mut Query<&mut CanvasViewport>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
     windows: &Query<
-        (Entity, Option<&OnOutput>, Option<&ParentWindow>),
+        (
+            Entity,
+            Option<&OnOutput>,
+            Option<&ParentWindow>,
+            Option<&crate::components::WantsFullscreen>,
+        ),
         (
             With<crate::components::Window>,
             Without<bevy_ecs::resource::IsResource>,
@@ -124,14 +134,17 @@ fn apply_stage_command(
         | StageCmd::Maximize { .. }
         | StageCmd::Restore { .. }
         | StageCmd::ToggleMaximize { .. }
+        | StageCmd::ToggleFullscreen { .. }
         | StageCmd::OpenFromOverview { .. } => {
             apply_stage_layout_command(
                 command,
                 stages,
                 stacking,
+                windows,
                 window_list,
                 transaction,
                 animate,
+                commands,
             );
         }
         StageCmd::SwitcherSelect { output, window } => {
@@ -203,9 +216,22 @@ fn apply_stage_layout_command(
     command: &StageCmd,
     stages: &mut Query<&mut OutputStage>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
+    windows: &Query<
+        (
+            Entity,
+            Option<&OnOutput>,
+            Option<&ParentWindow>,
+            Option<&WantsFullscreen>,
+        ),
+        (
+            With<crate::components::Window>,
+            Without<bevy_ecs::resource::IsResource>,
+        ),
+    >,
     window_list: &mut crate::components::WindowListState,
     transaction: &mut crate::ops::PendingTransaction,
     animate: &mut MessageWriter<super::AnimateForeground>,
+    commands: &mut Commands,
 ) {
     match command {
         StageCmd::SetSplitRatio { output, ratio } => {
@@ -260,6 +286,9 @@ fn apply_stage_layout_command(
                     stage.0.maximize(*window);
                 }
             }
+        }
+        StageCmd::ToggleFullscreen { output, window } => {
+            apply_toggle_fullscreen(*output, *window, stages, stacking, windows, commands);
         }
         StageCmd::OpenFromOverview { output, window } => {
             raise_window(*window, stacking);
@@ -534,7 +563,12 @@ fn move_to_output(
     stages: &mut Query<&mut OutputStage>,
     stacking: &mut Query<(Entity, &mut Stacking)>,
     windows: &Query<
-        (Entity, Option<&OnOutput>, Option<&ParentWindow>),
+        (
+            Entity,
+            Option<&OnOutput>,
+            Option<&ParentWindow>,
+            Option<&crate::components::WantsFullscreen>,
+        ),
         (
             With<crate::components::Window>,
             Without<bevy_ecs::resource::IsResource>,
@@ -547,7 +581,7 @@ fn move_to_output(
     while let Some(parent) = frontier.pop() {
         let children: Vec<Entity> = windows
             .iter()
-            .filter_map(|(entity, _, candidate)| {
+            .filter_map(|(entity, _, candidate, _)| {
                 (candidate.is_some_and(|candidate| candidate.0 == parent)
                     && !tree.contains(&entity))
                 .then_some(entity)
@@ -561,7 +595,7 @@ fn move_to_output(
     let previous = windows
         .get(window)
         .ok()
-        .and_then(|(_, output, _)| output.map(|output| output.0));
+        .and_then(|(_, output, _, _)| output.map(|output| output.0));
     for entity in &tree {
         commands.entity(*entity).insert(OnOutput(output));
     }
@@ -583,6 +617,53 @@ fn move_to_output(
 #[allow(dead_code)]
 fn _side_to_focus(side: Side) -> Option<Side> {
     Some(side)
+}
+
+fn apply_toggle_fullscreen(
+    output: Entity,
+    window: Entity,
+    stages: &mut Query<&mut OutputStage>,
+    stacking: &mut Query<(Entity, &mut Stacking)>,
+    windows: &Query<
+        (
+            Entity,
+            Option<&OnOutput>,
+            Option<&ParentWindow>,
+            Option<&WantsFullscreen>,
+        ),
+        (
+            With<crate::components::Window>,
+            Without<bevy_ecs::resource::IsResource>,
+        ),
+    >,
+    commands: &mut Commands,
+) {
+    // 05 §5: Canvas enters Single first; Split ignores the binding.
+    raise_window(window, stacking);
+    let mut can_fullscreen = false;
+    if let Ok(mut stage) = stages.get_mut(output) {
+        if matches!(stage.0.mode, StageMode::Canvas) {
+            stage.0.maximize(window);
+        }
+        if matches!(stage.0.mode, StageMode::Single(current) if current == window) {
+            can_fullscreen = true;
+        }
+    }
+    if !can_fullscreen {
+        return;
+    }
+    let Ok((entity, _, _, wants)) = windows.get(window) else {
+        return;
+    };
+    if wants.is_some() {
+        commands
+            .entity(entity)
+            .remove::<crate::components::WantsFullscreen>();
+    } else {
+        commands
+            .entity(entity)
+            .insert(crate::components::WantsFullscreen(true));
+    }
 }
 
 /// Keeps the projection used by rendering/configure in sync with the stage.

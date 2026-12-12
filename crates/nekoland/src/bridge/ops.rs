@@ -179,6 +179,9 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
                     tracing::warn!(%error, "screenshot failed");
                 }
             }
+            nekoland_shell::ops::Op::SystemPrompt(text) => {
+                crate::bridge::show_system_prompt(state, &text);
+            }
             nekoland_shell::ops::Op::OpenPath(path) => {
                 let directory = path.parent().unwrap_or(&path);
                 let args = vec![directory.to_string_lossy().into_owned()];

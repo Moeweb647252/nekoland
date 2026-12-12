@@ -162,6 +162,7 @@ mod tests {
                     model: String::new(),
                     size_mm: (0, 0),
                     internal: true,
+                    enabled: true,
                 },
                 OutputStage(Stage::new()),
             ))

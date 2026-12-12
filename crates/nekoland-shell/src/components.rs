@@ -43,6 +43,8 @@ pub struct OutputInfo {
     pub model: String,
     pub size_mm: (u32, u32),
     pub internal: bool,
+    /// Whether `[output.*].enabled` left this output active (10 §1).
+    pub enabled: bool,
 }
 
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -1546,6 +1546,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: true,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -1585,6 +1586,7 @@ mod tests {
         let output = shell.spawn_output(
             OutputInfo {
                 name: "internal".to_owned(),
+                enabled: true,
                 make: String::new(),
                 model: String::new(),
                 size_mm: (0, 0),
@@ -1684,6 +1686,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: true,
+                enabled: true,
             },
             OutputMode {
                 size_px: size,
@@ -2659,6 +2662,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: false,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -2722,6 +2726,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: false,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -2801,6 +2806,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: false,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -2891,6 +2897,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: false,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -3486,6 +3493,126 @@ mod tests {
                 .resource::<crate::components::InputDevices>()
                 .touch_mode,
             crate::components::TouchMode::Mixed
+        );
+    }
+
+    #[test]
+    fn super_tap_follows_the_configured_binding() {
+        let (mut shell, output) = output_shell();
+        let world = shell.app.world_mut();
+        let mut config = world.resource::<crate::ShellConfig>().0.clone();
+        // Unbind: a bare Super tap must do nothing.
+        config
+            .bindings
+            .insert("Super".to_owned(), nekoland_config::BindingAction::None);
+        world.insert_resource(crate::ShellConfig(config));
+        shell.send(crate::policy::SystemMsg::SuperPressed);
+        shell.send(crate::policy::SystemMsg::SuperReleased);
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            !shell.world().resource::<crate::apps::Launchpad>().open,
+            "unbound Super opened the Launchpad"
+        );
+
+        // Remap to `window-list`: the tap opens the overview.
+        let mut config = shell.world().resource::<crate::ShellConfig>().0.clone();
+        config.bindings.insert(
+            "Super".to_owned(),
+            nekoland_config::BuiltinBinding::WindowList.into(),
+        );
+        shell
+            .app
+            .world_mut()
+            .insert_resource(crate::ShellConfig(config));
+        shell.send(crate::policy::SystemMsg::SuperPressed);
+        shell.send(crate::policy::SystemMsg::SuperReleased);
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell
+                .world()
+                .get::<crate::components::OutputStage>(output)
+                .unwrap()
+                .0
+                .mode
+                .kind(),
+            crate::stage::StageKind::Overview
+        );
+    }
+
+    #[test]
+    fn spawn_binding_requests_a_detached_command() {
+        let mut shell = shell();
+        shell.send(crate::policy::KeyAction(
+            nekoland_config::BindingAction::Spawn(vec!["foot".to_owned()]),
+        ));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.ops.iter().any(|op| matches!(
+                op,
+                crate::ops::Op::Spawn(crate::ops::SpawnRequest::Command { argv, .. })
+                    if argv == &vec!["foot".to_owned()]
+            )),
+            "spawn binding produced no Spawn op: {:?}",
+            out.ops
+        );
+    }
+
+    #[test]
+    fn toggle_and_media_bindings_reach_their_channels() {
+        let mut shell = shell();
+        let mut out = UpdateOutput::default();
+        shell.send(crate::policy::KeyAction(
+            nekoland_config::BuiltinBinding::ToggleOsk.into(),
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell.world().resource::<crate::osk::Osk>().visible,
+            "toggle-osk did not show the OSK"
+        );
+
+        shell.send(crate::policy::KeyAction(
+            nekoland_config::BuiltinBinding::ToggleVirtualPad.into(),
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::virtual_pad::VirtualPad>()
+                .enabled,
+            "toggle-virtual-pad did not enable the pad"
+        );
+
+        // Volume steps use [power].volume_step, not a hard-coded 0.05.
+        let mut config = nekoland_config::Config::default();
+        config.power.volume_step = 0.1;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(config));
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::KeyAction(
+            nekoland_config::BuiltinBinding::VolumeUp.into(),
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.ops.iter().any(|op| matches!(
+                op,
+                crate::ops::Op::Dbus(crate::ops::DbusRequest::SetVolume(volume))
+                    if (volume - 0.1).abs() < 1e-6
+            )),
+            "volume-up must step by 0.1: {:?}",
+            out.ops
+        );
+
+        shell.send(crate::policy::KeyAction(
+            nekoland_config::BuiltinBinding::ToggleRotationLock.into(),
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::components::Rotation>()
+                .locked,
+            "toggle-rotation-lock did not lock rotation"
         );
     }
 
@@ -4457,6 +4584,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: true,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -4648,6 +4776,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: true,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -4755,6 +4884,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: true,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -4871,6 +5001,7 @@ mod tests {
             model: String::new(),
             size_mm: (0, 0),
             internal: false,
+            enabled: true,
         };
         let mode = OutputMode {
             size_px: Size::new(800.0, 600.0),
@@ -4926,6 +5057,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: false,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(800.0, 600.0),
@@ -6400,6 +6532,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: false,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(640.0, 480.0),
@@ -6453,6 +6586,7 @@ mod tests {
                 model: String::new(),
                 size_mm: (0, 0),
                 internal: false,
+                enabled: true,
             },
             OutputMode {
                 size_px: Size::new(640.0, 480.0),

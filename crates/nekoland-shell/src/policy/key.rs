@@ -1,36 +1,79 @@
 //! Input-stage handling for configured keyboard bindings (02 §4.1).
 
 use bevy_ecs::prelude::*;
+use bevy_ecs::system::SystemParam;
 use nekoland_config::{BindingAction, BuiltinBinding};
 
 use crate::{
     components::{OnOutput, OutputMode, OutputStage},
     focus::{FocusTarget, KeyboardFocus},
     geometry::Point,
-    ops::Op,
+    ops::{Op, SpawnRequest},
     stage::Side,
     ui::InputKind,
 };
 
-use super::{InputCmd, KeyAction, StageCmd};
+use super::{InputCmd, KeyAction, OskCmd, StageCmd, SystemCmd, VirtualPadCmd};
+
+#[derive(SystemParam)]
+pub struct KeyWriters<'w> {
+    stage: MessageWriter<'w, StageCmd>,
+    input: MessageWriter<'w, InputCmd>,
+    system: MessageWriter<'w, SystemCmd>,
+    osk: MessageWriter<'w, OskCmd>,
+    virtual_pad: MessageWriter<'w, VirtualPadCmd>,
+}
+
+#[derive(SystemParam)]
+pub struct KeyUiState<'w> {
+    focus: Res<'w, KeyboardFocus>,
+    active: Res<'w, crate::components::ActiveOutput>,
+    status: Res<'w, crate::system::SystemStatus>,
+    config: Res<'w, crate::ShellConfig>,
+    rotation: ResMut<'w, crate::components::Rotation>,
+    devices: ResMut<'w, crate::components::InputDevices>,
+    control: ResMut<'w, crate::ControlCenter>,
+    notification_panel: ResMut<'w, crate::system::NotificationPanel>,
+    menu: ResMut<'w, crate::ui::TopBarMenu>,
+    launchpad: ResMut<'w, crate::apps::Launchpad>,
+    window_list: ResMut<'w, crate::components::WindowListState>,
+    internal_focus: ResMut<'w, crate::system::InternalFocus>,
+    osk: ResMut<'w, crate::osk::Osk>,
+    ops: ResMut<'w, crate::ops::PendingOps>,
+}
 
 pub fn handle_key_actions(
     mut actions: MessageReader<KeyAction>,
-    focus: Res<KeyboardFocus>,
-    active: Res<crate::components::ActiveOutput>,
+    ui: KeyUiState,
+    writers: KeyWriters,
     windows: Query<&OnOutput>,
     modes: Query<&OutputMode>,
     stages: Query<&OutputStage>,
-    mut stage_cmds: MessageWriter<StageCmd>,
-    mut input_cmds: MessageWriter<InputCmd>,
-    mut control: ResMut<crate::ControlCenter>,
-    mut notification_panel: ResMut<crate::system::NotificationPanel>,
-    mut menu: ResMut<crate::ui::TopBarMenu>,
-    mut launchpad: ResMut<crate::apps::Launchpad>,
-    mut window_list: ResMut<crate::components::WindowListState>,
-    mut internal_focus: ResMut<crate::system::InternalFocus>,
-    mut osk: ResMut<crate::osk::Osk>,
+    outputs: Query<(Entity, &crate::components::OutputInfo)>,
 ) {
+    let KeyUiState {
+        focus,
+        active,
+        status,
+        config,
+        mut rotation,
+        mut devices,
+        mut control,
+        mut notification_panel,
+        mut menu,
+        mut launchpad,
+        mut window_list,
+        mut internal_focus,
+        mut osk,
+        mut ops,
+    } = ui;
+    let KeyWriters {
+        stage: mut stage_cmds,
+        input: mut input_cmds,
+        system: mut system_cmds,
+        osk: mut osk_cmds,
+        virtual_pad: mut virtual_pad_cmds,
+    } = writers;
     for KeyAction(action) in actions.read() {
         let focused = focused_window(&focus);
         let output = focused
@@ -38,97 +81,297 @@ pub fn handle_key_actions(
             .or(active.0)
             .unwrap_or(Entity::PLACEHOLDER);
         let BindingAction::Builtin(action) = action else {
+            if let BindingAction::Spawn(argv) = action {
+                // 05 §5: `spawn` goes through the same activation path as
+                // Launchpad app launches.
+                ops.push(Op::Spawn(SpawnRequest::Command {
+                    argv: argv.clone(),
+                    activation_token: None,
+                }));
+            }
             continue;
         };
-        match *action {
-            BuiltinBinding::Launchpad => toggle_launchpad(
-                InputKind::Keyboard,
-                &mut control,
-                &mut notification_panel,
-                &mut menu,
-                &mut launchpad,
-                &mut window_list,
-                &mut stage_cmds,
-                output,
-                &mut internal_focus,
-                &mut osk,
-            ),
-            BuiltinBinding::WindowList => {
-                let overview = stages
-                    .get(output)
-                    .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
-                if overview {
-                    stage_cmds.write(StageCmd::ExitOverview { output });
-                } else {
-                    stage_cmds.write(StageCmd::ShowOverview { output });
-                }
-            }
-            BuiltinBinding::Close => {
-                if let Some(window) = focused {
-                    input_cmds.write(InputCmd::Op(Op::CloseWindow(window)));
-                }
-            }
-            BuiltinBinding::Maximize => {
-                if let Some(window) = focused {
-                    stage_cmds.write(StageCmd::Maximize { output, window });
-                }
-            }
-            BuiltinBinding::Restore => {
-                if let Some(window) = focused {
-                    stage_cmds.write(StageCmd::Restore { output, window });
-                }
-            }
-            BuiltinBinding::SnapLeft | BuiltinBinding::SnapRight => {
-                if let Some(window) = focused {
-                    stage_cmds.write(StageCmd::Snap {
-                        output,
-                        window,
-                        side: if matches!(action, BuiltinBinding::SnapLeft) {
-                            Side::First
-                        } else {
-                            Side::Second
-                        },
-                    });
-                }
-            }
-            BuiltinBinding::Center => {
-                if let Some(window) = focused {
-                    stage_cmds.write(StageCmd::CenterWindow { output, window });
-                }
-            }
-            BuiltinBinding::PanLeft
-            | BuiltinBinding::PanRight
-            | BuiltinBinding::PanUp
-            | BuiltinBinding::PanDown => {
-                let Some(size) = modes.get(output).ok().map(|mode| mode.logical_size()) else {
-                    continue;
-                };
-                let delta = match action {
-                    BuiltinBinding::PanLeft => Point::new(size.width, 0.0),
-                    BuiltinBinding::PanRight => Point::new(-size.width, 0.0),
-                    BuiltinBinding::PanUp => Point::new(0.0, size.height),
-                    BuiltinBinding::PanDown => Point::new(0.0, -size.height),
-                    _ => Point::ZERO,
-                };
-                stage_cmds.write(StageCmd::PanCanvas { output, delta });
-            }
-            BuiltinBinding::Switcher => {}
-            BuiltinBinding::Fullscreen
-            | BuiltinBinding::Lock
-            | BuiltinBinding::ToggleOsk
-            | BuiltinBinding::ToggleVirtualPad
-            | BuiltinBinding::ToggleTouchMode
-            | BuiltinBinding::ToggleRotationLock
-            | BuiltinBinding::ControlCenter
-            | BuiltinBinding::NotificationCenter
-            | BuiltinBinding::MoveToNextOutput
-            | BuiltinBinding::VolumeUp
-            | BuiltinBinding::VolumeDown
-            | BuiltinBinding::Mute
-            | BuiltinBinding::BrightnessUp
-            | BuiltinBinding::BrightnessDown => {} // C-13 lands these.
-        }
+        dispatch_binding(
+            action,
+            focused,
+            output,
+            &windows,
+            &modes,
+            &stages,
+            &outputs,
+            &mut BindingTargets {
+                status: &status,
+                config: &config,
+                rotation: &mut rotation,
+                devices: &mut devices,
+                control: &mut control,
+                notification_panel: &mut notification_panel,
+                menu: &mut menu,
+                launchpad: &mut launchpad,
+                window_list: &mut window_list,
+                internal_focus: &mut internal_focus,
+                osk: &mut osk,
+                ops: &mut ops,
+                stage_cmds: &mut stage_cmds,
+                input_cmds: &mut input_cmds,
+                system_cmds: &mut system_cmds,
+                osk_cmds: &mut osk_cmds,
+                virtual_pad_cmds: &mut virtual_pad_cmds,
+            },
+        );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+struct BindingTargets<'a, 'w> {
+    status: &'a crate::system::SystemStatus,
+    config: &'a crate::ShellConfig,
+    rotation: &'a mut crate::components::Rotation,
+    devices: &'a mut crate::components::InputDevices,
+    control: &'a mut ResMut<'w, crate::ControlCenter>,
+    notification_panel: &'a mut ResMut<'w, crate::system::NotificationPanel>,
+    menu: &'a mut crate::ui::TopBarMenu,
+    launchpad: &'a mut crate::apps::Launchpad,
+    window_list: &'a mut crate::components::WindowListState,
+    internal_focus: &'a mut crate::system::InternalFocus,
+    osk: &'a mut crate::osk::Osk,
+    ops: &'a mut crate::ops::PendingOps,
+    stage_cmds: &'a mut MessageWriter<'w, StageCmd>,
+    input_cmds: &'a mut MessageWriter<'w, InputCmd>,
+    system_cmds: &'a mut MessageWriter<'w, SystemCmd>,
+    osk_cmds: &'a mut MessageWriter<'w, OskCmd>,
+    virtual_pad_cmds: &'a mut MessageWriter<'w, VirtualPadCmd>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_binding(
+    action: &BuiltinBinding,
+    focused: Option<Entity>,
+    output: Entity,
+    _windows: &Query<&OnOutput>,
+    modes: &Query<&OutputMode>,
+    stages: &Query<&OutputStage>,
+    outputs: &Query<(Entity, &crate::components::OutputInfo)>,
+    t: &mut BindingTargets<'_, '_>,
+) {
+    match action {
+        BuiltinBinding::Launchpad => toggle_launchpad(
+            InputKind::Keyboard,
+            t.control,
+            t.notification_panel,
+            t.menu,
+            t.launchpad,
+            t.window_list,
+            t.stage_cmds,
+            output,
+            t.internal_focus,
+            t.osk,
+        ),
+        BuiltinBinding::WindowList => {
+            let overview = stages
+                .get(output)
+                .is_ok_and(|stage| stage.0.mode.kind() == crate::stage::StageKind::Overview);
+            if overview {
+                t.stage_cmds.write(StageCmd::ExitOverview { output });
+            } else {
+                t.stage_cmds.write(StageCmd::ShowOverview { output });
+            }
+        }
+        BuiltinBinding::Close => {
+            if let Some(window) = focused {
+                t.input_cmds.write(InputCmd::Op(Op::CloseWindow(window)));
+            }
+        }
+        BuiltinBinding::Maximize
+        | BuiltinBinding::Restore
+        | BuiltinBinding::Fullscreen
+        | BuiltinBinding::SnapLeft
+        | BuiltinBinding::SnapRight
+        | BuiltinBinding::Center => dispatch_window_binding(action, focused, output, t),
+        BuiltinBinding::PanLeft
+        | BuiltinBinding::PanRight
+        | BuiltinBinding::PanUp
+        | BuiltinBinding::PanDown => {
+            let Some(size) = modes.get(output).ok().map(|mode| mode.logical_size()) else {
+                return;
+            };
+            let delta = match action {
+                BuiltinBinding::PanLeft => Point::new(size.width, 0.0),
+                BuiltinBinding::PanRight => Point::new(-size.width, 0.0),
+                BuiltinBinding::PanUp => Point::new(0.0, size.height),
+                BuiltinBinding::PanDown => Point::new(0.0, -size.height),
+                _ => Point::ZERO,
+            };
+            t.stage_cmds.write(StageCmd::PanCanvas { output, delta });
+        }
+        BuiltinBinding::Switcher => {}
+        BuiltinBinding::Lock
+        | BuiltinBinding::ToggleOsk
+        | BuiltinBinding::ToggleVirtualPad
+        | BuiltinBinding::ToggleTouchMode
+        | BuiltinBinding::ToggleRotationLock
+        | BuiltinBinding::ControlCenter
+        | BuiltinBinding::NotificationCenter => dispatch_toggle_binding(action, t),
+        BuiltinBinding::MoveToNextOutput => {
+            if let Some(window) = focused
+                && let Some(next) = next_enabled_output(outputs, output)
+            {
+                t.stage_cmds.write(StageCmd::MoveToOutput {
+                    window,
+                    output: next,
+                });
+            }
+        }
+        BuiltinBinding::VolumeUp
+        | BuiltinBinding::VolumeDown
+        | BuiltinBinding::Mute
+        | BuiltinBinding::BrightnessUp
+        | BuiltinBinding::BrightnessDown => dispatch_media_binding(action, t),
+    }
+}
+
+fn dispatch_media_binding(action: &BuiltinBinding, t: &mut BindingTargets<'_, '_>) {
+    // Hardware media keys already write `SystemCmd` in `ingest_volume_keys`;
+    // the bindings take the same path so the OSD and debounce behave
+    // identically (09 §3).
+    match action {
+        BuiltinBinding::VolumeUp => {
+            t.system_cmds.write(SystemCmd::SetVolume(
+                (t.status.volume.percent + t.config.0.power.volume_step).clamp(0.0, 1.0) as f32,
+            ));
+        }
+        BuiltinBinding::VolumeDown => {
+            t.system_cmds.write(SystemCmd::SetVolume(
+                (t.status.volume.percent - t.config.0.power.volume_step).clamp(0.0, 1.0) as f32,
+            ));
+        }
+        BuiltinBinding::Mute => {
+            t.system_cmds.write(SystemCmd::ToggleMute);
+        }
+        BuiltinBinding::BrightnessUp | BuiltinBinding::BrightnessDown => {
+            let up = matches!(action, BuiltinBinding::BrightnessUp);
+            let delta = if up {
+                t.config.0.power.brightness_step
+            } else {
+                -t.config.0.power.brightness_step
+            };
+            t.system_cmds.write(SystemCmd::SetBacklight(
+                (t.status.backlight.percent + delta).clamp(0.0, 1.0) as f32,
+            ));
+        }
+        _ => {}
+    }
+}
+
+fn dispatch_window_binding(
+    action: &BuiltinBinding,
+    focused: Option<Entity>,
+    output: Entity,
+    t: &mut BindingTargets<'_, '_>,
+) {
+    let Some(window) = focused else {
+        return;
+    };
+    match action {
+        BuiltinBinding::Maximize => {
+            t.stage_cmds.write(StageCmd::Maximize { output, window });
+        }
+        BuiltinBinding::Restore => {
+            t.stage_cmds.write(StageCmd::Restore { output, window });
+        }
+        BuiltinBinding::Fullscreen => {
+            t.stage_cmds
+                .write(StageCmd::ToggleFullscreen { output, window });
+        }
+        BuiltinBinding::SnapLeft | BuiltinBinding::SnapRight => {
+            t.stage_cmds.write(StageCmd::Snap {
+                output,
+                window,
+                side: if matches!(action, BuiltinBinding::SnapLeft) {
+                    Side::First
+                } else {
+                    Side::Second
+                },
+            });
+        }
+        BuiltinBinding::Center => {
+            t.stage_cmds
+                .write(StageCmd::CenterWindow { output, window });
+        }
+        _ => {}
+    }
+}
+
+fn dispatch_toggle_binding(action: &BuiltinBinding, t: &mut BindingTargets<'_, '_>) {
+    match action {
+        BuiltinBinding::Lock => {
+            t.system_cmds.write(SystemCmd::Lock);
+        }
+        BuiltinBinding::ToggleOsk => {
+            t.osk_cmds.write(OskCmd::Toggle);
+        }
+        BuiltinBinding::ToggleVirtualPad => {
+            t.virtual_pad_cmds.write(VirtualPadCmd::Toggle);
+        }
+        BuiltinBinding::ToggleTouchMode => {
+            t.devices.touch_mode = match t.devices.touch_mode {
+                crate::components::TouchMode::Mixed => crate::components::TouchMode::Touchpad,
+                crate::components::TouchMode::Touchpad => crate::components::TouchMode::Mixed,
+            };
+        }
+        BuiltinBinding::ToggleRotationLock => {
+            let locked = !t.rotation.locked;
+            t.rotation.locked = locked;
+            let prompt = if locked {
+                "已锁定旋转"
+            } else {
+                "已解锁旋转"
+            };
+            t.ops.push(Op::SystemPrompt(prompt.to_owned()));
+        }
+        BuiltinBinding::ControlCenter => {
+            crate::policy::ui_input::toggle_control_center(
+                InputKind::Keyboard,
+                t.control,
+                t.notification_panel,
+                t.menu,
+                t.internal_focus,
+                t.osk,
+                t.ops,
+            );
+        }
+        BuiltinBinding::NotificationCenter => {
+            crate::policy::ui_input::toggle_notification_center(
+                InputKind::Keyboard,
+                t.control,
+                t.notification_panel,
+                t.menu,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Next enabled output in name order, wrapping around (05 §5).
+fn next_enabled_output(
+    outputs: &Query<'_, '_, (Entity, &crate::components::OutputInfo)>,
+    current: Entity,
+) -> Option<Entity> {
+    let mut enabled: Vec<(String, Entity)> = outputs
+        .iter()
+        .filter(|(_, info)| info.enabled)
+        .map(|(entity, info)| (info.name.clone(), entity))
+        .collect();
+    enabled.sort_by(|a, b| a.0.cmp(&b.0));
+    if enabled.len() < 2 {
+        return None;
+    }
+    let index = enabled.iter().position(|(_, entity)| *entity == current);
+    let next = match index {
+        Some(index) => (index + 1) % enabled.len(),
+        None => 0,
+    };
+    enabled.get(next).map(|(_, entity)| *entity)
 }
 
 fn focused_window(focus: &KeyboardFocus) -> Option<Entity> {
