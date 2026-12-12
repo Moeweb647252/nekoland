@@ -155,6 +155,7 @@ pub fn validate_config(args: Vec<String>) -> anyhow::Result<()> {
     }
     let path = args.first().map(PathBuf::from);
     let config = nekoland_config::load(path.as_deref())?;
+    crate::bridge::validate_runtime_bindings(&config).map_err(anyhow::Error::msg)?;
     println!("valid\n{config:#?}");
     Ok(())
 }

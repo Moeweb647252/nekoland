@@ -445,7 +445,7 @@ impl Drop for DbusMock {
     }
 }
 
-fn binary_path() -> PathBuf {
+pub fn binary_path() -> PathBuf {
     if let Some(path) = option_env!("CARGO_BIN_EXE_nekoland") {
         return PathBuf::from(path);
     }

@@ -2,48 +2,69 @@ use smithay::input::pointer::RelativeMotionEvent;
 
 use super::*;
 
+/// R-CFG-4: keysym names need xkbcommon, so the binary is the second
+/// validation layer. `nekoland-config` has already checked the syntax.
+pub(crate) fn validate_runtime_bindings(config: &nekoland_config::Config) -> Result<(), String> {
+    use nekoland_config::ParsedKeySpec;
+    for binding in config.bindings.keys() {
+        let spec =
+            nekoland_config::parse_binding_key(binding).map_err(|error| error.to_string())?;
+        if let ParsedKeySpec::Combo { key, .. } = spec
+            && keysym_for_name(key).is_none()
+        {
+            return Err(format!("unknown keysym \"{key}\" in binding \"{binding}\""));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_bindings(config: &nekoland_config::Config) -> Vec<ParsedBinding> {
-    use smithay::input::keyboard::{Keysym, xkb};
+    use nekoland_config::ParsedKeySpec;
     config
         .bindings
         .iter()
         .filter_map(|(binding, action)| {
-            let mut wants_logo = false;
-            let mut wants_alt = false;
-            let mut wants_ctrl = false;
-            let mut wants_shift = false;
-            let mut key = None;
-            for part in binding.split('+').map(str::trim) {
-                match part {
-                    "Super" | "Logo" => wants_logo = true,
-                    "Alt" => wants_alt = true,
-                    "Ctrl" | "Control" => wants_ctrl = true,
-                    "Shift" => wants_shift = true,
-                    key_name => key = Some(key_name),
-                }
-            }
-            let key = key?;
-            let key = if key.chars().count() == 1 {
-                Keysym::from_char(key.chars().next().unwrap().to_ascii_lowercase())
-            } else {
-                let value = xkb::keysym_from_name(key, xkb::KEYSYM_NO_FLAGS);
-                if value == Keysym::new(0) {
-                    return None;
-                }
-                value
+            let ParsedKeySpec::Combo {
+                logo,
+                alt,
+                ctrl,
+                shift,
+                key,
+            } = nekoland_config::parse_binding_key(binding).ok()?
+            else {
+                // A bare Super is dispatched by `SystemMsg::SuperReleased`.
+                return None;
             };
             Some(ParsedBinding {
-                key,
+                key: keysym_for_name(key)?,
                 modifiers: nekoland_shell::KeyModifiers {
-                    shift: wants_shift,
-                    alt: wants_alt,
-                    ctrl: wants_ctrl,
-                    logo: wants_logo,
+                    shift,
+                    alt,
+                    ctrl,
+                    logo,
                 },
                 action: action.clone(),
             })
         })
         .collect()
+}
+
+fn keysym_for_name(name: &str) -> Option<smithay::input::keyboard::Keysym> {
+    use smithay::input::keyboard::{Keysym, xkb};
+    if name.chars().count() == 1 {
+        return Some(Keysym::from_char(
+            name.chars().next().unwrap().to_ascii_lowercase(),
+        ));
+    }
+    // Keysym names are case-sensitive in xkbcommon ("space" is valid,
+    // "Space" is not), so try the common spellings a config author writes.
+    for candidate in [name.to_owned(), name.to_lowercase()] {
+        let value = xkb::keysym_from_name(&candidate, xkb::KEYSYM_NO_FLAGS);
+        if value != Keysym::new(0) {
+            return Some(value);
+        }
+    }
+    None
 }
 
 pub(crate) fn inject(state: &mut Nekoland, command: InjectCommand) -> Result<(), String> {

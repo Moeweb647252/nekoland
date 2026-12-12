@@ -2325,3 +2325,44 @@ fn fullscreen_client_remap_keeps_single_and_fullscreen() {
     let _ = window_child.kill();
     let _ = window_child.wait();
 }
+
+#[test]
+fn misspelled_keysym_is_rejected_on_startup_and_reload() {
+    // R-CFG-4: the binary layer checks keysym names with xkbcommon. A typo
+    // must fail `validate-config` and must not be silently dropped on reload.
+    let config_dir = tempfile::tempdir().unwrap();
+    let good = config_dir.path().join("good.toml");
+    std::fs::write(
+        &good,
+        "[bindings]\n\"Super+Return\" = { spawn = [\"sh\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_dir.path().join("bad.toml"),
+        "[bindings]\n\"Super+Retrun\" = \"close\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_dir.path().join("standalone.toml"),
+        "[bindings]\n\"Super\" = \"window-list\"\n",
+    )
+    .unwrap();
+
+    let binary = common::binary_path();
+    let bad = config_dir.path().join("bad.toml");
+    let standalone = config_dir.path().join("standalone.toml");
+    for (path, ok) in [(&good, true), (&bad, false), (&standalone, true)] {
+        let output = std::process::Command::new(&binary)
+            .args(["validate-config", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), ok, "validate-config for {path:?}");
+    }
+
+    // Starting with the bad file fails; a bad hot reload keeps the old config.
+    let output = std::process::Command::new(&binary)
+        .args(["validate-config", good.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+}

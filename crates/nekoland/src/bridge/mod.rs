@@ -125,7 +125,7 @@ use icon::icon_element;
 pub(crate) use ime_state::ImeRuntime;
 pub(crate) use input::{
     handle_key_binding, inject, inject_pointer_axis, inject_pointer_button, inject_pointer_motion,
-    parse_bindings, process_input_event,
+    parse_bindings, process_input_event, validate_runtime_bindings,
 };
 use input::{inject_sensor, millis_u32};
 pub(crate) use input_state::{InputState, ParsedBinding};

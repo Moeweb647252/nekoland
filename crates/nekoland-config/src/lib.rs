@@ -373,6 +373,128 @@ impl Default for TabletConfig {
     }
 }
 
+/// A parsed `[bindings]` key name (R-CFG-4). Syntax only: the keysym itself
+/// is checked in the binary, which has xkbcommon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedKeySpec<'a> {
+    /// A bare `Super` or `Logo` binding, dispatched when Super is tapped.
+    StandaloneSuper,
+    /// Modifiers plus a non-empty key name.
+    Combo {
+        logo: bool,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+        key: &'a str,
+    },
+}
+
+pub fn parse_binding_key(text: &str) -> Result<ParsedKeySpec<'_>, ConfigError> {
+    let mut logo = false;
+    let mut alt = false;
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut key = None;
+    for part in text.split('+').map(str::trim) {
+        match part {
+            "Super" | "Logo" => {
+                if logo {
+                    return Err(invalid(
+                        "bindings",
+                        format!("duplicate modifier in \"{text}\""),
+                    ));
+                }
+                logo = true;
+            }
+            "Alt" => {
+                if alt {
+                    return Err(invalid(
+                        "bindings",
+                        format!("duplicate modifier in \"{text}\""),
+                    ));
+                }
+                alt = true;
+            }
+            "Ctrl" | "Control" => {
+                if ctrl {
+                    return Err(invalid(
+                        "bindings",
+                        format!("duplicate modifier in \"{text}\""),
+                    ));
+                }
+                ctrl = true;
+            }
+            "Shift" => {
+                if shift {
+                    return Err(invalid(
+                        "bindings",
+                        format!("duplicate modifier in \"{text}\""),
+                    ));
+                }
+                shift = true;
+            }
+            "" => {
+                return Err(invalid("bindings", format!("empty key name in \"{text}\"")));
+            }
+            name => {
+                if key.is_some() {
+                    return Err(invalid(
+                        "bindings",
+                        format!("more than one non-modifier key in \"{text}\""),
+                    ));
+                }
+                key = Some(name);
+            }
+        }
+    }
+    let Some(key) = key else {
+        if logo && !alt && !ctrl && !shift && !text.contains('+') {
+            return Ok(ParsedKeySpec::StandaloneSuper);
+        }
+        return Err(invalid(
+            "bindings",
+            format!("\"{text}\" has modifiers but no key"),
+        ));
+    };
+    Ok(ParsedKeySpec::Combo {
+        logo,
+        alt,
+        ctrl,
+        shift,
+        key,
+    })
+}
+
+/// Minimal zero-dependency wildcard matcher for `[[window_rule]]` (06 §2):
+/// `*` matches any run (including empty), `?` matches exactly one character.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0, 0);
+    let mut star: Option<usize> = None;
+    let mut star_text = 0;
+    while t < text.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
+            p += 1;
+            t += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            p += 1;
+            star_text = t;
+        } else if let Some(star) = star {
+            p = star + 1;
+            star_text += 1;
+            t = star_text;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GesturesConfig {
@@ -1036,6 +1158,21 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     for name in config.output.outputs.keys() {
         validate_output_name(name)?;
     }
+    validate_bindings(config)?;
+    validate_ui(&config.ui)?;
+    validate_input(&config.input)?;
+    validate_gestures(&config.gestures)?;
+    validate_window(&config.window, &config.window_rule)?;
+    validate_env(&config.env, "env")?;
+    for (index, entry) in config.autostart.iter().enumerate() {
+        if entry.command.is_empty() || entry.command[0].is_empty() {
+            return Err(invalid(
+                format!("autostart[{index}].command"),
+                "must name a program",
+            ));
+        }
+        validate_env(&entry.env, &format!("autostart[{index}].env"))?;
+    }
     if config.gestures.bottom_edge > 512 {
         return Err(invalid("gestures.bottom_edge", "must be at most 512"));
     }
@@ -1045,11 +1182,14 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.gestures.right_edge > 512 {
         return Err(invalid("gestures.right_edge", "must be at most 512"));
     }
-    if config.animation.stiffness <= 0.0 {
-        return Err(invalid("animation.stiffness", "must be positive"));
-    }
-    if config.animation.damping_ratio <= 0.0 {
-        return Err(invalid("animation.damping_ratio", "must be positive"));
+    for (name, value) in [
+        ("animation.stiffness", config.animation.stiffness),
+        ("animation.damping_ratio", config.animation.damping_ratio),
+        ("animation.slowdown", config.animation.slowdown),
+    ] {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(invalid(name, "must be finite and positive"));
+        }
     }
     if !config.osk.height_landscape.is_finite()
         || config.osk.height_landscape <= 0.0
@@ -1070,8 +1210,21 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             "must not exceed power.off_after",
         ));
     }
-    if !(0.0..=1.0).contains(&config.power.brightness) {
-        return Err(invalid("power.brightness", "must be between 0 and 1"));
+    for (name, value) in [
+        ("power.brightness", config.power.brightness),
+        ("power.dim_level", config.power.dim_level),
+    ] {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err(invalid(name, "must be between 0 and 1"));
+        }
+    }
+    for (name, value) in [
+        ("power.volume_step", config.power.volume_step),
+        ("power.brightness_step", config.power.brightness_step),
+    ] {
+        if !value.is_finite() || value <= 0.0 || value > 0.5 {
+            return Err(invalid(name, "must be in (0, 0.5]"));
+        }
     }
     for (name, output) in &config.output.outputs {
         if let Some(scale) = output.scale
@@ -1080,6 +1233,211 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             return Err(invalid(
                 format!("output.{name}.scale"),
                 "must be between 0.5 and 4, in 1/120 steps",
+            ));
+        }
+        if let Some([x, y, width, height]) = output.notch
+            && (x < 0 || y < 0 || width <= 0 || height <= 0)
+        {
+            return Err(invalid(
+                format!("output.{name}.notch"),
+                "must satisfy x >= 0, y >= 0, width > 0, height > 0",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_bindings(config: &Config) -> Result<(), ConfigError> {
+    for (key, action) in &config.bindings {
+        // `"*"` is consumed during deserialization and never survives.
+        if key == "*" {
+            return Err(invalid("bindings", "\"*\" only accepts \"none\""));
+        }
+        parse_binding_key(key)?;
+        if let BindingAction::Spawn(argv) = action
+            && (argv.is_empty() || argv[0].is_empty())
+        {
+            return Err(invalid(
+                format!("bindings.{key}.spawn"),
+                "must name a program",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_hex_color(field: &str, value: &str) -> Result<(), ConfigError> {
+    let Some(hex) = value.strip_prefix('#') else {
+        return Err(invalid(field, "expected a #RRGGBB or #RRGGBBAA color"));
+    };
+    let valid_len = matches!(hex.len(), 6 | 8);
+    let valid_digits = hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !valid_len || !valid_digits {
+        return Err(invalid(field, "expected a #RRGGBB or #RRGGBBAA color"));
+    }
+    Ok(())
+}
+
+fn validate_ui(ui: &UiConfig) -> Result<(), ConfigError> {
+    validate_hex_color("ui.accent", &ui.accent)?;
+    validate_hex_color("ui.wallpaper_color", &ui.wallpaper_color)?;
+    if let Some(size) = ui.cursor_size
+        && !(8..=128).contains(&size)
+    {
+        return Err(invalid("ui.cursor_size", "must be between 8 and 128"));
+    }
+    Ok(())
+}
+
+fn validate_input(input: &InputConfig) -> Result<(), ConfigError> {
+    if input.keyboard.repeat_delay == 0 {
+        return Err(invalid("input.keyboard.repeat_delay", "must be positive"));
+    }
+    if input.keyboard.repeat_rate == 0 {
+        return Err(invalid("input.keyboard.repeat_rate", "must be positive"));
+    }
+    for (section, accel_speed, scroll_factor) in [
+        (
+            "input.pointer",
+            input.pointer.accel_speed,
+            input.pointer.scroll_factor,
+        ),
+        (
+            "input.touchpad",
+            input.touchpad.accel_speed,
+            input.touchpad.scroll_factor,
+        ),
+    ] {
+        if !accel_speed.is_finite() || !(-1.0..=1.0).contains(&accel_speed) {
+            return Err(invalid(
+                format!("{section}.accel_speed"),
+                "must be between -1 and 1",
+            ));
+        }
+        if !scroll_factor.is_finite() || !(0.1..=10.0).contains(&scroll_factor) {
+            return Err(invalid(
+                format!("{section}.scroll_factor"),
+                "must be between 0.1 and 10",
+            ));
+        }
+    }
+    for (name, value) in [
+        (
+            "input.touchscreen.touchpad_speed",
+            input.touchscreen.touchpad_speed,
+        ),
+        (
+            "input.touchscreen.touchpad_scroll_speed",
+            input.touchscreen.touchpad_scroll_speed,
+        ),
+    ] {
+        if !value.is_finite() || !(0.2..=4.0).contains(&value) {
+            return Err(invalid(name, "must be between 0.2 and 4"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_gestures(gestures: &GesturesConfig) -> Result<(), ConfigError> {
+    for (name, value) in [
+        ("bottom_edge", f64::from(gestures.bottom_edge)),
+        ("top_edge", f64::from(gestures.top_edge)),
+        ("right_edge", f64::from(gestures.right_edge)),
+        ("pause_min_distance", gestures.pause_min_distance),
+        ("pause_speed", gestures.pause_speed),
+        ("pause_time_ms", f64::from(gestures.pause_time_ms)),
+        ("switch_distance", gestures.switch_distance),
+        ("switch_velocity", gestures.switch_velocity),
+        ("launchpad_open", gestures.launchpad_open),
+        ("launchpad_velocity", gestures.launchpad_velocity),
+        ("panel_open", gestures.panel_open),
+        ("panel_velocity", gestures.panel_velocity),
+        ("four_finger_lock", gestures.four_finger_lock),
+        ("four_finger_open", gestures.four_finger_open),
+        ("four_finger_velocity", gestures.four_finger_velocity),
+        ("long_press_ms", f64::from(gestures.long_press_ms)),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(invalid(
+                format!("gestures.{name}"),
+                "must be finite and non-negative",
+            ));
+        }
+    }
+    for (name, value) in [
+        ("pause_min_distance", gestures.pause_min_distance),
+        ("launchpad_open", gestures.launchpad_open),
+        ("panel_open", gestures.panel_open),
+        ("four_finger_open", gestures.four_finger_open),
+    ] {
+        if value <= 0.0 || value > 1.0 {
+            return Err(invalid(format!("gestures.{name}"), "must be in (0, 1]"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_window(window: &WindowConfig, rules: &[WindowRule]) -> Result<(), ConfigError> {
+    if window.corner_radius > 32 {
+        return Err(invalid("window.corner_radius", "must be at most 32"));
+    }
+    for (index, rule) in rules.iter().enumerate() {
+        if rule.app_id.is_none() && rule.title.is_none() {
+            return Err(invalid(
+                format!("window_rule[{index}]"),
+                "needs app_id or title",
+            ));
+        }
+        let has_action = rule.mode.is_some()
+            || rule.size.is_some()
+            || rule.output.is_some()
+            || rule.decoration.is_some()
+            || rule.corner_radius.is_some();
+        if !has_action {
+            return Err(invalid(
+                format!("window_rule[{index}]"),
+                "needs at least one of mode, size, output, decoration, corner_radius",
+            ));
+        }
+        if let Some([width, height]) = rule.size
+            && (!width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0)
+        {
+            return Err(invalid(
+                format!("window_rule[{index}].size"),
+                "width and height must be positive",
+            ));
+        }
+        if rule.corner_radius.is_some_and(|radius| radius > 32) {
+            return Err(invalid(
+                format!("window_rule[{index}].corner_radius"),
+                "must be at most 32",
+            ));
+        }
+        if let Some(output) = &rule.output {
+            validate_output_name(output)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_env(env: &BTreeMap<String, String>, section: &str) -> Result<(), ConfigError> {
+    for name in env.keys() {
+        if name.is_empty() {
+            return Err(invalid(section, "variable names must not be empty"));
+        }
+        if name.contains('=') || name.contains('\0') {
+            return Err(invalid(
+                format!("{section}.{name}"),
+                "variable names must not contain '=' or NUL",
+            ));
+        }
+        if matches!(
+            name.as_str(),
+            "WAYLAND_DISPLAY" | "NEKOLAND_SOCKET" | "DISPLAY"
+        ) {
+            return Err(invalid(
+                format!("{section}.{name}"),
+                "is managed by the compositor and cannot be overridden",
             ));
         }
     }
@@ -1489,6 +1847,129 @@ corner_radius = 20
         assert_eq!(parsed.window_rule[0].mode, Some(WindowRuleMode::Maximized));
         assert_eq!(parsed.window_rule[1].size, Some([1200.0, 800.0]));
         assert_eq!(parsed.window_rule[1].corner_radius, Some(20));
+    }
+
+    #[test]
+    fn binding_key_syntax_is_validated() {
+        for valid in ["Super", "Logo", "Super+Q", "Ctrl+Alt+Delete", "Shift+a"] {
+            parse_binding_key(valid).unwrap_or_else(|error| panic!("{valid}: {error}"));
+        }
+        assert_eq!(
+            parse_binding_key("Super").unwrap(),
+            ParsedKeySpec::StandaloneSuper
+        );
+        for invalid in [
+            "",
+            "Super+",
+            "+Q",
+            "Super+Super+Q",
+            "Super+Alt",
+            "Super+Shift",
+            "Ctrl+Alt",
+        ] {
+            parse_binding_key(invalid).expect_err("invalid key must fail");
+        }
+    }
+
+    #[test]
+    fn invalid_binding_keys_are_reported_by_validate() {
+        for text in [
+            "[bindings]\n\"Super+\" = \"close\"",
+            "[bindings]\n\"Super+Super+Q\" = \"close\"",
+            "[bindings]\n\"\" = \"close\"",
+        ] {
+            parse(text).expect_err("invalid binding key must fail");
+        }
+        let parsed = parse("[bindings]\n\"Super\" = \"none\"").unwrap();
+        assert!(!parsed.bindings.contains_key("Super"));
+    }
+
+    #[test]
+    fn colors_and_cursor_size_are_validated() {
+        for color in ["#2f6fe0", "#2f6fe0ff"] {
+            parse(&format!("[ui]\naccent = \"{color}\"")).unwrap();
+        }
+        for color in ["2f6fe0", "#fff", "#2f6fe", "#gggggg"] {
+            parse(&format!("[ui]\naccent = \"{color}\"")).expect_err("invalid color");
+        }
+        parse("[ui]\ncorner = 1").expect_err("unknown field");
+        parse("[ui]\ncursor_size = 8").unwrap();
+        parse("[ui]\ncursor_size = 128").unwrap();
+        for size in [7, 129] {
+            parse(&format!("[ui]\ncursor_size = {size}")).expect_err("invalid cursor size");
+        }
+    }
+
+    #[test]
+    fn numeric_ranges_are_validated() {
+        for text in [
+            "[animation]\nslowdown = 0.0",
+            "[animation]\nslowdown = -1.0",
+            "[animation]\nslowdown = NaN",
+            "[power]\ndim_level = 1.5",
+            "[power]\nvolume_step = 0.6",
+            "[power]\nvolume_step = 0.0",
+            "[power]\nbrightness_step = -0.1",
+            "[input.keyboard]\nrepeat_delay = 0",
+            "[input.keyboard]\nrepeat_rate = 0",
+            "[input.pointer]\naccel_speed = 1.5",
+            "[input.pointer]\nscroll_factor = 0.05",
+            "[input.touchpad]\naccel_speed = -1.5",
+            "[input.touchpad]\nscroll_factor = 11.0",
+            "[input.touchscreen]\ntouchpad_speed = 0.1",
+            "[input.touchscreen]\ntouchpad_scroll_speed = 5.0",
+            "[gestures]\npause_speed = -1.0",
+            "[gestures]\nlaunchpad_open = 0.0",
+            "[gestures]\npanel_open = 1.5",
+            "[output.internal]\nnotch = [-1, 0, 10, 10]",
+            "[output.internal]\nnotch = [0, 0, 0, 10]",
+            "[[autostart]]\ncommand = []",
+            "[[autostart]]\ncommand = [\"\"]",
+            "[window]\ncorner_radius = 33",
+            "[[window_rule]]\nmode = \"maximized\"",
+            "[[window_rule]]\napp_id = \"x\"",
+            "[[window_rule]]\napp_id = \"x\"\nsize = [0.0, 100.0]",
+            "[[window_rule]]\napp_id = \"x\"\ncorner_radius = 33",
+            "[env]\n\"A=B\" = \"1\"",
+        ] {
+            parse(text).expect_err("invalid value must fail");
+        }
+    }
+
+    #[test]
+    fn env_cannot_override_compositor_variables() {
+        for name in ["WAYLAND_DISPLAY", "NEKOLAND_SOCKET", "DISPLAY"] {
+            let error = parse(&format!("[env]\n{name} = \"x\""))
+                .expect_err("compositor variable must be protected");
+            assert!(
+                error.to_string().contains(name),
+                "unexpected error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn glob_match_supports_star_and_question() {
+        for (pattern, text, expected) in [
+            ("", "", true),
+            ("", "a", false),
+            ("*", "", true),
+            ("*", "anything", true),
+            ("org.mozilla.*", "org.mozilla.firefox", true),
+            ("org.mozilla.*", "org.chromium", false),
+            ("*视频*", "在线视频播放器", true),
+            ("*视频*", "", false),
+            ("**a**", "a", true),
+            ("a*b", "axxb", true),
+            ("a*b", "axx", false),
+            ("a?c", "abc", true),
+            ("a?c", "ac", false),
+            ("??", "中A", true),
+            ("exact", "exact", true),
+            ("exact", "exactly", false),
+        ] {
+            assert_eq!(glob_match(pattern, text), expected, "{pattern} vs {text}");
+        }
     }
 
     #[test]

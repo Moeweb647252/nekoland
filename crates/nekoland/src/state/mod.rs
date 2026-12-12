@@ -374,6 +374,7 @@ impl Nekoland {
         options: &Options,
     ) -> anyhow::Result<Self> {
         let config = nekoland_config::load(options.config.as_deref())?;
+        crate::bridge::validate_runtime_bindings(&config).map_err(anyhow::Error::msg)?;
         let display: Display<Self> = Display::new()?;
         let dh = display.handle();
 
