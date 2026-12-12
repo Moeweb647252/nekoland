@@ -2,7 +2,6 @@ use super::*;
 use egui::Vec2;
 use nekoland_shell::UiAction;
 use nekoland_ui::{CONTROL_CENTER_WIDTH, ControlCenterState};
-use std::hash::Hash;
 
 pub(super) struct ControlCenterFrame {
     pub(super) elements: Vec<NekoElement>,
@@ -19,6 +18,7 @@ struct ControlCenterInput {
     theme: nekoland_ui::Theme,
 }
 
+#[derive(Hash)]
 struct ControlCenterHashKey<'a> {
     page: nekoland_shell::system::QuickPage,
     density: nekoland_shell::ui::Density,
@@ -43,34 +43,6 @@ struct ControlCenterHashKey<'a> {
     password: &'a str,
     focus: usize,
     focus_visible: bool,
-}
-
-impl Hash for ControlCenterHashKey<'_> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.page.hash(state);
-        self.density.hash(state);
-        self.battery_present.hash(state);
-        self.battery_percent.hash(state);
-        self.battery_state.hash(state);
-        self.network.hash(state);
-        self.bluetooth.hash(state);
-        self.volume_available.hash(state);
-        self.volume_percent.hash(state);
-        self.volume_muted.hash(state);
-        self.backlight_available.hash(state);
-        self.backlight_percent.hash(state);
-        self.password_ssid.hash(state);
-        self.do_not_disturb.hash(state);
-        self.rotation_available.hash(state);
-        self.rotation_locked.hash(state);
-        self.touchscreen.hash(state);
-        self.osk_mode.hash(state);
-        self.touch_mode.hash(state);
-        self.virtual_pad_enabled.hash(state);
-        self.password.hash(state);
-        self.focus.hash(state);
-        self.focus_visible.hash(state);
-    }
 }
 
 pub(super) fn build_control_center(

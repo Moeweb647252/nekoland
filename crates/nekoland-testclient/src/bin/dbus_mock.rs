@@ -461,8 +461,11 @@ struct LoginSession(Shared);
 #[interface(name = "org.freedesktop.login1.Session")]
 impl LoginSession {
     #[zbus(property)]
-    fn seat(&self) -> String {
-        "seat0".to_owned()
+    fn seat(&self) -> (String, OwnedObjectPath) {
+        (
+            "seat0".to_owned(),
+            OwnedObjectPath::try_from("/org/freedesktop/login1/seat/seat0").unwrap(),
+        )
     }
 
     #[zbus(property)]

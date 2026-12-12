@@ -147,7 +147,7 @@ fn handle_system_event(state: &mut Nekoland, event: crate::dbus::SystemEvent) {
                 .shell
                 .send(nekoland_shell::policy::SystemMsg::Volume(volume));
         }
-        crate::dbus::SystemEvent::Backlight(backlight) => {
+        crate::dbus::SystemEvent::Backlight(mut backlight) => {
             let power_state = state
                 .shell
                 .world()
@@ -155,36 +155,34 @@ fn handle_system_event(state: &mut Nekoland, event: crate::dbus::SystemEvent) {
                 .map(|power| power.state);
             let output_off = crate::power::output_power_level(state)
                 == nekoland_shell::components::PowerLevel::Off;
-            let configured = state
-                .shell
-                .world()
-                .get_resource::<nekoland_shell::ShellConfig>()
-                .map(|config| config.0.power.brightness.clamp(0.0, 1.0))
-                .unwrap_or(0.8);
-            let base = if state.power.backlight_base <= 0.0 {
-                configured
-            } else {
-                state.power.backlight_base
-            };
-            state.power.backlight_base = base;
-            let available = backlight.available;
-            state
-                .shell
-                .send(nekoland_shell::policy::SystemMsg::Backlight(backlight));
-            let apply = available
+            let active = backlight.available
                 && matches!(
                     power_state,
                     Some(nekoland_shell::system::PowerState::Active)
                 )
                 && !output_off;
-            if apply {
-                crate::dbus::send(
-                    state,
-                    crate::dbus::DbusRequest::System(crate::dbus::SystemRequest::SetBrightness(
-                        base as f32,
-                    )),
-                );
+            if active {
+                if backlight.percent <= 0.0 {
+                    backlight.percent = if state.power.backlight_base > 0.0 {
+                        state.power.backlight_base
+                    } else {
+                        state
+                            .shell
+                            .resource::<nekoland_shell::ShellConfig>()
+                            .map_or(0.8, |config| config.0.power.brightness.clamp(0.0, 1.0))
+                    };
+                    crate::dbus::send(
+                        state,
+                        crate::dbus::DbusRequest::System(
+                            crate::dbus::SystemRequest::SetBrightness(backlight.percent as f32),
+                        ),
+                    );
+                }
+                state.power.backlight_base = backlight.percent;
             }
+            state
+                .shell
+                .send(nekoland_shell::policy::SystemMsg::Backlight(backlight));
         }
         crate::dbus::SystemEvent::Orientation(orientation) => {
             let _ = inject_sensor(

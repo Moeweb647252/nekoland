@@ -2813,3 +2813,20 @@ accept/read/flush 轮次不算空闲唤醒。
 - 度量（AGENTS.md §4）：白名单 13；`relayout()` + `dispatch()` 0；
   `queue_redraw` + `queue_all_outputs()` 33；`UiActionMsg` 1；
   shell `fn …(world: &mut World)` 2（均为测试辅助函数）。
+
+## 2026-12-12 Launchpad、控制中心和背景触控板回归
+
+- 平板上的独立 headless 会话使用设备的应用列表。2000×1200 截图中，
+  XTerm 的文字 SVG 和 WPS 的内嵌 PNG 均可见。默认主题下没有匹配图标的
+  应用显示首字母。动画结束后间隔 1.2 秒读取两次，渲染帧数均为 26。
+- 控制中心触摸调节实测背光从 80% 到 75% 再回到 80%，设备原始值依次为
+  1253、1087、1253，OSD 保持隐藏。集成测试另用模拟服务验证音量写入
+  20%、亮度拖到 75%、两个滑块的截图位置和面板关闭后的硬件键 OSD。
+- 原生触控模式下，先直接触摸隐藏指针，再在背景轻点打开左上系统菜单。
+  同一触点编号再次按下时，菜单仍由指针打开，截图中光标停在系统按钮上。
+- `cargo fmt --check`、工作区 Clippy 和 ARM64 dist 构建通过。工作区复跑
+  652 项通过，包含 Launchpad 开关静止测试和熄屏 60 秒测试。此前并行运行时，
+  layer-shell 指针测试和熄屏线程切换计数各有一次失败，前者在原版本也能复现。
+- 结构计数保持不变。Shell 写 API 白名单 13，`relayout()` 与 `dispatch()` 合计 0，
+  `queue_redraw` 与 `queue_all_outputs()` 合计 33，`UiActionMsg` 构造点 1，
+  shell 接收 `&mut World` 的函数 2。

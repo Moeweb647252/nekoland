@@ -12,7 +12,7 @@ use nekoland_shell::{
 use crate::{
     IconCache, Theme, UiOutput, Widget, paint_wifi_password,
     widgets::{
-        SliderSpec, card_frame, paint_focus_ring, paint_icon, panel_frame, pill_slider,
+        SliderKind, SliderSpec, card_frame, paint_focus_ring, paint_icon, panel_frame, pill_slider,
         split_columns,
     },
 };
@@ -322,80 +322,73 @@ fn paint_main(
             });
         }
     });
-    module(ui, theme, |ui| {
-        ui.horizontal(|ui| {
-            let icon_rect = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::splat(20.0));
-            paint_icon(ui, icons, "light_mode", icon_rect, theme.text_2);
-            ui.add_space(20.0);
-            ui.label(egui::RichText::new("亮度").color(theme.text_2));
-        });
-        pill_slider(
-            ui,
-            out,
-            theme,
+    let muted = view.system.volume.muted;
+    for (icon, slider) in [
+        (
+            "light_mode",
             SliderSpec {
                 label: "亮度",
-                value: view.system.backlight.percent as f32 / 100.0,
+                value: view.system.backlight.percent as f32,
                 available: view.system.backlight.available,
-                action: UiAction::SetBrightness(0),
+                kind: SliderKind::Brightness,
                 action_label: "control-center.slider.brightness",
             },
-        );
-    });
-    module(ui, theme, |ui| {
-        ui.horizontal(|ui| {
-            let size = egui::Vec2::splat(ui.spacing().interact_size.y);
-            let response = ui.add_sized(
-                size,
-                egui::Button::new("")
-                    .fill(if view.system.volume.muted {
-                        theme.surface_3
-                    } else {
-                        theme.accent
-                    })
-                    .corner_radius(CornerRadius::same(14)),
-            );
-            let icon_rect = response.rect.shrink(8.0);
-            paint_icon(
-                ui,
-                icons,
-                if view.system.volume.muted {
-                    "volume_off"
-                } else {
-                    "volume_up"
-                },
-                icon_rect,
-                if view.system.volume.available {
-                    theme.contrast_text()
-                } else {
-                    theme.text_3
-                },
-            );
-            if response.clicked() && view.system.volume.available {
-                out.actions.push(UiAction::ToggleMute);
-            }
-            out.register(Widget {
-                action: UiAction::ToggleMute,
-                action_label: "control-center.mute",
-                text: "静音".to_owned(),
-                rect: response.rect,
-                icon_rect: Some(icon_rect),
-            });
-            ui.label(egui::RichText::new("声音").color(theme.text_2));
-        });
-        pill_slider(
-            ui,
-            out,
-            theme,
+        ),
+        (
+            if muted { "volume_off" } else { "volume_up" },
             SliderSpec {
                 label: "声音",
-                value: view.system.volume.percent as f32 / 100.0,
+                value: view.system.volume.percent as f32,
                 available: view.system.volume.available,
-                action: UiAction::SetVolume(0),
+                kind: SliderKind::Volume,
                 action_label: "control-center.slider.volume",
             },
-        );
-    });
+        ),
+    ] {
+        module(ui, theme, |ui| {
+            ui.horizontal(|ui| {
+                let volume = slider.kind == SliderKind::Volume;
+                let sense = if volume && slider.available {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let size = egui::Vec2::splat(ui.spacing().interact_size.y);
+                let (_, response) = ui.allocate_exact_size(size, sense);
+                let active = slider.available && !(volume && muted);
+                let fill = if active {
+                    theme.accent
+                } else {
+                    theme.surface_3
+                };
+                let tint = if active {
+                    theme.contrast_text()
+                } else if slider.available {
+                    theme.text
+                } else {
+                    theme.text_3
+                };
+                ui.painter()
+                    .rect_filled(response.rect, CornerRadius::same(14), fill);
+                let icon_rect = response.rect.shrink(8.0);
+                paint_icon(ui, icons, icon, icon_rect, tint);
+                if volume {
+                    if slider.available && response.clicked() {
+                        out.actions.push(UiAction::ToggleMute);
+                    }
+                    out.register(Widget {
+                        action: UiAction::ToggleMute,
+                        action_label: "control-center.mute",
+                        text: "静音".to_owned(),
+                        rect: response.rect,
+                        icon_rect: Some(icon_rect),
+                    });
+                }
+                ui.label(egui::RichText::new(slider.label).color(theme.text_2));
+            });
+            pill_slider(ui, out, theme, slider);
+        });
+    }
     if view.touchscreen {
         module(ui, theme, |ui| {
             tile(
@@ -433,7 +426,6 @@ fn paint_main(
             );
         });
     }
-    let _ = row;
 }
 
 struct NetworkRowSpec<'a> {
@@ -895,6 +887,16 @@ mod tests {
                 .iter()
                 .any(|widget| widget.action_label == "control-center.slider.brightness"),
             "unavailable brightness slider missing"
+        );
+        assert!(
+            out.widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::SliderBrightness)
+        );
+        assert!(
+            out.widgets
+                .iter()
+                .any(|widget| widget.action == UiAction::SliderVolume)
         );
     }
 

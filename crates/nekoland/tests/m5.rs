@@ -2021,6 +2021,7 @@ fn brightness_and_volume_sliders_apply_values() {
         dump["system"]["backlight"]["available"].as_bool() == Some(true)
             && dump["system"]["volume"]["available"].as_bool() == Some(true)
     });
+    assert_eq!(control_value(&dbus.address, &["Brightness"]), "u 50");
     compositor
         .inject_touch(nekoland_ipc::TouchCommand::Down {
             slot: 0,
@@ -2056,11 +2057,11 @@ fn brightness_and_volume_sliders_apply_values() {
             .as_f64()
             .is_some_and(|value| (value - 0.25).abs() < 0.01)
     });
-    assert_eq!(dump["osd"]["text"].as_str(), Some("亮度"));
+    assert_eq!(dump["osd"]["visible"], false);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let value = control_value(&dbus.address, &["Brightness"]);
-        if value != "u 50" {
+        if value == "u 5" {
             let raw: u64 = value
                 .split_whitespace()
                 .next_back()
@@ -2074,7 +2075,7 @@ fn brightness_and_volume_sliders_apply_values() {
         }
         assert!(
             Instant::now() < deadline,
-            "lightd did not receive brightness"
+            "logind expected 25% perceptual brightness (raw 5), received {value}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -2086,7 +2087,7 @@ fn brightness_and_volume_sliders_apply_values() {
             .as_f64()
             .is_some_and(|value| (value - 0.20).abs() < 0.02)
     });
-    assert_eq!(dump["osd"]["text"].as_str(), Some("音量"));
+    assert_eq!(dump["osd"]["visible"], false);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !std::fs::read_to_string(&last).is_ok_and(|value| value.contains("20%")) {
         assert!(
@@ -2096,6 +2097,87 @@ fn brightness_and_volume_sliders_apply_values() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    compositor.clock_advance(500).unwrap();
+    let path = screenshot(&compositor, "control-center-levels.png");
+    save_artifact(&path, "control-center-levels.png");
+    let (width, _, pixels) = common::read_png(&path).unwrap();
+    for (action, fraction) in [
+        ("control-center.slider.brightness", 0.25),
+        ("control-center.slider.volume", 0.20),
+    ] {
+        let node = dump["ui"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["action"] == action)
+            .unwrap();
+        let (origin_x, origin_y) = ui_origin(&dump, node);
+        let rect = &node["rect"];
+        let column =
+            origin_x + rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() * fraction;
+        let row = origin_y + rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() * 0.5;
+        let offset = (row as usize * width as usize + column as usize) * 4;
+        let thumb = &pixels[offset..offset + 3];
+        assert!(
+            thumb.iter().all(|channel| *channel > 190),
+            "{action} thumb missing at {fraction}: {thumb:?}"
+        );
+    }
+    let slider = dump["ui"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["action"] == "control-center.slider.brightness")
+        .unwrap();
+    let (origin_x, origin_y) = ui_origin(&dump, slider);
+    let rect = &slider["rect"];
+    let left = origin_x + rect["x"].as_f64().unwrap();
+    let width = rect["width"].as_f64().unwrap();
+    let middle = origin_y + rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() * 0.5;
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: left + width * 0.4,
+            y: middle,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let pressed = compositor.dump().unwrap();
+    assert!((pressed["system"]["backlight"]["percent"].as_f64().unwrap() - 0.4).abs() < 0.001);
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: left + width * 0.5,
+            y: middle,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: left + width * 0.75,
+            y: middle,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor.clock_advance(32).unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["osd"]["visible"], false);
+    assert_eq!(dump["system"]["backlight"]["percent"], 0.75);
+    tap_ui_action(&compositor, &dump, "control-center.mute", 0.5, 3);
+    assert_eq!(compositor.dump().unwrap()["osd"]["visible"], false);
+    compositor.inject_key("Escape").unwrap();
+    advance_until_json(&compositor, |dump| dump["control_center"]["open"] == false);
+    compositor.inject_key("XF86MonBrightnessUp").unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["osd"]["text"].as_str(), Some("亮度"));
+    assert_eq!(dump["osd"]["visible"], true);
+    compositor.inject_key("XF86AudioRaiseVolume").unwrap();
+    let dump = compositor.dump().unwrap();
+    assert_eq!(dump["osd"]["text"].as_str(), Some("音量"));
+    assert_eq!(dump["osd"]["visible"], true);
 }
 
 #[test]

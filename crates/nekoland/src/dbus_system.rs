@@ -125,7 +125,7 @@ pub async fn refresh_status_services(
     refresh_bluetooth(connection, events, cache).await;
     refresh_sensor(connection, events).await;
     refresh_volume(events, cache).await;
-    refresh_backlight(connection, events, cache).await;
+    send_status(cache, SystemEvent::Backlight(read_backlight()), events);
 }
 
 pub async fn status_signal_stream(
@@ -324,7 +324,13 @@ pub async fn handle_system_request(
             refresh_bluetooth(connection, events, cache).await;
         }
         SystemRequest::SetBrightness(value) => {
-            set_brightness(connection, value).await?;
+            if let Err(error) = set_brightness(connection, value).await {
+                let mut info = read_backlight();
+                info.available = false;
+                send_status(cache, SystemEvent::Backlight(info), events);
+                tracing::warn!(%error, "backlight control unavailable");
+                return Err(error);
+            }
         }
         SystemRequest::Suspend => {
             call_logind(connection, "Suspend", &(false,)).await?;
@@ -631,30 +637,17 @@ async fn refresh_volume(events: &calloop::channel::Sender<DbusEvent>, cache: &mu
     send_status(cache, SystemEvent::Volume(info), events);
 }
 
-async fn refresh_backlight(
-    connection: &zbus::Connection,
-    events: &calloop::channel::Sender<DbusEvent>,
-    cache: &mut StatusCache,
-) {
+fn read_backlight() -> BacklightInfo {
     let Some((device, max)) = backlight() else {
-        send_status(
-            cache,
-            SystemEvent::Backlight(BacklightInfo::default()),
-            events,
-        );
-        return;
+        return BacklightInfo::default();
     };
-    let raw = read_number(&device.join("brightness")).unwrap_or(0);
-    let percent = (raw as f64 / *max as f64).powf(1.0 / 2.2);
-    let _ = connection;
-    send_status(
-        cache,
-        SystemEvent::Backlight(BacklightInfo {
-            available: true,
-            percent,
-        }),
-        events,
-    );
+    let Some(raw) = read_number(&device.join("brightness")) else {
+        return BacklightInfo::default();
+    };
+    BacklightInfo {
+        available: true,
+        percent: (raw as f64 / *max as f64).powf(1.0 / 2.2),
+    }
 }
 
 async fn refresh_sensor(
@@ -858,6 +851,11 @@ async fn connect_bluetooth(connection: &zbus::Connection, address: &str) -> zbus
     Ok(())
 }
 
+fn brightness_raw(max: u64, value: f32) -> u64 {
+    let perceptual = f64::from(value.clamp(0.0, 1.0));
+    ((max as f64 * perceptual.powf(2.2)).round() as u64).max(max.div_ceil(100))
+}
+
 async fn set_brightness(connection: &zbus::Connection, value: f32) -> zbus::Result<()> {
     let Some((device, max)) = backlight() else {
         return Ok(());
@@ -866,12 +864,7 @@ async fn set_brightness(connection: &zbus::Connection, value: f32) -> zbus::Resu
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("backlight");
-    let raw = if value <= 0.0 {
-        0
-    } else {
-        ((*max as f64 * (value.clamp(0.0, 1.0) as f64).powf(2.2)).round() as u64)
-            .max((max / 100).max(1))
-    };
+    let raw = brightness_raw(*max, value);
     let path = login_session_path(connection).await;
     if let Ok(proxy) = Proxy::new(connection, LOGIND, path.as_str(), LOGIND_SESSION_IFACE).await {
         let call: zbus::Result<()> = proxy
@@ -881,8 +874,11 @@ async fn set_brightness(connection: &zbus::Connection, value: f32) -> zbus::Resu
             return Ok(());
         }
     }
-    let _ = std::fs::write(device.join("brightness"), raw.to_string());
-    Ok(())
+    std::fs::write(device.join("brightness"), raw.to_string()).map_err(|error| {
+        zbus::Error::Failure(format!(
+            "logind and sysfs could not set brightness: {error}"
+        ))
+    })
 }
 
 /// The login session to act on (09 §9). nekoland.service runs in the user
@@ -939,19 +935,20 @@ async fn xdg_session_path(connection: &zbus::Connection, id: Option<&str>) -> Op
             return None;
         }
     };
-    let seat: Option<String> =
+    let seat: Option<(String, OwnedObjectPath)> =
         get_property(connection, LOGIND, &path, LOGIND_SESSION_IFACE, "Seat").await;
     let class: Option<String> =
         get_property(connection, LOGIND, &path, LOGIND_SESSION_IFACE, "Class").await;
     let remote: Option<bool> =
         get_property(connection, LOGIND, &path, LOGIND_SESSION_IFACE, "Remote").await;
-    if seat.as_deref() != Some(LOGIND_DISPLAY_SEAT)
+    let seat = seat.as_ref().map(|(name, _)| name.as_str());
+    if seat != Some(LOGIND_DISPLAY_SEAT)
         || class.as_deref() != Some("user")
         || remote != Some(false)
     {
         tracing::debug!(
             id,
-            seat = seat.as_deref().unwrap_or(""),
+            seat = seat.unwrap_or(""),
             class = class.as_deref().unwrap_or(""),
             remote = remote.unwrap_or(true),
             "logind XDG_SESSION_ID is not a local user session"
@@ -1347,12 +1344,20 @@ mod tests {
     }
 
     #[test]
+    fn active_brightness_preserves_the_device_floor_and_perceptual_curve() {
+        assert_eq!(brightness_raw(2047, 0.0), 21);
+        assert_eq!(brightness_raw(2047, 0.75), 1087);
+        assert_eq!(brightness_raw(2047, 1.0), 2047);
+    }
+
+    #[test]
     fn logout_uses_a_concrete_local_session_id() {
         let bus = MockBus::start().expect("private bus");
         let address: zbus::Address = bus.address.parse().expect("bus address");
         let connection = zbus::block_on(zbus::connection::Builder::address(address).build())
             .expect("system connection");
         zbus::block_on(async {
+            assert!(xdg_session_path(&connection, Some("1")).await.is_some());
             let session_id = logind_session_id_from(&connection, Some("999"))
                 .await
                 .expect("session id");

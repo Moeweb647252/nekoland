@@ -108,9 +108,11 @@ pub fn apply_input_commands(
 pub fn apply_system_commands(
     mut commands: MessageReader<SystemCmd>,
     mut status: ResMut<SystemStatus>,
+    control: Res<ControlCenter>,
     mut osd: ResMut<Osd>,
     mut ops: ResMut<PendingOps>,
 ) {
+    let mut feedback = None;
     for command in commands.read() {
         match command {
             SystemCmd::SetVolume(percent) => {
@@ -119,22 +121,14 @@ pub fn apply_system_commands(
                     status.volume.percent = percent;
                     ops.push(Op::SetVolume(percent));
                     ops.push(Op::Dbus(DbusRequest::SetVolume(percent as f32)));
-                    show_osd(
-                        &mut osd,
-                        &mut ops,
-                        "音量",
-                        Some(percent as f32),
-                        OsdKind::Volume,
-                    );
+                    feedback = Some(("音量", Some(percent as f32), OsdKind::Volume));
                 }
             }
             SystemCmd::ToggleMute => {
                 status.volume.muted = !status.volume.muted;
                 ops.push(Op::SetVolume(status.volume.percent));
                 ops.push(Op::Dbus(DbusRequest::ToggleMute));
-                show_osd(
-                    &mut osd,
-                    &mut ops,
+                feedback = Some((
                     if status.volume.muted {
                         "静音"
                     } else {
@@ -142,7 +136,7 @@ pub fn apply_system_commands(
                     },
                     None,
                     OsdKind::Volume,
-                );
+                ));
             }
             SystemCmd::SetBacklight(percent) => {
                 let percent = f64::from(*percent).clamp(0.0, 1.0);
@@ -150,13 +144,7 @@ pub fn apply_system_commands(
                     status.backlight.percent = percent;
                     ops.push(Op::SetBacklight(percent as f32));
                     ops.push(Op::Dbus(DbusRequest::SetBrightness(percent as f32)));
-                    show_osd(
-                        &mut osd,
-                        &mut ops,
-                        "亮度",
-                        Some(percent as f32),
-                        OsdKind::Brightness,
-                    );
+                    feedback = Some(("亮度", Some(percent as f32), OsdKind::Brightness));
                 }
             }
             SystemCmd::SetWifi(enabled) => {
@@ -183,6 +171,16 @@ pub fn apply_system_commands(
                 PowerAction::Reboot => ops.push(Op::Dbus(DbusRequest::Reboot)),
             },
             SystemCmd::Lock => ops.push(Op::StartLocker),
+        }
+    }
+    if let Some((label, value, kind)) = feedback {
+        if control.open && control.page == crate::system::QuickPage::Main {
+            if osd.visible && matches!(osd.kind, OsdKind::Volume | OsdKind::Brightness) {
+                osd.visible = false;
+                ops.push(Op::DisarmTimer(TimerKey::OsdHide));
+            }
+        } else {
+            show_osd(&mut osd, &mut ops, label, value, kind);
         }
     }
 }

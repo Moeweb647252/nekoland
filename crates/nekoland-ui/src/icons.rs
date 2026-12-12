@@ -62,15 +62,33 @@ pub fn color_image(name: &str, size: u32) -> Option<egui::ColorImage> {
         (size as f32 - bound.height() * scale) * 0.5 - bound.top() * scale,
     );
     resvg::render(&tree, fit, &mut pixmap.as_mut());
-    Some(egui::ColorImage::from_rgba_unmultiplied(
+    Some(egui::ColorImage::new(
         [size as usize, size as usize],
-        pixmap.data(),
+        pixmap
+            .pixels()
+            .iter()
+            .map(|pixel| egui::Color32::from_white_alpha(pixel.alpha()))
+            .collect(),
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::color_image;
+
+    #[test]
+    fn level_icons_are_tintable_white_masks() {
+        for name in ["light_mode", "volume_up", "volume_off"] {
+            let image = color_image(name, 32).unwrap();
+            assert!(image.pixels.contains(&egui::Color32::WHITE), "{name}");
+            assert!(
+                image
+                    .pixels
+                    .iter()
+                    .all(|pixel| *pixel == egui::Color32::from_white_alpha(pixel.a()))
+            );
+        }
+    }
 
     #[test]
     fn bundled_icons_are_drawn_across_the_whole_image() {

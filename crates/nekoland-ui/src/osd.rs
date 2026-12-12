@@ -1,14 +1,11 @@
 //! OSD: volume, brightness, information and errors (07 §8, R-UI-8).
 
 use egui::{Align, Layout, Ui};
-use nekoland_shell::{
-    UiAction,
-    ui::{Density, OsdKind},
-};
+use nekoland_shell::ui::{Density, OsdKind};
 
 use crate::{
     HashF32, IconCache, Theme, UiOutput,
-    widgets::{SliderSpec, paint_icon, panel_frame, pill_slider, sides_row},
+    widgets::{SliderKind, SliderSpec, paint_icon, panel_frame, pill_slider, sides_row},
 };
 
 pub const OSD_WIDTH: f32 = 280.0;
@@ -82,9 +79,9 @@ pub fn paint_osd(
                 egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    let action = match view.kind {
-                        OsdKind::Brightness => UiAction::SetBrightness(0),
-                        _ => UiAction::SetVolume(0),
+                    let kind = match view.kind {
+                        OsdKind::Brightness => SliderKind::Brightness,
+                        _ => SliderKind::Volume,
                     };
                     pill_slider(
                         ui,
@@ -94,7 +91,7 @@ pub fn paint_osd(
                             label: &view.text,
                             value: value.0,
                             available: true,
-                            action,
+                            kind,
                             action_label: "osd.slider",
                         },
                     );
@@ -116,6 +113,7 @@ mod tests {
         assert_idle_no_repaint, assert_layout_invariants, assert_no_overlap, click_widget,
         run_ui_frame_full, test_viewport,
     };
+    use nekoland_shell::UiAction;
 
     fn view(kind: OsdKind, value: Option<f32>, density: Density) -> OsdView {
         OsdView {

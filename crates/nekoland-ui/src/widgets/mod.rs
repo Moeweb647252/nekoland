@@ -163,11 +163,17 @@ pub fn equal_grid<R>(
     egui::InnerResponse::new(values, response.response)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SliderKind {
+    Brightness,
+    Volume,
+}
+
 pub struct SliderSpec<'a> {
     pub label: &'a str,
     pub value: f32,
     pub available: bool,
-    pub action: UiAction,
+    pub kind: SliderKind,
     pub action_label: &'static str,
 }
 
@@ -184,15 +190,8 @@ pub fn pill_slider(ui: &mut Ui, out: &mut UiOutput, theme: Theme, spec: SliderSp
         Sense::click_and_drag(),
     );
     let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0));
-    let disabled_track = theme.surface_3;
-    let disabled_fill = theme.text_3.gamma_multiply(0.55);
-    let track_color = if spec.available {
-        theme.surface_3
-    } else {
-        disabled_track
-    };
     ui.painter()
-        .rect_filled(track, CornerRadius::same(3), track_color);
+        .rect_filled(track, CornerRadius::same(3), theme.surface_3);
     if !spec.available {
         ui.painter().rect_stroke(
             track.expand(2.0),
@@ -201,7 +200,26 @@ pub fn pill_slider(ui: &mut Ui, out: &mut UiOutput, theme: Theme, spec: SliderSp
             StrokeKind::Inside,
         );
     }
-    let value = spec.value.clamp(0.0, 1.0);
+    let mut value = spec.value.clamp(0.0, 1.0);
+    let mut changed = false;
+    if spec.available
+        && (response.clicked()
+            || response.drag_stopped_by(egui::PointerButton::Primary)
+            || (response.is_pointer_button_down_on()
+                && ui.input(|input| input.pointer.primary_down())))
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let fraction = ((pointer.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
+        let percent = (fraction * 100.0).round() as u8;
+        changed = percent != (value * 100.0).round() as u8;
+        value = f32::from(percent) / 100.0;
+        if changed {
+            out.push_action(match spec.kind {
+                SliderKind::Brightness => UiAction::SetBrightness(percent),
+                SliderKind::Volume => UiAction::SetVolume(percent),
+            });
+        }
+    }
     let fill = Rect::from_min_size(track.min, Vec2::new(track.width() * value, track.height()));
     ui.painter().rect_filled(
         fill,
@@ -209,7 +227,7 @@ pub fn pill_slider(ui: &mut Ui, out: &mut UiOutput, theme: Theme, spec: SliderSp
         if spec.available {
             theme.accent
         } else {
-            disabled_fill
+            theme.text_3.gamma_multiply(0.55)
         },
     );
     if spec.available {
@@ -219,23 +237,11 @@ pub fn pill_slider(ui: &mut Ui, out: &mut UiOutput, theme: Theme, spec: SliderSp
             theme.text,
         );
     }
-    let mut changed = false;
-    if spec.available
-        && (response.dragged() || response.clicked())
-        && let Some(pointer) = ui.input(|input| input.pointer.interact_pos())
-    {
-        let next = ((pointer.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
-        changed = (next - spec.value).abs() > f32::EPSILON;
-        if changed {
-            out.push_action(match &spec.action {
-                UiAction::SetBrightness(_) => UiAction::SetBrightness((next * 100.0).round() as u8),
-                UiAction::SetVolume(_) => UiAction::SetVolume((next * 100.0).round() as u8),
-                action => action.clone(),
-            });
-        }
-    }
     out.register(Widget {
-        action: spec.action,
+        action: match spec.kind {
+            SliderKind::Brightness => UiAction::SliderBrightness,
+            SliderKind::Volume => UiAction::SliderVolume,
+        },
         action_label: spec.action_label,
         text: spec.label.to_owned(),
         rect: response.rect,
@@ -538,7 +544,7 @@ mod tests {
                         label: "亮度",
                         value: 0.4,
                         available: false,
-                        action: UiAction::SetBrightness(0),
+                        kind: SliderKind::Brightness,
                         action_label: "disabled-slider",
                     },
                 );
@@ -572,7 +578,7 @@ mod tests {
                         label: "亮度",
                         value: 0.4,
                         available: false,
-                        action: UiAction::SetBrightness(0),
+                        kind: SliderKind::Brightness,
                         action_label: "disabled-slider",
                     },
                 );
