@@ -9,9 +9,7 @@ use std::f32::consts::FRAC_PI_4;
 use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Stroke, Ui, Vec2};
 use nekoland_shell::{
     geometry::Rect as ShellRect,
-    virtual_pad::{
-        AtlasCell, CHORD_DEADZONE_DP, GROUP_LABELS, SECTOR_LABELS_LOWER, SECTOR_LABELS_UPPER,
-    },
+    virtual_pad::{AtlasCell, GROUP_LABELS, SECTOR_LABELS_LOWER, SECTOR_LABELS_UPPER},
 };
 
 use crate::Theme;
@@ -23,13 +21,19 @@ pub const ATLAS_ROWS: u32 = 5;
 pub struct VirtualPadAtlasSpec {
     pub cell_px: u32,
     pub scale: f32,
+    /// Chord deadzone radius in dp (12 §3.3), drawn on every chord cell.
+    pub deadzone_dp: f32,
 }
 
 impl VirtualPadAtlasSpec {
-    pub fn new(pad_size_dp: f32, scale: f32) -> Self {
+    pub fn new(chord_size_dp: f32, scale: f32) -> Self {
         let scale = scale.max(0.5);
-        let cell_px = (pad_size_dp.clamp(104.0, 152.0) * scale).ceil().max(1.0) as u32;
-        Self { cell_px, scale }
+        let cell_px = (chord_size_dp.clamp(88.0, 256.0) * scale).ceil().max(1.0) as u32;
+        Self {
+            cell_px,
+            scale,
+            deadzone_dp: (chord_size_dp * 0.125).clamp(12.0, 24.0),
+        }
     }
 
     pub fn atlas_pixel_size(self) -> (u32, u32) {
@@ -43,6 +47,52 @@ impl VirtualPadAtlasSpec {
     pub fn atlas_logical_size(self) -> Vec2 {
         let cell = self.cell_logical_size();
         Vec2::new(cell * ATLAS_COLS as f32, cell * ATLAS_ROWS as f32)
+    }
+}
+
+/// Separately baked touchpad surface so a non-square `touchpad_size` never
+/// stretches the baked dots and crosshair (12 §4.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchpadAtlasSpec {
+    pub width_px: u32,
+    pub height_px: u32,
+    pub scale: f32,
+}
+
+impl TouchpadAtlasSpec {
+    pub fn new(width_dp: f32, height_dp: f32, scale: f32) -> Self {
+        let scale = scale.max(0.5);
+        Self {
+            width_px: (width_dp.max(1.0) * scale).ceil().max(1.0) as u32,
+            height_px: (height_dp.max(1.0) * scale).ceil().max(1.0) as u32,
+            scale,
+        }
+    }
+
+    pub fn pixel_size(self) -> (u32, u32) {
+        (self.width_px, self.height_px)
+    }
+
+    pub fn logical_size(self) -> Vec2 {
+        Vec2::new(
+            self.width_px as f32 / self.scale.max(0.5),
+            self.height_px as f32 / self.scale.max(0.5),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchpadKey {
+    pub width_px: u32,
+    pub height_px: u32,
+}
+
+impl TouchpadKey {
+    pub fn new(spec: TouchpadAtlasSpec) -> Self {
+        Self {
+            width_px: spec.width_px,
+            height_px: spec.height_px,
+        }
     }
 }
 
@@ -83,7 +133,7 @@ fn paint_virtual_pad_atlas_for(ui: &mut Ui, spec: VirtualPadAtlasSpec, theme: Th
             Vec2::splat(cell),
         );
         if idle {
-            paint_pad_frame(ui, rect, atlas_cell, theme);
+            paint_pad_frame(ui, rect, atlas_cell, theme, spec.deadzone_dp);
         }
         match atlas_cell {
             AtlasCell::LeftOverview => {
@@ -116,7 +166,31 @@ fn paint_virtual_pad_atlas_for(ui: &mut Ui, spec: VirtualPadAtlasSpec, theme: Th
     }
 }
 
-fn paint_pad_frame(ui: &Ui, rect: Rect, cell: AtlasCell, theme: Theme) {
+/// Bake the touchpad surface for both the idle and active overlays. When
+/// `idle`, the rounded frame is included so idle pads need no shader pass.
+pub fn paint_touchpad_atlas(ui: &mut Ui, spec: TouchpadAtlasSpec, theme: Theme, idle: bool) {
+    let rect = Rect::from_min_size(Pos2::ZERO, spec.logical_size());
+    if idle {
+        paint_frame_for(ui, rect, false, 0.0, theme);
+    }
+    paint_touchpad_hint(ui, rect, theme);
+}
+
+fn paint_frame_for(ui: &Ui, rect: Rect, chord: bool, deadzone_dp: f32, theme: Theme) {
+    let painter = ui.painter();
+    let radius = (16.0_f32 / 128.0 * rect.width()).min(rect.width() * 0.5);
+    let border = Stroke::new(
+        (1.15_f32 / 128.0 * rect.width()).max(1.0),
+        theme.text_2.gamma_multiply(0.45),
+    );
+    painter.rect_filled(rect, radius, theme.surface_1);
+    painter.rect_stroke(rect, radius, border, egui::StrokeKind::Inside);
+    if chord {
+        paint_chord_guides(ui, rect, deadzone_dp, theme);
+    }
+}
+
+fn paint_pad_frame(ui: &Ui, rect: Rect, cell: AtlasCell, theme: Theme, deadzone_dp: f32) {
     let painter = ui.painter();
     let radius = (16.0_f32 / 128.0 * rect.width()).min(rect.width() * 0.5);
     let border = Stroke::new(
@@ -127,9 +201,16 @@ fn paint_pad_frame(ui: &Ui, rect: Rect, cell: AtlasCell, theme: Theme) {
     painter.rect_stroke(rect, radius, border, egui::StrokeKind::Inside);
 
     if cell != AtlasCell::Touchpad {
+        paint_chord_guides(ui, rect, deadzone_dp, theme);
+    }
+}
+
+fn paint_chord_guides(ui: &Ui, rect: Rect, deadzone_dp: f32, theme: Theme) {
+    let painter = ui.painter();
+    {
         let center = rect.center();
         let pad_dist = rect.width() * 0.5;
-        let deadzone = (CHORD_DEADZONE_DP as f32 / 128.0 * rect.width()).min(pad_dist);
+        let deadzone = (deadzone_dp / 128.0 * rect.width()).min(pad_dist);
         painter.circle_stroke(
             center,
             deadzone,

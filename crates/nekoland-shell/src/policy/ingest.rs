@@ -116,6 +116,7 @@ pub fn ingest_config_messages(
     mut rotation: ResMut<crate::components::Rotation>,
     mut devices: ResMut<crate::components::InputDevices>,
     mut virtual_pad: ResMut<crate::virtual_pad::VirtualPad>,
+    mut ops: ResMut<crate::ops::PendingOps>,
     mut transitions: Query<&mut crate::ui::UiTransition>,
     mut visual_animations: Query<&mut crate::animation::VisualAnimation>,
 ) {
@@ -124,13 +125,19 @@ pub fn ingest_config_messages(
             // 10 §2: only an explicit change of `[input.touchscreen].mode`
             // overrides the control-center toggle; other reloads keep it.
             let previous_mode = config.0.input.touchscreen.mode;
+            let previous_pad_enabled = config.0.virtual_pad.enabled;
             config.set_if_neq(crate::ShellConfig(next.clone()));
             rotation.set_if_neq(crate::components::Rotation {
                 auto: next.rotation.applies_sensor(),
                 locked: next.rotation.locked,
                 ..*rotation
             });
-            virtual_pad.apply_config(&next.virtual_pad);
+            let pad_events = virtual_pad.apply_config(&next.virtual_pad, previous_pad_enabled);
+            if let Some(output) = virtual_pad.active_output {
+                for event in pad_events {
+                    ops.push(Op::VirtualPad(output, event));
+                }
+            }
             if next.input.touchscreen.mode != previous_mode {
                 devices.touch_mode = match next.input.touchscreen.mode {
                     nekoland_config::TouchscreenMode::Mixed => crate::components::TouchMode::Mixed,

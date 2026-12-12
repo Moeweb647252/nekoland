@@ -209,7 +209,7 @@ pub fn compile_virtual_pad_shader(renderer: &mut GlesRenderer) -> anyhow::Result
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtlasKey {
-    pub pad_px: u32,
+    pub chord_px: u32,
     pub scale_bits: u32,
     pub theme: ConfigTheme,
     pub dark_bar: bool,
@@ -221,6 +221,7 @@ pub struct AtlasKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadUniformSnapshot {
     pub mode: u8,
+    pub deadzone_dp_q: u32,
     pub logical_size: (i32, i32),
     pub scale_q: u32,
     pub radius_q: u32,
@@ -254,11 +255,18 @@ impl PadUniformSnapshot {
                 )
             })
         };
+        let effective_side = visual.rect.width.min(visual.rect.height).max(1.0);
+        let deadzone_dp = if visual.mode == PadMode::Chord {
+            (effective_side * 0.125).clamp(12.0, 24.0)
+        } else {
+            CHORD_DEADZONE_DP
+        };
         Self {
             mode: match visual.mode {
                 PadMode::Touchpad => 0,
                 PadMode::Chord => 1,
             },
+            deadzone_dp_q: (deadzone_dp * 100.0).round() as u32,
             logical_size: (
                 visual.rect.width.round().max(1.0) as i32,
                 visual.rect.height.round().max(1.0) as i32,
@@ -279,7 +287,13 @@ impl PadUniformSnapshot {
         }
     }
 
-    pub fn to_uniforms(&self, visual: &PadVisualState, scale: f64) -> Vec<Uniform<'static>> {
+    pub fn to_uniforms(
+        &self,
+        visual: &PadVisualState,
+        scale: f64,
+        deadzone_dp: f64,
+    ) -> Vec<Uniform<'static>> {
+        let radius_dp = CORNER_RADIUS_DP.min(visual.rect.width.min(visual.rect.height) * 0.5);
         let scale_f = scale as f32;
         let touch_pos = visual.touch_pos.unwrap_or([-1.0, -1.0]);
         let touch_origin = visual.touch_origin.unwrap_or([-1.0, -1.0]);
@@ -287,8 +301,8 @@ impl PadUniformSnapshot {
         let ring = f32::from(self.ring_progress_q) / 100.0;
         vec![
             Uniform::new("u_mode", f32::from(self.mode)),
-            Uniform::new("u_radius", (CORNER_RADIUS_DP * scale) as f32),
-            Uniform::new("u_deadzone", (CHORD_DEADZONE_DP * scale) as f32),
+            Uniform::new("u_radius", (radius_dp * scale) as f32),
+            Uniform::new("u_deadzone", (deadzone_dp * scale) as f32),
             Uniform::new("u_touch_pos", (touch_pos[0], touch_pos[1])),
             Uniform::new("u_touch_origin", (touch_origin[0], touch_origin[1])),
             Uniform::new("u_active_sector", f32::from(self.active_sector)),
@@ -340,6 +354,11 @@ pub struct VirtualPadOutputRenderState {
     pub atlas_gen: u64,
     pub idle_atlas_texture: UiTexture,
     pub idle_atlas_gen: u64,
+    pub touchpad_key: Option<nekoland_ui::TouchpadKey>,
+    pub touchpad_texture: UiTexture,
+    pub touchpad_gen: u64,
+    pub touchpad_idle_texture: UiTexture,
+    pub touchpad_idle_gen: u64,
 }
 
 impl Default for VirtualPadOutputRenderState {
@@ -359,6 +378,11 @@ impl Default for VirtualPadOutputRenderState {
             atlas_gen: 0,
             idle_atlas_texture: UiTexture::default(),
             idle_atlas_gen: 0,
+            touchpad_key: None,
+            touchpad_texture: UiTexture::default(),
+            touchpad_gen: 0,
+            touchpad_idle_texture: UiTexture::default(),
+            touchpad_idle_gen: 0,
         }
     }
 }
@@ -389,6 +413,31 @@ impl VirtualPadOutputRenderState {
         self.idle_atlas_texture.texture()
     }
 
+    pub fn touchpad_needs_bake(&self, key: nekoland_ui::TouchpadKey) -> bool {
+        self.touchpad_key != Some(key) || self.touchpad_texture.texture().is_none()
+    }
+
+    pub fn mark_touchpad_baked(&mut self, key: nekoland_ui::TouchpadKey) {
+        self.touchpad_key = Some(key);
+        self.touchpad_gen = self.touchpad_gen.saturating_add(1);
+    }
+
+    pub fn touchpad_texture(&self) -> Option<&GlesTexture> {
+        self.touchpad_texture.texture()
+    }
+
+    pub fn touchpad_idle_needs_bake(&self) -> bool {
+        self.touchpad_idle_texture.texture().is_none()
+    }
+
+    pub fn mark_touchpad_idle_baked(&mut self) {
+        self.touchpad_idle_gen = self.touchpad_idle_gen.saturating_add(1);
+    }
+
+    pub fn touchpad_idle_texture(&self) -> Option<&GlesTexture> {
+        self.touchpad_idle_texture.texture()
+    }
+
     /// Return a persistent `PixelShaderElement` for `slot_idx`, updating its
     /// uniforms ONLY when the quantized snapshot changes (0 damage when idle).
     pub fn shader_element(
@@ -401,12 +450,13 @@ impl VirtualPadOutputRenderState {
         accent_rgb: [u8; 3],
     ) -> PixelShaderElement {
         let snap = PadUniformSnapshot::from_visual(visual, scale, base_rgb, accent_rgb);
+        let deadzone_dp = f64::from(snap.deadzone_dp_q) / 100.0;
         let area =
             Rectangle::<i32, Logical>::new(Point::from((0, 0)), Size::from(snap.logical_size));
         if let Some(existing) = self.shaders[slot_idx].as_mut() {
             if self.snapshots[slot_idx] != Some(snap) {
                 existing.resize(area, None);
-                existing.update_uniforms(snap.to_uniforms(visual, scale));
+                existing.update_uniforms(snap.to_uniforms(visual, scale, deadzone_dp));
                 self.snapshots[slot_idx] = Some(snap);
             }
             return existing.clone();
@@ -416,7 +466,7 @@ impl VirtualPadOutputRenderState {
             area,
             None,
             1.0,
-            snap.to_uniforms(visual, scale),
+            snap.to_uniforms(visual, scale, deadzone_dp),
             Kind::Unspecified,
         );
         self.shaders[slot_idx] = Some(created.clone());

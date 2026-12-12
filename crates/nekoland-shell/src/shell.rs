@@ -93,7 +93,7 @@ impl Shell {
             let mut pad = app
                 .world_mut()
                 .resource_mut::<crate::virtual_pad::VirtualPad>();
-            pad.apply_config(&config.virtual_pad);
+            pad.apply_config(&config.virtual_pad, config.virtual_pad.enabled);
         }
         app.world_mut()
             .resource_mut::<crate::components::InputDevices>()

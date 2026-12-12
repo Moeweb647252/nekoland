@@ -183,20 +183,31 @@ pub struct PadRects {
 }
 
 impl PadRects {
+    /// Effective geometry after screen-size clamping (12 §2). Sizes are
+    /// clamped so the two columns never overlap and the stack never reaches
+    /// the top bar.
     pub fn compute(screen: Size, top_bar_h: f64, config: &VirtualPadConfig) -> Self {
-        let size = f64::from(config.pad_size).clamp(104.0, 152.0);
-        let y_lb_max = (screen.height - BOTTOM_MARGIN_DP - size).max(0.0);
-        let y_lb_min = (top_bar_h + TOP_BAR_CLEARANCE_DP + size + VERTICAL_GAP_DP).min(y_lb_max);
-        let y_lb_raw = screen.height - BOTTOM_MARGIN_DP - size + f64::from(config.vertical_offset);
+        let edge = f64::from(config.edge_margin);
+        let bottom = f64::from(config.bottom_margin);
+        let gap = f64::from(config.vertical_gap);
+        let (chord, touchpad) = effective_pad_sizes(screen, top_bar_h, config);
+        let offset = f64::from(config.vertical_offset);
+        // Vertical clamp: keep the chord stack below the top bar and above the
+        // bottom margin.
+        let y_lb_max = (screen.height - bottom - touchpad[1]).max(0.0);
+        let y_lb_min = (top_bar_h + TOP_BAR_CLEARANCE_DP + chord + gap).min(y_lb_max);
+        let y_lb_raw = screen.height - bottom - touchpad[1] + offset;
         let y_lb = y_lb_raw.clamp(y_lb_min, y_lb_max);
-        let y_lt = (y_lb - VERTICAL_GAP_DP - size).max(0.0);
-        let x_left = EDGE_MARGIN_DP;
-        let x_right = (screen.width - EDGE_MARGIN_DP - size).max(0.0);
+        let y_lt = (y_lb - gap - chord).max(0.0);
+        let x_left = edge;
+        let x_right = (screen.width - edge - touchpad[0]).max(0.0);
+        let x_left_top = edge;
+        let x_right_top = (screen.width - edge - chord).max(0.0);
         Self {
-            left_top: Rect::new(x_left, y_lt, size, size),
-            left_bottom: Rect::new(x_left, y_lb, size, size),
-            right_top: Rect::new(x_right, y_lt, size, size),
-            right_bottom: Rect::new(x_right, y_lb, size, size),
+            left_top: Rect::new(x_left_top, y_lt, chord, chord),
+            left_bottom: Rect::new(x_left, y_lb, touchpad[0], touchpad[1]),
+            right_top: Rect::new(x_right_top, y_lt, chord, chord),
+            right_bottom: Rect::new(x_right, y_lb, touchpad[0], touchpad[1]),
         }
     }
 
@@ -428,6 +439,43 @@ pub fn accelerate_delta(delta: Point, dt: Duration) -> Point {
     accelerate_delta_with(delta, dt, TouchpadTuning::default())
 }
 
+/// Center deadzone radius for the chord pad (12 §3.3): 16 dp at the 128 dp
+/// default, clamped to 12..=24 dp.
+pub fn chord_deadzone_dp(chord_size_dp: f64) -> f64 {
+    (chord_size_dp * 0.125).clamp(12.0, 24.0)
+}
+
+/// Resolve the configured sizes, then clamp them to the screen (12 §2).
+pub fn effective_pad_sizes(
+    screen: Size,
+    top_bar_h: f64,
+    config: &VirtualPadConfig,
+) -> (f64, [f64; 2]) {
+    let edge = f64::from(config.edge_margin);
+    let bottom = f64::from(config.bottom_margin);
+    let gap = f64::from(config.vertical_gap);
+    let max_half_width = ((screen.width - 2.0 * edge - 16.0) / 2.0).max(64.0);
+    let mut chord = f64::from(config.chord_size()).clamp(88.0, 256.0);
+    let configured = config.touchpad_size();
+    let mut touchpad = [
+        f64::from(configured[0]).clamp(64.0, 360.0),
+        f64::from(configured[1]).clamp(64.0, 360.0),
+    ];
+    chord = chord.min(max_half_width);
+    touchpad[0] = touchpad[0].min(max_half_width);
+    // The two columns share the same x origin per side, so the touchpad
+    // (which sets the bottom rect width) also bounds the chord width visually.
+    touchpad[0] = touchpad[0].min(max_half_width);
+    let available_h = (screen.height - top_bar_h - TOP_BAR_CLEARANCE_DP - bottom).max(0.0);
+    let needed = chord + touchpad[1] + gap;
+    if needed > available_h && needed > 0.0 {
+        let ratio = available_h / needed;
+        chord *= ratio;
+        touchpad[1] *= ratio;
+    }
+    (chord.max(32.0), touchpad.map(|value| value.max(32.0)))
+}
+
 /// Clockwise angle from North in `[0, 2*PI)` matching the GLSL shader formula.
 pub fn polar_north_angle(dx: f64, dy: f64) -> f64 {
     (dy.atan2(dx) + FRAC_PI_2).rem_euclid(TAU)
@@ -440,7 +488,12 @@ fn ang_diff(a: f64, b: f64) -> f64 {
 
 /// Compute 8-sector index with center deadzone (`16 dp`) and `6°` hysteresis.
 pub fn chord_sector(dx: f64, dy: f64, current: Option<u8>) -> Option<u8> {
-    if dx.hypot(dy) < CHORD_DEADZONE_DP {
+    chord_sector_with(dx, dy, current, CHORD_DEADZONE_DP)
+}
+
+/// Deadzone-aware variant used by the runtime chord pad (12 §3.3).
+pub fn chord_sector_with(dx: f64, dy: f64, current: Option<u8>, deadzone_dp: f64) -> Option<u8> {
+    if dx.hypot(dy) < deadzone_dp {
         return None;
     }
     let theta = polar_north_angle(dx, dy);
@@ -934,18 +987,38 @@ struct ChordContact {
     mod_locked_during_hold: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChordKeyboardState {
     left: Option<ChordContact>,
     right: Option<ChordContact>,
     active_group: Option<u8>,
     latched_group: Option<u8>,
+    deadzone: f64,
     pub shift: ModState,
     pub ctrl: ModState,
     pub alt: ModState,
 }
 
+impl Default for ChordKeyboardState {
+    fn default() -> Self {
+        Self {
+            left: None,
+            right: None,
+            active_group: None,
+            latched_group: None,
+            deadzone: CHORD_DEADZONE_DP,
+            shift: ModState::Off,
+            ctrl: ModState::Off,
+            alt: ModState::Off,
+        }
+    }
+}
+
 impl ChordKeyboardState {
+    pub fn set_deadzone(&mut self, deadzone_dp: f64) {
+        self.deadzone = deadzone_dp;
+    }
+
     pub fn on_down(&mut self, slot: TouchSlot, pad: PadSlot, pos: Point, now: Duration) {
         let contact = ChordContact {
             slot,
@@ -977,8 +1050,8 @@ impl ChordKeyboardState {
 
     pub fn on_motion(&mut self, slot: TouchSlot, pos: Point, now: Duration) {
         if let Some(left) = self.left.as_mut().filter(|c| c.slot == slot) {
-            update_chord_contact(left, pos);
-            if left.had_sector || left.max_disp >= CHORD_DEADZONE_DP {
+            update_chord_contact(left, pos, self.deadzone);
+            if left.had_sector || left.max_disp >= self.deadzone {
                 left.next_mod_lock = None;
             }
             self.active_group = left.sector;
@@ -992,8 +1065,8 @@ impl ChordKeyboardState {
         let current_group = self.active_group.or(self.latched_group);
         if let Some(right) = self.right.as_mut().filter(|c| c.slot == slot) {
             let prev_sector = right.sector;
-            update_chord_contact(right, pos);
-            if right.had_sector || right.max_disp >= CHORD_DEADZONE_DP {
+            update_chord_contact(right, pos, self.deadzone);
+            if right.had_sector || right.max_disp >= self.deadzone {
                 right.next_bksp_repeat = None;
             }
             if right.sector != prev_sector {
@@ -1020,7 +1093,7 @@ impl ChordKeyboardState {
             } else if left.had_sector {
                 self.latched_group = None;
             } else if !left.mod_locked_during_hold
-                && left.max_disp < CHORD_DEADZONE_DP
+                && left.max_disp < self.deadzone
                 && now.saturating_sub(left.down_time) <= CHORD_CENTER_TAP_MAX
             {
                 self.shift = self.shift.toggle_oneshot();
@@ -1038,7 +1111,7 @@ impl ChordKeyboardState {
                     self.commit_chord(group, sector, events);
                 }
             } else if !right.had_sector
-                && right.max_disp < CHORD_DEADZONE_DP
+                && right.max_disp < self.deadzone
                 && now.saturating_sub(right.down_time) <= CHORD_CENTER_TAP_MAX
             {
                 self.emit_key_with_mods(KEY_SPACE, events);
@@ -1057,6 +1130,28 @@ impl ChordKeyboardState {
     }
 
     pub fn cancel_all(&mut self) {
+        self.cancel_all_with(&mut Vec::new());
+    }
+
+    /// Cancel held contacts. `events` receives releases for any key the pad
+    /// injected but never released (12 §5: disabling the pad must not leave a
+    /// key or button held on the seat).
+    pub fn cancel_all_with(&mut self, events: &mut Vec<VirtualPadEvent>) {
+        if self.left.is_some() || self.right.is_some() {
+            for (modifier, state) in [
+                (ChordMod::Shift, &mut self.shift),
+                (ChordMod::Ctrl, &mut self.ctrl),
+                (ChordMod::Alt, &mut self.alt),
+            ] {
+                if state.is_active() {
+                    *state = ModState::Off;
+                    events.push(VirtualPadEvent::Key {
+                        keycode: modifier.keycode(),
+                        pressed: false,
+                    });
+                }
+            }
+        }
         self.left = None;
         self.right = None;
         self.active_group = None;
@@ -1065,7 +1160,7 @@ impl ChordKeyboardState {
     pub fn tick(&mut self, now: Duration, events: &mut Vec<VirtualPadEvent>) {
         if let Some(left) = self.left.as_mut()
             && !left.had_sector
-            && left.max_disp < CHORD_DEADZONE_DP
+            && left.max_disp < self.deadzone
             && left.next_mod_lock.is_some_and(|due| now >= due)
         {
             left.next_mod_lock = None;
@@ -1090,7 +1185,7 @@ impl ChordKeyboardState {
 
         let should_fire = self.right.as_ref().is_some_and(|right| {
             !right.had_sector
-                && right.max_disp < CHORD_DEADZONE_DP
+                && right.max_disp < self.deadzone
                 && right.next_bksp_repeat.is_some_and(|due| now >= due)
         });
         if !should_fire {
@@ -1114,12 +1209,12 @@ impl ChordKeyboardState {
 
     pub fn next_deadline(&self) -> Option<Duration> {
         let left_due = self.left.and_then(|left| {
-            (!left.had_sector && left.max_disp < CHORD_DEADZONE_DP)
+            (!left.had_sector && left.max_disp < self.deadzone)
                 .then_some(left.next_mod_lock)
                 .flatten()
         });
         let right_bksp = self.right.and_then(|right| {
-            (!right.had_sector && right.max_disp < CHORD_DEADZONE_DP)
+            (!right.had_sector && right.max_disp < self.deadzone)
                 .then_some(right.next_bksp_repeat)
                 .flatten()
         });
@@ -1224,13 +1319,13 @@ impl ChordKeyboardState {
     }
 }
 
-fn update_chord_contact(contact: &mut ChordContact, pos: Point) {
+fn update_chord_contact(contact: &mut ChordContact, pos: Point, deadzone_dp: f64) {
     let dx = pos.x - contact.down_pos.x;
     let dy = pos.y - contact.down_pos.y;
     let dist = dx.hypot(dy);
     contact.last_pos = pos;
     contact.max_disp = contact.max_disp.max(dist);
-    contact.sector = chord_sector(dx, dy, contact.sector);
+    contact.sector = chord_sector_with(dx, dy, contact.sector, deadzone_dp);
     if contact.sector.is_some() {
         contact.had_sector = true;
     }
@@ -1309,10 +1404,30 @@ impl Default for VirtualPad {
 }
 
 impl VirtualPad {
-    pub fn apply_config(&mut self, config: &VirtualPadConfig) {
+    /// Apply a reloaded `[virtual_pad]`. `previous_enabled` is the value from
+    /// the configuration that was in effect before the reload, so an explicit
+    /// `enabled = false` releases touches while unrelated edits do not close
+    /// a pad the control center opened (12 §5).
+    pub fn apply_config(
+        &mut self,
+        config: &VirtualPadConfig,
+        previous_enabled: bool,
+    ) -> Vec<VirtualPadEvent> {
         self.config = config.clone();
-        self.enabled = config.enabled;
         self.touchpad.set_tuning(TouchpadTuning::from(config));
+        self.chord
+            .set_deadzone(chord_deadzone_dp(f64::from(config.chord_size())));
+        let mut events = Vec::new();
+        if config.enabled != previous_enabled {
+            self.enabled = config.enabled;
+            if !self.enabled {
+                self.touchpad.cancel_all(&mut events);
+                self.chord.cancel_all_with(&mut events);
+                self.bindings.clear();
+                self.fades = [PadFade::default(); 4];
+            }
+        }
+        events
     }
 
     pub fn set_enabled(&mut self, enabled: bool) -> Vec<VirtualPadEvent> {
@@ -1457,7 +1572,7 @@ impl VirtualPad {
         self.last_now = now;
         let mut events = Vec::new();
         self.touchpad.cancel_all(&mut events);
-        self.chord.cancel_all();
+        self.chord.cancel_all_with(&mut events);
         self.bindings.clear();
         self.fades = [PadFade::default(); 4];
         self.build_step(events, screen, top_bar_h, now)
@@ -1664,6 +1779,119 @@ mod tests {
         };
         let clamped = PadRects::compute(SCREEN, TOP_BAR, &high);
         assert!((clamped.left_top.y - (TOP_BAR + 8.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn large_and_independent_pad_sizes_are_honoured() {
+        let config = VirtualPadConfig {
+            pad_size: 200.0,
+            ..VirtualPadConfig::default()
+        };
+        let rects = PadRects::compute(SCREEN, TOP_BAR, &config);
+        assert_eq!(rects.left_top.width, 200.0);
+        assert_eq!(rects.left_bottom.width, 200.0);
+
+        let config = VirtualPadConfig {
+            pad_size: 200.0,
+            chord_size: Some(96.0),
+            touchpad_size: Some([220.0, 160.0]),
+            ..VirtualPadConfig::default()
+        };
+        let rects = PadRects::compute(SCREEN, TOP_BAR, &config);
+        assert_eq!(rects.left_top.width, 96.0);
+        assert_eq!(rects.left_bottom.width, 220.0);
+        assert_eq!(rects.left_bottom.height, 160.0);
+        assert_eq!(
+            rects.right_bottom.x,
+            1280.0 - 12.0 - 220.0,
+            "right column follows the wide touchpad"
+        );
+    }
+
+    #[test]
+    fn huge_pads_are_clamped_to_the_screen() {
+        let config = VirtualPadConfig {
+            pad_size: 256.0,
+            touchpad_size: Some([360.0, 360.0]),
+            ..VirtualPadConfig::default()
+        };
+        let rects = PadRects::compute(SCREEN, TOP_BAR, &config);
+        // Two 360 dp columns plus margins would overlap on a 1280 screen.
+        assert!(rects.left_bottom.x + rects.left_bottom.width <= rects.right_bottom.x);
+        assert!(rects.left_top.y >= TOP_BAR + 8.0);
+        assert!(rects.left_top.y + rects.left_top.height + 14.0 <= rects.left_bottom.y);
+    }
+
+    #[test]
+    fn chord_deadzone_scales_with_the_pad() {
+        assert_eq!(chord_deadzone_dp(128.0), 16.0);
+        assert_eq!(chord_deadzone_dp(88.0), 12.0);
+        assert_eq!(chord_deadzone_dp(256.0), 24.0);
+        let mut chord = ChordKeyboardState::default();
+        chord.set_deadzone(chord_deadzone_dp(256.0));
+        // In a 24 dp deadzone a 20 dp offset must still be None.
+        assert_eq!(chord_sector_with(20.0, 0.0, None, 24.0), None);
+        assert_eq!(chord_sector_with(30.0, 0.0, None, 24.0), Some(2));
+    }
+
+    #[test]
+    fn reload_keeps_runtime_enabled_unless_the_field_changes() {
+        let mut pad = VirtualPad::default();
+        pad.set_enabled(true);
+        let config = VirtualPadConfig {
+            pointer_speed: 2.0,
+            ..VirtualPadConfig::default()
+        };
+        // The config file still says `enabled = false`, but the control
+        // center turned the pad on; an unrelated edit must keep it on.
+        assert!(pad.apply_config(&config, false).is_empty());
+        assert!(pad.enabled);
+
+        let config = VirtualPadConfig {
+            enabled: false,
+            pointer_speed: 2.0,
+            ..VirtualPadConfig::default()
+        };
+        // Start a drag so the left button is held, then disable via config.
+        let lb = center(pad.rects(SCREEN, TOP_BAR).left_bottom);
+        pad.on_touch_down(
+            Entity::PLACEHOLDER,
+            TouchSlot(0),
+            lb,
+            SCREEN,
+            TOP_BAR,
+            ms(0),
+        )
+        .unwrap();
+        pad.on_touch_up(TouchSlot(0), SCREEN, TOP_BAR, ms(80))
+            .unwrap();
+        pad.on_touch_down(
+            Entity::PLACEHOLDER,
+            TouchSlot(0),
+            lb,
+            SCREEN,
+            TOP_BAR,
+            ms(160),
+        )
+        .unwrap();
+        pad.on_touch_motion(
+            TouchSlot(0),
+            Point::new(lb.x + 20.0, lb.y),
+            SCREEN,
+            TOP_BAR,
+            ms(176),
+        )
+        .unwrap();
+        let events = pad.apply_config(&config, true);
+        assert!(!pad.enabled);
+        assert!(!pad.has_active_touch(), "touches must be cancelled");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                VirtualPadEvent::PointerButton { pressed: false, .. }
+            )),
+            "a dragged button must be released: {events:?}"
+        );
     }
 
     #[test]

@@ -282,6 +282,33 @@ impl OutputUi {
         self.time = time.as_secs_f64();
     }
 
+    pub fn virtual_pad_touchpad_atlas(
+        &mut self,
+        output: nekoland_shell::bevy_ecs::prelude::Entity,
+        spec: nekoland_ui::TouchpadAtlasSpec,
+        theme: nekoland_ui::Theme,
+        idle: bool,
+    ) -> PaintResult {
+        let mut events = Vec::new();
+        let key = SurfaceKey {
+            output,
+            kind: nekoland_shell::ui::SurfaceKind::Osk,
+        };
+        let (paint, _) = self.run_surface(
+            key,
+            spec.logical_size(),
+            self.density,
+            theme,
+            spec.scale,
+            &mut events,
+            |ui, _icons, out| {
+                nekoland_ui::paint_touchpad_atlas(ui, spec, theme, idle);
+                out.content_rect = Rect::from_min_size(Pos2::ZERO, spec.logical_size());
+            },
+        );
+        paint
+    }
+
     pub fn virtual_pad_atlas(
         &mut self,
         output: nekoland_shell::bevy_ecs::prelude::Entity,
