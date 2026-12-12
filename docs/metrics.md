@@ -2830,3 +2830,23 @@ accept/read/flush 轮次不算空闲唤醒。
 - 结构计数保持不变。Shell 写 API 白名单 13，`relayout()` 与 `dispatch()` 合计 0，
   `queue_redraw` 与 `queue_all_outputs()` 合计 33，`UiActionMsg` 构造点 1，
   shell 接收 `&mut World` 的函数 2。
+
+## 2026-12-12 动画重构 A-10 补测（R-SHELL-3、R-RENDER-4）
+
+- 平板 tty 后端通过同一条 IPC 连接注入触摸。松手后等到观察点才第一次
+  `dump`，期间不轮询、不推进时钟。以下时间为发起查询的时刻，未测物理上屏延迟。
+- 旧版 `f1cad7ccadc1` 从系统菜单选择 Launchpad 后 150 ms 仍未打开。
+  点外部关闭控制中心后 1.1 s 仍有面板实体，进度为 0.003248。
+- 新版 `b6ccdd28f898` 三次独立操作中，松手后 30、50、150 ms 查询的
+  Launchpad 进度分别为 0.099、0.577、0.929，随后均收敛到 1。
+  控制中心退场分别在 450、500、600 ms 查询，进度均为 0，面板实体均已删除。
+- 各轮静置 1.2 s，`rendered` 和 `skipped` 均无增量，主循环仅处理一次统计
+  查询，定时器只剩 `Clock`。末轮 RSS 114236 KiB，累计平均每帧 CPU 4265 µs。
+- `m5` 新增冻结时钟和真实时钟下的菜单松手测试、120 Hz 真实时钟下的控制中心
+  开合测试。旧版分别复现动作未送达和进度停在 0.995939。Shell 测试覆盖
+  零时间差下从 0.0001、0.001、0.0019 关闭并归还焦点、实测高度回写后的
+  首帧位置，以及键盘隐藏时输入法回报触发顶栏重画。
+- `cargo fmt --check`、工作区 Clippy、657 项测试和 ARM64 dist 构建通过，
+  包含空闲唤醒与熄屏 60 秒测试。Shell 写 API 白名单 13，`relayout()` 与
+  `dispatch()` 合计 0，`queue_redraw` 与 `queue_all_outputs()` 合计 33，
+  `UiActionMsg` 构造点 1，shell 接收 `&mut World` 的函数 2。

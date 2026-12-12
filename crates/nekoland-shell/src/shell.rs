@@ -515,8 +515,18 @@ impl Shell {
     }
 
     pub fn set_ui_rect(&mut self, entity: Entity, rect: Rect) {
-        if let Some(mut surface) = self.app.world_mut().get_mut::<crate::ui::UiSurface>(entity) {
-            surface.rect = rect;
+        let world = self.app.world_mut();
+        let Some(mut surface) = world.get_mut::<crate::ui::UiSurface>(entity) else {
+            return;
+        };
+        if surface.rect == rect {
+            return;
+        }
+        surface.rect = rect;
+        if let Some(transition) = world.get::<crate::ui::UiTransition>(entity).copied()
+            && let Some(mut offset) = world.get_mut::<UiOffset>(entity)
+        {
+            offset.set_if_neq(transition.composite(rect).offset);
         }
     }
 
@@ -5318,6 +5328,51 @@ mod tests {
     }
 
     #[test]
+    fn near_zero_control_center_exit_releases_focus_and_surface_in_one_update() {
+        use crate::{
+            focus::{FocusTarget, KeyboardFocus},
+            policy::{UiActionMsg, UiMotionCmd},
+            ui::SurfaceKind::ControlCenter,
+        };
+
+        let (mut shell, output) = output_shell();
+        let window = canvas_window(&mut shell, output, Rect::new(0.0, 40.0, 800.0, 560.0));
+        let panel_action = |action| UiActionMsg {
+            output,
+            surface: None,
+            opened_by: InputKind::Touch,
+            action,
+        };
+        let mut update = UpdateOutput::default();
+        for progress in [0.0001, 0.001, 0.0019] {
+            shell.send(panel_action(UiAction::ToggleControlCenter));
+            shell.send(UiMotionCmd::Track {
+                output,
+                kind: ControlCenter,
+                progress,
+            });
+            shell.update(&FrameInput::default(), &mut update);
+            let entity = ui_surface_on_output(shell.world(), output, ControlCenter).unwrap();
+            assert_eq!(transition_progress(&shell, output, ControlCenter), progress);
+            assert_eq!(
+                shell.world().resource::<KeyboardFocus>().0,
+                FocusTarget::Internal
+            );
+
+            shell.send(panel_action(UiAction::CloseControlCenter));
+            shell.update(&FrameInput::default(), &mut update);
+            assert!(shell.world().get_entity(entity).is_err());
+            assert_eq!(
+                shell.world().resource::<KeyboardFocus>().0,
+                FocusTarget::Window(window)
+            );
+            assert!(update.redraw.contains(&output));
+            shell.update(&FrameInput::default(), &mut update);
+            assert!(update.redraw.is_empty());
+        }
+    }
+
+    #[test]
     fn control_center_samples_its_first_presentation_and_goes_quiet_after_exit() {
         use crate::ui::SurfaceKind::ControlCenter;
 
@@ -5340,6 +5395,11 @@ mod tests {
         let first = transition_progress(&shell, output, ControlCenter);
         assert!(first > 0.0 && first < 1.0);
         assert!(update.redraw.contains(&output));
+        let measured = Rect::new(312.0, 40.0, 320.0, 522.0);
+        shell.set_ui_rect(entity, measured);
+        let pose = crate::ui::UiComposite::of(shell.world(), entity);
+        let drawn = crate::ui::UiSurface::composited_rect(measured, pose);
+        assert!((drawn.y + drawn.height - first * (measured.y + measured.height)).abs() < 1e-9);
 
         shell.send(panel_action(UiAction::CloseControlCenter));
         shell.update(&frame(16), &mut update);

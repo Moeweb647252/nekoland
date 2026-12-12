@@ -39,15 +39,15 @@ impl TransitionKind {
         }
     }
 
-    fn compose(self, surface: &UiSurface, progress: f64) -> UiComposite {
+    fn compose(self, rect: Rect, progress: f64) -> UiComposite {
         let base = UiComposite::default();
         match self {
             Self::SlideDown => UiComposite {
-                offset: UiOffset(Point::new(0.0, (progress - 1.0) * surface.rect.height)),
+                offset: UiOffset(Point::new(0.0, (progress - 1.0) * (rect.y + rect.height))),
                 ..base
             },
             Self::SlideLeft => UiComposite {
-                offset: UiOffset(Point::new((1.0 - progress) * surface.rect.width, 0.0)),
+                offset: UiOffset(Point::new((1.0 - progress) * rect.width, 0.0)),
                 ..base
             },
             Self::ZoomFade => UiComposite {
@@ -72,6 +72,10 @@ pub struct UiTransition {
 }
 
 impl UiTransition {
+    pub(crate) fn composite(&self, rect: Rect) -> UiComposite {
+        self.kind.compose(rect, self.driver.position())
+    }
+
     pub(super) fn new(
         kind: TransitionKind,
         open: bool,
@@ -146,7 +150,7 @@ pub(super) fn spawn_ui_surface(
     transition: Option<UiTransition>,
 ) {
     let pose = transition.map_or_else(UiComposite::default, |motion| {
-        motion.kind.compose(&surface, motion.driver.position())
+        motion.composite(surface.rect)
     });
     let mut entity = commands.spawn((surface, pose.offset, pose.opacity, pose.scale));
     if let Some(transition) = transition {
@@ -234,20 +238,18 @@ pub fn advance_ui_transitions(
     mut redraw: ResMut<RedrawRequest>,
 ) {
     for (surface, mut transition, mut offset, mut opacity, mut scale) in &mut surfaces {
-        let mut queue = false;
         let sample = clock.next_present(surface.output).max(clock.now);
         let dt = sample.saturating_sub(transition.last_sample).as_secs_f64();
         let mut next = *transition;
-        if next.kind == TransitionKind::Fade {
-            queue = next.driver.step(dt) && dt > 0.0;
-        } else if dt > 0.0 {
-            queue = next.driver.step(dt.min(0.1));
-        }
+        let elapsed = if next.kind == TransitionKind::Fade {
+            dt
+        } else {
+            dt.min(0.1)
+        };
+        let mut queue = next.driver.step(elapsed) && dt > 0.0;
         next.last_sample = next.last_sample.max(sample);
         transition.set_if_neq(next);
-        let pose = transition
-            .kind
-            .compose(surface, transition.driver.position());
+        let pose = transition.composite(surface.rect);
         queue |= offset.set_if_neq(pose.offset);
         queue |= opacity.set_if_neq(pose.opacity);
         queue |= scale.set_if_neq(pose.scale);
@@ -330,6 +332,14 @@ pub fn animate_thumbnails(
 mod tests {
     use super::*;
     use bevy_ecs::system::RunSystemOnce;
+
+    #[test]
+    fn slide_down_clears_the_top_inset_at_zero_progress() {
+        let panel = Rect::new(312.0, 40.0, 320.0, 522.0);
+        let pose = TransitionKind::SlideDown.compose(panel, 0.0);
+        let rect = UiSurface::composited_rect(panel, pose);
+        assert_eq!(rect.y + rect.height, 0.0);
+    }
 
     #[test]
     fn each_output_advances_only_its_own_transition_and_redraw() {

@@ -620,6 +620,16 @@ impl UiRuntime {
         outputs
     }
 
+    pub(crate) fn needs_frame(&self, world: &bevy_ecs::prelude::World, output: Entity) -> bool {
+        self.surfaces.values().any(|surface| {
+            surface.output == output
+                && (surface.pending_redraw
+                    || world
+                        .get::<nekoland_shell::ui::UiTransition>(surface.entity)
+                        .is_some_and(|transition| transition.driver.is_animating()))
+        })
+    }
+
     pub fn request_redraw(&mut self, entity: Entity) {
         if let Some(surface) = self.surfaces.get_mut(&entity) {
             surface.pending_redraw = true;

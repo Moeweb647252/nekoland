@@ -145,8 +145,12 @@ pub(super) fn paint_surface(
             .ui
             .push_action(paint.output, paint.entity, action.clone());
     }
+    if !actions.is_empty() {
+        state.loop_signal.wakeup();
+    }
     let key = nekoland_shell::ops::TimerKey::UiRepaint(paint.entity);
     if repaint_delay.is_zero() {
+        state.timers.disarm(&key);
         state.ui.request_animation_redraw(paint.entity);
     } else if repaint_delay != std::time::Duration::MAX {
         state.arm_timer_after(key, repaint_delay);

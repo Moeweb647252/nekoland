@@ -208,6 +208,22 @@ fn tap_ui_action_matching(
     fraction: f64,
     slot: u32,
 ) {
+    let (x, y) = ui_action_location(dump, action, text, fraction);
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+}
+
+fn ui_action_location(
+    dump: &serde_json::Value,
+    action: &str,
+    text: Option<&str>,
+    fraction: f64,
+) -> (f64, f64) {
     let node = dump["ui"]
         .as_array()
         .unwrap()
@@ -232,13 +248,7 @@ fn tap_ui_action_matching(
     let y = origin_y
         + rect["y"].as_i64().unwrap() as f64
         + rect["height"].as_i64().unwrap() as f64 / 2.0;
-    compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Down { slot, x, y })
-        .unwrap();
-    compositor
-        .inject_touch(nekoland_ipc::TouchCommand::Up { slot })
-        .unwrap();
-    compositor.clock_advance(16).unwrap();
+    (x, y)
 }
 
 fn ui_origin(dump: &serde_json::Value, node: &serde_json::Value) -> (f64, f64) {
@@ -3338,6 +3348,99 @@ fn launchpad_composites_theme_icons_above_the_panel_and_centers_names() {
     assert!(
         midpoint.abs_diff(center) <= 2,
         "label {midpoint}, icon {center}"
+    );
+}
+
+#[test]
+fn menu_release_starts_launchpad_without_another_event() {
+    for clock in ["manual", "real"] {
+        assert_menu_release_starts_launchpad(clock);
+    }
+}
+
+fn assert_menu_release_starts_launchpad(clock: &str) {
+    let compositor = Compositor::start(&["--clock", clock]).unwrap();
+    let bar = wait_for_json(&compositor, |dump| {
+        dump["ui"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["action"] == "system"))
+    });
+    let tap = |(x, y)| {
+        compositor
+            .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 0, x, y })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(90));
+        compositor
+            .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+            .unwrap();
+    };
+    tap(ui_action_location(&bar, "system", None, 0.5));
+    let menu = wait_for_json(&compositor, |dump| {
+        dump["ui"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|node| node["text"] == "Launchpad"))
+    });
+    tap(ui_action_location(
+        &menu,
+        "menu:system",
+        Some("Launchpad"),
+        0.5,
+    ));
+    std::thread::sleep(Duration::from_millis(180));
+    let first = compositor.dump().unwrap();
+    assert_eq!(first["launchpad"]["open"], true);
+    assert!(first["launchpad"]["progress"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn control_center_finishes_without_another_event() {
+    use nekoland_ipc::TouchCommand::{Down, Motion, Up};
+
+    let compositor = Compositor::start_with_output(&["--clock", "real"], "640x480@120").unwrap();
+    for event in [
+        Down {
+            slot: 0,
+            x: 320.0,
+            y: 4.0,
+        },
+        Motion {
+            slot: 0,
+            x: 320.0,
+            y: 240.0,
+        },
+        Up { slot: 0 },
+    ] {
+        compositor.inject_touch(event).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(750));
+    let opened = compositor.dump().unwrap();
+    assert_eq!(opened["control_center"]["progress"], 1.0);
+    compositor
+        .inject_touch(Down {
+            slot: 0,
+            x: 30.0,
+            y: 200.0,
+        })
+        .unwrap();
+    compositor.inject_touch(Up { slot: 0 }).unwrap();
+    std::thread::sleep(Duration::from_millis(750));
+    let closed = compositor.dump().unwrap();
+    assert_eq!(closed["control_center"]["open"], false);
+    assert_eq!(closed["control_center"]["progress"], 0.0);
+    assert!(
+        closed["ui_stats"]["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|surface| surface["kind"] != "ControlCenter")
+    );
+    assert!(
+        compositor
+            .stats()
+            .unwrap()
+            .armed_timers
+            .iter()
+            .all(|timer| !timer.contains("VBlank"))
     );
 }
 

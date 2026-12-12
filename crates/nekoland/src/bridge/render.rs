@@ -1619,23 +1619,15 @@ fn update_redraw_after_submit(
         }
         return;
     }
-    if waiting_for_frame {
-        let key = nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits());
-        state
-            .outputs
-            .redraw
-            .insert(entity, RedrawState::WaitingForEstimatedVBlank(key));
-    } else {
-        state
-            .outputs
-            .redraw
-            .entry(entity)
-            .or_insert(RedrawState::Idle)
-            .skip(
-                false,
-                nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits()),
-            );
-    }
+    state
+        .outputs
+        .redraw
+        .entry(entity)
+        .or_insert(RedrawState::Idle)
+        .skip(
+            waiting_for_frame,
+            nekoland_shell::ops::TimerKey::EstimatedVBlank(entity.to_bits()),
+        );
 }
 
 fn deliver_frame(state: &mut Nekoland, delivery: FrameDelivery) -> anyhow::Result<()> {
@@ -1799,7 +1791,22 @@ pub(crate) fn render_output_inner(
         capture_needed,
         clear_color,
     )?;
-    update_redraw_after_submit(state, entity, waiting_for_frame, had_damage);
+    let animation_needs_frame = !had_damage
+        && (snapshot_animating
+            || state.ui.needs_frame(state.shell.world(), entity)
+            || visuals.windows.iter().any(|(window, ..)| {
+                state
+                    .shell
+                    .world()
+                    .get::<nekoland_shell::animation::VisualAnimation>(*window)
+                    .is_some()
+            }));
+    update_redraw_after_submit(
+        state,
+        entity,
+        waiting_for_frame || animation_needs_frame,
+        had_damage,
+    );
     tracing::debug!(
         output = %output_name,
         windows = visuals.windows.len(),
