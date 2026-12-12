@@ -444,7 +444,7 @@ pub struct UiActionMsg {
     pub action: UiAction,
 }
 
-#[derive(Message, Debug, Clone, Copy, PartialEq)]
+#[derive(Message, Debug, Clone, PartialEq)]
 pub struct KeyAction(pub nekoland_config::BindingAction);
 
 #[derive(Message, Debug, Clone, PartialEq)]

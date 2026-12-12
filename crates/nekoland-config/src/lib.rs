@@ -27,6 +27,13 @@ pub struct Config {
     pub lock: LockConfig,
     pub rotation: RotationConfig,
     pub xwayland: XwaylandConfig,
+    /// Keyboard shortcuts. Deserialization merges user entries into
+    /// `default_bindings()` (R-CFG-3), so writing one shortcut does not wipe
+    /// the defaults.
+    #[serde(
+        default = "default_bindings",
+        deserialize_with = "deserialize_bindings"
+    )]
     pub bindings: BTreeMap<String, BindingAction>,
     pub autostart: Vec<Autostart>,
     pub debug: DebugConfig,
@@ -491,15 +498,16 @@ impl Default for XwaylandConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum BindingAction {
+pub enum BuiltinBinding {
     Launchpad,
     WindowList,
     Switcher,
     Close,
     Maximize,
     Restore,
+    Fullscreen,
     SnapLeft,
     SnapRight,
     Center,
@@ -507,26 +515,196 @@ pub enum BindingAction {
     PanRight,
     PanUp,
     PanDown,
+    Lock,
+    ToggleOsk,
+    ToggleVirtualPad,
+    ToggleTouchMode,
+    ToggleRotationLock,
+    ControlCenter,
+    NotificationCenter,
+    MoveToNextOutput,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    BrightnessUp,
+    BrightnessDown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingAction {
+    None,
+    Builtin(BuiltinBinding),
+    Spawn(Vec<String>),
+}
+
+impl Serialize for BindingAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            BindingAction::None => serializer.serialize_str("none"),
+            BindingAction::Builtin(builtin) => serializer.serialize_str(builtin.name()),
+            BindingAction::Spawn(argv) => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("spawn", argv)?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BindingAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Table(BTreeMap<String, toml::Value>),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Text(text) => resolve_action_name(&text).map_err(serde::de::Error::custom),
+            Raw::Table(table) => {
+                let mut keys = table.keys();
+                match (keys.next(), keys.next()) {
+                    (Some(key), None) if key == "spawn" => {
+                        let value = table.into_iter().next().map(|(_, value)| value);
+                        let Some(toml::Value::Array(items)) = value else {
+                            return Err(serde::de::Error::custom(
+                                "spawn must be an array of strings",
+                            ));
+                        };
+                        let argv = items
+                            .into_iter()
+                            .map(|item| match item {
+                                toml::Value::String(text) => Ok(text),
+                                _ => Err(serde::de::Error::custom(
+                                    "spawn must be an array of strings",
+                                )),
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        if argv.is_empty() || argv[0].is_empty() {
+                            return Err(serde::de::Error::custom("spawn needs a program name"));
+                        }
+                        Ok(BindingAction::Spawn(argv))
+                    }
+                    (Some(_), None) => Err(serde::de::Error::custom(
+                        "unknown binding action table; expected { spawn = [...] }",
+                    )),
+                    (None, _) => Err(serde::de::Error::custom("empty binding action")),
+                    _ => Err(serde::de::Error::custom(
+                        "a binding action needs exactly one key",
+                    )),
+                }
+            }
+        }
+    }
+}
+
+fn resolve_action_name(text: &str) -> Result<BindingAction, ConfigError> {
+    if text == "none" {
+        return Ok(BindingAction::None);
+    }
+    let builtin = BuiltinBinding::deserialize(toml::Value::String(text.to_owned()))
+        .map_err(|_| invalid("bindings", format!("unknown binding action \"{text}\"")))?;
+    Ok(BindingAction::Builtin(builtin))
+}
+
+impl BuiltinBinding {
+    pub fn name(&self) -> &'static str {
+        match self {
+            BuiltinBinding::Launchpad => "launchpad",
+            BuiltinBinding::WindowList => "window-list",
+            BuiltinBinding::Switcher => "switcher",
+            BuiltinBinding::Close => "close",
+            BuiltinBinding::Maximize => "maximize",
+            BuiltinBinding::Restore => "restore",
+            BuiltinBinding::Fullscreen => "fullscreen",
+            BuiltinBinding::SnapLeft => "snap-left",
+            BuiltinBinding::SnapRight => "snap-right",
+            BuiltinBinding::Center => "center",
+            BuiltinBinding::PanLeft => "pan-left",
+            BuiltinBinding::PanRight => "pan-right",
+            BuiltinBinding::PanUp => "pan-up",
+            BuiltinBinding::PanDown => "pan-down",
+            BuiltinBinding::Lock => "lock",
+            BuiltinBinding::ToggleOsk => "toggle-osk",
+            BuiltinBinding::ToggleVirtualPad => "toggle-virtual-pad",
+            BuiltinBinding::ToggleTouchMode => "toggle-touch-mode",
+            BuiltinBinding::ToggleRotationLock => "toggle-rotation-lock",
+            BuiltinBinding::ControlCenter => "control-center",
+            BuiltinBinding::NotificationCenter => "notification-center",
+            BuiltinBinding::MoveToNextOutput => "move-to-next-output",
+            BuiltinBinding::VolumeUp => "volume-up",
+            BuiltinBinding::VolumeDown => "volume-down",
+            BuiltinBinding::Mute => "mute",
+            BuiltinBinding::BrightnessUp => "brightness-up",
+            BuiltinBinding::BrightnessDown => "brightness-down",
+        }
+    }
+}
+
+impl From<BuiltinBinding> for BindingAction {
+    fn from(builtin: BuiltinBinding) -> Self {
+        BindingAction::Builtin(builtin)
+    }
+}
+
+fn deserialize_bindings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BindingAction>, D::Error> {
+    // R-CFG-3: start from the built-in defaults unless the user clears them
+    // with `"*" = "none"`, then overlay the remaining entries. `"none"` values
+    // only remove an existing binding and never survive into the result.
+    let user: BTreeMap<String, BindingAction> = BTreeMap::deserialize(deserializer)?;
+    let mut merged = if user
+        .get("*")
+        .is_some_and(|action| *action == BindingAction::None)
+    {
+        BTreeMap::new()
+    } else {
+        if let Some(action) = user.get("*") {
+            return Err(serde::de::Error::custom(format!(
+                "\"*\" clears all bindings and must be set to \"none\", not {action:?}"
+            )));
+        }
+        default_bindings()
+    };
+    for (key, action) in user {
+        if key == "*" {
+            continue;
+        }
+        match action {
+            BindingAction::None => {
+                merged.remove(&key);
+            }
+            action => {
+                merged.insert(key, action);
+            }
+        }
+    }
+    Ok(merged)
 }
 
 fn default_bindings() -> BTreeMap<String, BindingAction> {
     let mut bindings = BTreeMap::new();
-    bindings.insert("Super".to_owned(), BindingAction::Launchpad);
-    bindings.insert("Super+Space".to_owned(), BindingAction::Launchpad);
-    bindings.insert("Super+W".to_owned(), BindingAction::WindowList);
-    bindings.insert("Super+Tab".to_owned(), BindingAction::Switcher);
-    bindings.insert("Alt+Tab".to_owned(), BindingAction::Switcher);
-    bindings.insert("Super+Q".to_owned(), BindingAction::Close);
-    bindings.insert("Super+Up".to_owned(), BindingAction::Maximize);
-    bindings.insert("Super+Down".to_owned(), BindingAction::Restore);
-    bindings.insert("Super+Shift+Left".to_owned(), BindingAction::SnapLeft);
-    bindings.insert("Super+Shift+Right".to_owned(), BindingAction::SnapRight);
-    bindings.insert("Super+Left".to_owned(), BindingAction::PanLeft);
-    bindings.insert("Super+Right".to_owned(), BindingAction::PanRight);
-    bindings.insert("Super+Shift+Up".to_owned(), BindingAction::PanUp);
-    bindings.insert("Super+Shift+Down".to_owned(), BindingAction::PanDown);
-    bindings.insert("XF86LaunchA".to_owned(), BindingAction::WindowList);
-    bindings.insert("XF86LaunchB".to_owned(), BindingAction::Launchpad);
+    let mut insert = |key: &str, action: BuiltinBinding| {
+        bindings.insert(key.to_owned(), BindingAction::Builtin(action));
+    };
+    insert("Super", BuiltinBinding::Launchpad);
+    insert("Super+Space", BuiltinBinding::Launchpad);
+    insert("Super+W", BuiltinBinding::WindowList);
+    insert("Super+Tab", BuiltinBinding::Switcher);
+    insert("Alt+Tab", BuiltinBinding::Switcher);
+    insert("Super+Q", BuiltinBinding::Close);
+    insert("Super+Up", BuiltinBinding::Maximize);
+    insert("Super+Down", BuiltinBinding::Restore);
+    insert("Super+Shift+Left", BuiltinBinding::SnapLeft);
+    insert("Super+Shift+Right", BuiltinBinding::SnapRight);
+    insert("Super+Left", BuiltinBinding::PanLeft);
+    insert("Super+Right", BuiltinBinding::PanRight);
+    insert("Super+Shift+Up", BuiltinBinding::PanUp);
+    insert("Super+Shift+Down", BuiltinBinding::PanDown);
+    insert("XF86LaunchA", BuiltinBinding::WindowList);
+    insert("XF86LaunchB", BuiltinBinding::Launchpad);
     bindings
 }
 
@@ -534,12 +712,15 @@ fn default_bindings() -> BTreeMap<String, BindingAction> {
 #[serde(deny_unknown_fields)]
 pub struct Autostart {
     pub command: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 impl Default for Autostart {
     fn default() -> Self {
         Self {
             command: vec!["fcitx5".to_owned(), "-d".to_owned()],
+            env: BTreeMap::new(),
         }
     }
 }
@@ -796,6 +977,136 @@ mod tests {
             parsed.output.outputs["internal"].notch,
             Some([0, 0, 200, 30])
         );
+    }
+
+    #[test]
+    fn custom_bindings_keep_the_defaults() {
+        let parsed = parse(
+            r#"
+[bindings]
+"Super+Return" = { spawn = ["foot"] }
+"#
+            .trim(),
+        )
+        .expect("custom binding must parse");
+        assert_eq!(parsed.bindings.len(), default_bindings().len() + 1);
+        assert_eq!(
+            parsed.bindings["Super+Q"],
+            BindingAction::Builtin(BuiltinBinding::Close)
+        );
+        assert_eq!(
+            parsed.bindings["Super+Return"],
+            BindingAction::Spawn(vec!["foot".to_owned()])
+        );
+    }
+
+    #[test]
+    fn none_unbinds_a_single_default() {
+        let parsed = parse(
+            r#"
+[bindings]
+"Super+Q" = "none"
+"#
+            .trim(),
+        )
+        .expect("none must parse");
+        assert_eq!(parsed.bindings.len(), default_bindings().len() - 1);
+        assert!(!parsed.bindings.contains_key("Super+Q"));
+        assert!(parsed.bindings.contains_key("Super+W"));
+        assert!(
+            parsed
+                .bindings
+                .values()
+                .all(|action| *action != BindingAction::None),
+            "none sentinels must not survive the merge"
+        );
+    }
+
+    #[test]
+    fn star_none_clears_all_defaults() {
+        let parsed = parse(
+            r#"
+[bindings]
+"*" = "none"
+"Super+Return" = { spawn = ["foot"] }
+"#
+            .trim(),
+        )
+        .expect("star none must parse");
+        assert_eq!(parsed.bindings.len(), 1);
+        assert_eq!(
+            parsed.bindings["Super+Return"],
+            BindingAction::Spawn(vec!["foot".to_owned()])
+        );
+        assert!(!parsed.bindings.contains_key("Super+Q"));
+    }
+
+    #[test]
+    fn star_with_an_action_is_rejected() {
+        let error = parse(
+            r#"
+[bindings]
+"*" = "close"
+"#
+            .trim(),
+        )
+        .expect_err("star must only clear");
+        assert!(
+            error.to_string().contains("\"*\""),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn malformed_binding_actions_are_rejected() {
+        for text in [
+            "[bindings]\n\"Super+Return\" = { spawn = [] }",
+            "[bindings]\n\"Super+Return\" = { spawn = [\"\"] }",
+            "[bindings]\n\"Super+Return\" = { spawn = \"foot\" }",
+            "[bindings]\n\"Super+Return\" = { foo = 1 }",
+            "[bindings]\n\"Super+Return\" = { spawn = [\"foot\"], foo = 1 }",
+            "[bindings]\n\"Super+Return\" = \"explode\"",
+            "[bindings]\n\"Super+Return\" = {}",
+        ] {
+            parse(text).expect_err("malformed binding action must fail");
+        }
+    }
+
+    #[test]
+    fn new_builtin_actions_parse_and_serialize() {
+        for (name, builtin) in [
+            ("fullscreen", BuiltinBinding::Fullscreen),
+            ("lock", BuiltinBinding::Lock),
+            ("toggle-osk", BuiltinBinding::ToggleOsk),
+            ("toggle-virtual-pad", BuiltinBinding::ToggleVirtualPad),
+            ("toggle-touch-mode", BuiltinBinding::ToggleTouchMode),
+            ("toggle-rotation-lock", BuiltinBinding::ToggleRotationLock),
+            ("control-center", BuiltinBinding::ControlCenter),
+            ("notification-center", BuiltinBinding::NotificationCenter),
+            ("move-to-next-output", BuiltinBinding::MoveToNextOutput),
+            ("volume-up", BuiltinBinding::VolumeUp),
+            ("volume-down", BuiltinBinding::VolumeDown),
+            ("mute", BuiltinBinding::Mute),
+            ("brightness-up", BuiltinBinding::BrightnessUp),
+            ("brightness-down", BuiltinBinding::BrightnessDown),
+        ] {
+            let parsed = parse(&format!("[bindings]\n\"Super+K\" = \"{name}\"")).unwrap();
+            assert_eq!(parsed.bindings["Super+K"], BindingAction::Builtin(builtin));
+        }
+    }
+
+    #[test]
+    fn autostart_env_defaults_to_empty() {
+        let parsed = parse(
+            r#"
+[[autostart]]
+command = ["foot"]
+"#
+            .trim(),
+        )
+        .expect("autostart without env must parse");
+        assert!(parsed.autostart[0].env.is_empty());
+        assert_eq!(parsed.autostart[0].command, vec!["foot".to_owned()]);
     }
 
     #[test]

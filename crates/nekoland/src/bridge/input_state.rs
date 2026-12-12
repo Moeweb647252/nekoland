@@ -47,7 +47,7 @@ pub struct InputState {
     pub parsed_bindings: Vec<ParsedBinding>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParsedBinding {
     pub key: smithay::input::keyboard::Keysym,
     pub modifiers: nekoland_shell::KeyModifiers,
@@ -60,7 +60,7 @@ impl ParsedBinding {
         modifiers: &smithay::input::keyboard::ModifiersState,
         raw: smithay::input::keyboard::Keysym,
     ) -> Option<nekoland_config::BindingAction> {
-        (self.key == raw && self.matches_modifiers(modifiers)).then_some(self.action)
+        (self.key == raw && self.matches_modifiers(modifiers)).then(|| self.action.clone())
     }
 
     fn matches_modifiers(&self, modifiers: &smithay::input::keyboard::ModifiersState) -> bool {

@@ -3376,7 +3376,7 @@ mod tests {
     fn opening_the_launchpad_closes_the_window_list_and_leaves_overview() {
         let (mut shell, output, _first, _second) = overview_with_two_windows();
         shell.send(crate::policy::KeyAction(
-            nekoland_config::BindingAction::Launchpad,
+            nekoland_config::BuiltinBinding::Launchpad.into(),
         ));
         let mut out = UpdateOutput::default();
         shell.update(&FrameInput::default(), &mut out);

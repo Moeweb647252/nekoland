@@ -40,7 +40,7 @@ pub(crate) fn parse_bindings(config: &nekoland_config::Config) -> Vec<ParsedBind
                     ctrl: wants_ctrl,
                     logo: wants_logo,
                 },
-                action: *action,
+                action: action.clone(),
             })
         })
         .collect()
@@ -338,12 +338,13 @@ pub(crate) fn handle_key_binding(
             .shell
             .send(nekoland_shell::policy::SystemMsg::KeyPressed);
     }
+    let has_action = action.is_some();
     if key_state == KeyState::Pressed
         && let Some(action) = action
     {
         dispatch_binding(state, action);
     }
-    action.is_some()
+    has_action
 }
 
 fn key_modifiers(
@@ -935,11 +936,11 @@ mod parsed_binding_tests {
         config.bindings.clear();
         config.bindings.insert(
             "Shift+Super+Left".to_owned(),
-            nekoland_config::BindingAction::SnapLeft,
+            nekoland_config::BuiltinBinding::SnapLeft.into(),
         );
         config.bindings.insert(
             "Super+a".to_owned(),
-            nekoland_config::BindingAction::Launchpad,
+            nekoland_config::BuiltinBinding::Launchpad.into(),
         );
         let parsed = parse_bindings(&config);
         assert_eq!(parsed.len(), 2);
@@ -950,7 +951,7 @@ mod parsed_binding_tests {
         };
         assert_eq!(
             parsed[0].matches(&modifiers, Keysym::new(KEY_Left)),
-            Some(nekoland_config::BindingAction::SnapLeft)
+            Some(nekoland_config::BuiltinBinding::SnapLeft.into())
         );
         let modifiers = ModifiersState {
             logo: true,
@@ -958,7 +959,7 @@ mod parsed_binding_tests {
         };
         assert_eq!(
             parsed[1].matches(&modifiers, Keysym::from_char('a')),
-            Some(nekoland_config::BindingAction::Launchpad)
+            Some(nekoland_config::BuiltinBinding::Launchpad.into())
         );
         assert_eq!(parsed[1].matches(&modifiers, Keysym::from_char('b')), None);
     }
