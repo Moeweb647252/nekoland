@@ -217,12 +217,12 @@ fn spawn_command(state: &mut Nekoland, argv: Vec<String>, activation_token: Opti
     };
     let mut environment = application_environment(state);
     if let Some(token) = &activation_token {
-        environment.push(("XDG_ACTIVATION_TOKEN", token.clone()));
-        environment.push(("DESKTOP_STARTUP_ID", token.clone()));
+        environment.push(("XDG_ACTIVATION_TOKEN".to_owned(), token.clone()));
+        environment.push(("DESKTOP_STARTUP_ID".to_owned(), token.clone()));
     }
     let refs: Vec<(&str, &str)> = environment
         .iter()
-        .map(|(key, value)| (*key, value.as_str()))
+        .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
     if let Err(error) = crate::spawn::spawn_detached(program, args, &refs) {
         tracing::warn!(%error, "failed to spawn child");

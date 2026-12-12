@@ -3226,6 +3226,276 @@ fn autostart_receives_session_environment() {
     }
 }
 
+const ENV_PROBE: &str = r#"#!/bin/sh
+for name in "$@"; do
+  eval "value=\${$name-<unset>}"
+  printf '%s=%s\n' "$name" "$value"
+done
+"#;
+
+fn write_probe(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = dir.join("env-probe.sh");
+    std::fs::write(&probe, ENV_PROBE).unwrap();
+    let mut permissions = std::fs::metadata(&probe).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&probe, permissions).unwrap();
+    probe
+}
+
+fn write_wrapper(dir: &Path, name: &str, report: &Path, variables: &[&str]) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = dir.join(name);
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexec '{}' {} > '{}'\n",
+            dir.join("env-probe.sh").display(),
+            variables.join(" "),
+            report.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&wrapper).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, permissions).unwrap();
+    wrapper
+}
+
+fn wait_for_file(path: &Path, what: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "{what} did not produce {path:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// 09 §7: `[env]` and an explicit `ui.cursor_size` reach children.
+#[test]
+fn spawn_children_receive_env_and_cursor_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    write_probe(dir.path());
+    let report = dir.path().join("spawn-env.txt");
+    let wrapper = write_wrapper(
+        dir.path(),
+        "spawn-wrapper.sh",
+        &report,
+        &[
+            "NEKOLAND_TEST_ENV",
+            "XCURSOR_SIZE",
+            "WAYLAND_DISPLAY",
+            "NEKOLAND_SOCKET",
+        ],
+    );
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "autostart = []\n\n\
+         [output.internal]\ntransform = \"normal\"\n\n\
+         [xwayland]\nenable = false\n\n\
+         [env]\nNEKOLAND_TEST_ENV = \"from-config\"\n\n\
+         [ui]\ncursor_size = 32\n",
+    )
+    .unwrap();
+    let environment = [
+        ("XCURSOR_SIZE".to_owned(), "48".to_owned()),
+        ("NEKOLAND_TEST_ENV".to_owned(), "from-parent".to_owned()),
+    ];
+    let compositor = Compositor::start_with_env(
+        &["--config", config.to_str().unwrap()],
+        "640x480@60",
+        &environment,
+    )
+    .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Spawn {
+            argv: vec![wrapper.to_string_lossy().into_owned()],
+        })
+        .unwrap();
+    let child_env = wait_for_file(&report, "spawn");
+    assert!(
+        child_env.contains("NEKOLAND_TEST_ENV=from-config"),
+        "[env] must override the inherited value: {child_env}"
+    );
+    assert!(
+        child_env.contains("XCURSOR_SIZE=32"),
+        "explicit cursor_size must be injected: {child_env}"
+    );
+    assert!(
+        child_env.contains("WAYLAND_DISPLAY=") && child_env.contains("NEKOLAND_SOCKET="),
+        "compositor variables missing: {child_env}"
+    );
+}
+
+#[test]
+fn unconfigured_cursor_size_keeps_the_parent_value() {
+    let dir = tempfile::tempdir().unwrap();
+    write_probe(dir.path());
+    let report = dir.path().join("spawn-cursor.txt");
+    let wrapper = write_wrapper(dir.path(), "spawn-wrapper.sh", &report, &["XCURSOR_SIZE"]);
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "autostart = []\n\n[output.internal]\ntransform = \"normal\"\n\n[xwayland]\nenable = false\n",
+    )
+    .unwrap();
+    let environment = [("XCURSOR_SIZE".to_owned(), "48".to_owned())];
+    let compositor = Compositor::start_with_env(
+        &["--config", config.to_str().unwrap()],
+        "640x480@60",
+        &environment,
+    )
+    .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Spawn {
+            argv: vec![wrapper.to_string_lossy().into_owned()],
+        })
+        .unwrap();
+    // The probe writes atomically; `wait_for_file` can still see the empty
+    // file between creation and the rename, so poll for content.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let child_env = std::fs::read_to_string(&report).unwrap_or_default();
+        if !child_env.trim().is_empty() {
+            assert!(
+                child_env.trim() == "XCURSOR_SIZE=48",
+                "unconfigured cursor_size must preserve the parent value: {child_env}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "spawn produced no environment");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn autostart_entry_env_layers_over_session_env_without_display() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("autostart-env.txt");
+    let reporter = dir.path().join("autostart-env.sh");
+    std::fs::write(
+        &reporter,
+        format!(
+            "#!/bin/sh\n\
+             printf 'AUTO_A=%s\\nAUTO_B=%s\\nDISPLAY=%s\\n' \
+             \"${{AUTO_A-<unset>}}\" \"${{AUTO_B-<unset>}}\" \"${{DISPLAY-<unset>}}\" \
+             > '{}.tmp'\n\
+             mv '{}.tmp' '{}'\n",
+            report.display(),
+            report.display(),
+            report.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&reporter).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&reporter, permissions).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[output.internal]\ntransform = \"normal\"\n\n\
+             [xwayland]\nenable = false\n\n\
+             [env]\nAUTO_A = \"session\"\nAUTO_B = \"session\"\n\n\
+             [[autostart]]\ncommand = [\"{}\"]\n\
+             [autostart.env]\nAUTO_A = \"entry\"\n",
+            reporter.display()
+        ),
+    )
+    .unwrap();
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]).unwrap();
+    let autostart_env = wait_for_file(&report, "autostart");
+    assert!(
+        autostart_env.contains("AUTO_A=entry"),
+        "entry env must win over [env]: {autostart_env}"
+    );
+    assert!(
+        autostart_env.contains("AUTO_B=session"),
+        "[env] keys must reach autostart: {autostart_env}"
+    );
+    assert!(
+        autostart_env.contains("DISPLAY=<unset>"),
+        "autostart must not receive DISPLAY before XWayland: {autostart_env}"
+    );
+    // Without `[xwayland].enable` the compositor does not run XWayland at
+    // all, and the autostart environment above proves no `DISPLAY` leaked.
+    assert!(
+        compositor.dump().unwrap()["xwayland"].is_null(),
+        "autostart triggered XWayland"
+    );
+}
+
+/// 09 §7: reloading `[env]` affects processes spawned afterwards.
+#[test]
+fn reloaded_env_reaches_later_spawns() {
+    let dir = tempfile::tempdir().unwrap();
+    write_probe(dir.path());
+    let first_report = dir.path().join("first.txt");
+    let second_report = dir.path().join("second.txt");
+    let first_wrapper = write_wrapper(
+        dir.path(),
+        "spawn-first.sh",
+        &first_report,
+        &["NEKOLAND_TEST_ENV"],
+    );
+    let second_wrapper = write_wrapper(
+        dir.path(),
+        "spawn-second.sh",
+        &second_report,
+        &["NEKOLAND_TEST_ENV"],
+    );
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        "autostart = []\n\n[output.internal]\ntransform = \"normal\"\n\n\
+         [xwayland]\nenable = false\n\n[env]\nNEKOLAND_TEST_ENV = \"before\"\n",
+    )
+    .unwrap();
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]).unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Spawn {
+            argv: vec![first_wrapper.to_string_lossy().into_owned()],
+        })
+        .unwrap();
+    assert!(wait_for_file(&first_report, "first spawn").trim() == "NEKOLAND_TEST_ENV=before");
+    std::fs::write(
+        &config,
+        "autostart = []\n\n[output.internal]\ntransform = \"normal\"\n\n\
+         [xwayland]\nenable = false\n\n[env]\nNEKOLAND_TEST_ENV = \"after\"\n",
+    )
+    .unwrap();
+    compositor.msg(nekoland_ipc::Command::ReloadConfig).unwrap();
+    compositor
+        .wait_until(
+            |dump| dump["config"]["env"]["NEKOLAND_TEST_ENV"] == "after",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    compositor
+        .msg(nekoland_ipc::Command::Spawn {
+            argv: vec![second_wrapper.to_string_lossy().into_owned()],
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let child_env = std::fs::read_to_string(&second_report).unwrap_or_default();
+        if !child_env.trim().is_empty() {
+            assert!(
+                child_env.trim() == "NEKOLAND_TEST_ENV=after",
+                "reloaded [env] did not reach the next spawn: {child_env}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "second spawn produced no environment"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn rotation_lock_stops_orientation_and_releases_sensor() {
     let dbus = DbusMock::start().unwrap();

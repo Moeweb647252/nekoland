@@ -94,25 +94,63 @@ pub(super) fn resolve_keycode(
     })
 }
 
-fn child_environment(state: &Nekoland) -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "WAYLAND_DISPLAY",
-            state.ipc.wayland_socket.to_string_lossy().into_owned(),
-        ),
-        ("XDG_CURRENT_DESKTOP", "nekoland".to_owned()),
-        ("XDG_SESSION_TYPE", "wayland".to_owned()),
-        (
-            "NEKOLAND_SOCKET",
-            state.ipc.server.path.to_string_lossy().into_owned(),
-        ),
-    ]
+fn session_config(state: &Nekoland) -> nekoland_config::Config {
+    state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>()
+        .map(|config| config.0.clone())
+        .unwrap_or_default()
 }
 
-pub(crate) fn application_environment(state: &Nekoland) -> Vec<(&'static str, String)> {
+/// 09 §7: inherited process environment < `[env]` < explicit cursor settings
+/// (only when `[env]` does not already set them) < compositor-forced values.
+fn child_environment(state: &Nekoland) -> Vec<(String, String)> {
+    let config = session_config(state);
+    let mut environment = Vec::new();
+    let mut set = |name: &str, value: String| {
+        if let Some(entry) = environment
+            .iter_mut()
+            .find(|(existing, _)| *existing == name)
+        {
+            entry.1 = value;
+        } else {
+            environment.push((name.to_owned(), value));
+        }
+    };
+    let has_pageant = |name: &str| config.env.contains_key(name);
+    for (name, value) in &config.env {
+        set(name, value.clone());
+    }
+    if !config.ui.cursor_theme.is_empty() && !has_pageant("XCURSOR_THEME") {
+        set("XCURSOR_THEME", config.ui.cursor_theme.clone());
+    }
+    if let Some(size) = config.ui.cursor_size
+        && !has_pageant("XCURSOR_SIZE")
+    {
+        set("XCURSOR_SIZE", size.to_string());
+    }
+    // 09 §3: the compositor owns these and `[env]` cannot override them.
+    set(
+        "WAYLAND_DISPLAY",
+        state.ipc.wayland_socket.to_string_lossy().into_owned(),
+    );
+    set("XDG_CURRENT_DESKTOP", "nekoland".to_owned());
+    set("XDG_SESSION_TYPE", "wayland".to_owned());
+    set(
+        "NEKOLAND_SOCKET",
+        state.ipc.server.path.to_string_lossy().into_owned(),
+    );
+    environment
+}
+
+pub(crate) fn application_environment(state: &Nekoland) -> Vec<(String, String)> {
     let mut environment = child_environment(state);
     if let Some(display) = crate::xwayland::display_name(state) {
-        environment.push(("DISPLAY", display));
+        match environment.iter_mut().find(|(name, _)| name == "DISPLAY") {
+            Some(entry) => entry.1 = display,
+            None => environment.push(("DISPLAY".to_owned(), display)),
+        }
     }
     environment
 }
@@ -121,22 +159,32 @@ pub(crate) fn run_startup_services(state: &mut Nekoland) {
     let environment = child_environment(state);
     let refs: Vec<(&str, &str)> = environment
         .iter()
-        .map(|(key, value)| (*key, value.as_str()))
+        .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
-    let names = [
+    let config = session_config(state);
+    let mut names: Vec<String> = [
         "WAYLAND_DISPLAY",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_TYPE",
         "NEKOLAND_SOCKET",
-    ];
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    // 09 §7: publish the user's `[env]` alongside the compositor variables.
+    for name in config.env.keys() {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
     // As nekoland.service (Type=notify), READY=1 lets graphical-session.target
     // and the units behind it start, so the environment must be published
     // before that rather than racing it (09 §9).
     let notify_socket = crate::systemd::notify_socket();
     let mut systemctl = vec!["--user".to_owned(), "import-environment".to_owned()];
-    systemctl.extend(names.iter().map(|name| (*name).to_owned()));
+    systemctl.extend(names.iter().cloned());
     let mut dbus_update = vec!["--systemd".to_owned(), "DISPLAY=".to_owned()];
-    dbus_update.extend(names.iter().map(|name| (*name).to_owned()));
+    dbus_update.extend(names.iter().cloned());
     let clear_systemd_display = vec![
         "--user".to_owned(),
         "unset-environment".to_owned(),
@@ -191,9 +239,17 @@ pub(crate) fn run_startup_services(state: &mut Nekoland) {
         .map(|config| config.0.autostart.clone())
         .unwrap_or_default();
     for entry in autostart {
+        // 09 §7: a per-entry `env` layers on top of the session environment.
+        let mut entry_refs = refs.clone();
+        entry_refs.extend(
+            entry
+                .env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        );
         if let Some((program, args)) = entry.command.split_first()
             && let Err(error) =
-                crate::spawn::spawn_detached_with_unset(program, args, &refs, &["DISPLAY"])
+                crate::spawn::spawn_detached_with_unset(program, args, &entry_refs, &["DISPLAY"])
         {
             tracing::debug!(%error, program, "autostart failed");
         }

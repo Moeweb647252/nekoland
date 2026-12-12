@@ -269,7 +269,7 @@ impl Nekoland {
         let environment = crate::bridge::application_environment(self);
         let refs: Vec<(&str, &str)> = environment
             .iter()
-            .map(|(key, value)| (*key, value.as_str()))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
         match crate::spawn::spawn_detached(program, args, &refs) {
             Ok(()) => nekoland_ipc::Response::empty(id),
@@ -860,6 +860,7 @@ impl Nekoland {
                     "top_edge": config.gestures.top_edge,
                 },
                 "bindings": config.bindings,
+                "env": config.env,
             }),
         );
         object.insert(

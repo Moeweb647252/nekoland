@@ -260,7 +260,8 @@ pub fn ingest_volume_keys(
             SystemMsg::VolumeKey { up, pressed } => {
                 if *pressed {
                     input.volume_key = Some(*up);
-                    let delta = if *up { 0.05 } else { -0.05 };
+                    let step = config.0.power.volume_step;
+                    let delta = if *up { step } else { -step };
                     system.write(SystemCmd::SetVolume(
                         (status.volume.percent + delta).clamp(0.0, 1.0) as f32,
                     ));
@@ -277,7 +278,8 @@ pub fn ingest_volume_keys(
                 system.write(SystemCmd::ToggleMute);
             }
             SystemMsg::BrightnessKey { up, pressed: true } => {
-                let delta = if *up { 0.05 } else { -0.05 };
+                let step = config.0.power.brightness_step;
+                let delta = if *up { step } else { -step };
                 system.write(SystemCmd::SetBacklight(
                     (status.backlight.percent + delta).clamp(0.0, 1.0) as f32,
                 ));
@@ -1187,7 +1189,8 @@ pub fn timer_input(
             }
             TimerKey::VolumeRepeat => {
                 if let Some(up) = input.volume_key {
-                    let delta = if up { 0.05 } else { -0.05 };
+                    let step = config.0.power.volume_step;
+                    let delta = if up { step } else { -step };
                     system.write(SystemCmd::SetVolume(
                         (status.volume.percent + delta).clamp(0.0, 1.0) as f32,
                     ));

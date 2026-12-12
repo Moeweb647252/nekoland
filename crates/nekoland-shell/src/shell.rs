@@ -3966,6 +3966,39 @@ mod tests {
     }
 
     #[test]
+    fn volume_and_brightness_steps_come_from_config() {
+        let (mut shell, _output) = output_shell();
+        let mut config = nekoland_config::Config::default();
+        config.power.volume_step = 0.1;
+        config.power.brightness_step = 0.08;
+        shell
+            .app
+            .world_mut()
+            .insert_resource(crate::ShellConfig(config));
+        {
+            let mut status = shell
+                .app
+                .world_mut()
+                .resource_mut::<crate::system::SystemStatus>();
+            status.volume.percent = 0.5;
+            status.backlight.percent = 0.5;
+        }
+        shell.send(crate::policy::SystemMsg::VolumeKey {
+            up: true,
+            pressed: true,
+        });
+        shell.send(crate::policy::SystemMsg::BrightnessKey {
+            up: true,
+            pressed: true,
+        });
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        let status = shell.world().resource::<crate::system::SystemStatus>();
+        assert!((status.volume.percent - 0.6).abs() < 1e-6);
+        assert!((status.backlight.percent - 0.58).abs() < 1e-6);
+    }
+
+    #[test]
     fn mute_key_toggles_mute_and_dbus() {
         let (mut shell, _output) = output_shell();
         shell.send(crate::policy::SystemMsg::MuteKey { pressed: true });
