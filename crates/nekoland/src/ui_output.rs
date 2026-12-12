@@ -520,6 +520,7 @@ mod tests {
                 icon_path: None,
                 focused: true,
                 maximized: false,
+                corner_radius: 10,
             };
             let mut events = Vec::new();
             let size = egui::vec2(view.width.0, view.height.0);

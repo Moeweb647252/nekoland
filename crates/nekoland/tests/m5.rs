@@ -3246,12 +3246,15 @@ fn write_probe(dir: &Path) -> std::path::PathBuf {
 fn write_wrapper(dir: &Path, name: &str, report: &Path, variables: &[&str]) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let wrapper = dir.join(name);
+    let report_tmp = report.with_extension("tmp");
     std::fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nexec '{}' {} > '{}'\n",
+            "#!/bin/sh\n'{}' {} > '{}'\nmv '{}' '{}'\n",
             dir.join("env-probe.sh").display(),
             variables.join(" "),
+            report_tmp.display(),
+            report_tmp.display(),
             report.display()
         ),
     )
@@ -3315,15 +3318,22 @@ fn spawn_children_receive_env_and_cursor_settings() {
         .unwrap();
     let child_env = wait_for_file(&report, "spawn");
     assert!(
-        child_env.contains("NEKOLAND_TEST_ENV=from-config"),
+        child_env
+            .lines()
+            .any(|line| line == "NEKOLAND_TEST_ENV=from-config"),
         "[env] must override the inherited value: {child_env}"
     );
     assert!(
-        child_env.contains("XCURSOR_SIZE=32"),
+        child_env.lines().any(|line| line == "XCURSOR_SIZE=32"),
         "explicit cursor_size must be injected: {child_env}"
     );
     assert!(
-        child_env.contains("WAYLAND_DISPLAY=") && child_env.contains("NEKOLAND_SOCKET="),
+        child_env
+            .lines()
+            .any(|line| line.starts_with("WAYLAND_DISPLAY="))
+            && child_env
+                .lines()
+                .any(|line| line.starts_with("NEKOLAND_SOCKET=")),
         "compositor variables missing: {child_env}"
     );
 }

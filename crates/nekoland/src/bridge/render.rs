@@ -109,8 +109,6 @@ struct FrameDelivery<'a> {
     frames_rendered: u64,
 }
 
-const WINDOW_CORNER_RADIUS: f64 = 10.0;
-
 struct WindowContent<'a> {
     geometry: Rectangle<f64, Logical>,
     radius: [f32; 4],
@@ -920,9 +918,9 @@ fn window_corner_radius(
         .get::<Decoration>(entity)
         .is_some_and(|decoration| *decoration == Decoration::Server)
         && !parented;
-    let radius = WINDOW_CORNER_RADIUS
-        .min(geometry.size.w * 0.5)
-        .min(geometry.size.h * 0.5) as f32;
+    // 07 §3.4: `[window].corner_radius` / `[[window_rule]].corner_radius`.
+    let base = f64::from(nekoland_shell::policy::window_corner_radius(world, entity));
+    let radius = base.min(geometry.size.w * 0.5).min(geometry.size.h * 0.5) as f32;
     if server {
         [0.0, 0.0, radius, radius]
     } else {

@@ -14,6 +14,7 @@ mod system;
 mod top_edge;
 mod ui_input;
 mod virtual_pad;
+mod window_rule;
 
 pub use active_output::*;
 pub use decorations::*;
@@ -29,6 +30,7 @@ pub use system::*;
 pub use top_edge::*;
 pub use ui_input::*;
 pub use virtual_pad::*;
+pub use window_rule::*;
 
 use std::time::Duration;
 
@@ -93,6 +95,13 @@ pub enum StageCmd {
     ToggleFullscreen {
         output: Entity,
         window: Entity,
+    },
+    /// Applies the `[window]`/`[[window_rule]]` mode when a window is first
+    /// mapped, including windows that only learn their app_id or title after
+    /// the initial configure (06 §2). Consumes `WindowModePending`.
+    AdoptWindowMode {
+        window: Entity,
+        mode: nekoland_config::WindowRuleMode,
     },
     OpenFromOverview {
         output: Entity,

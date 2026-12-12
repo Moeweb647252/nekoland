@@ -1,6 +1,7 @@
 //! IngestSet: split inbound messages by domain and write resources only when
 //! the value actually changes (02 R-ECS-8).
 
+use crate::policy::{WindowMode, WindowRuleMode};
 use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::prelude::*;
 use std::time::Duration;
@@ -615,6 +616,10 @@ pub fn ingest_client_messages(
     mut stage_cmds: MessageWriter<StageCmd>,
     mut transaction: ResMut<crate::ops::PendingTransaction>,
     mut menu: ResMut<crate::ui::TopBarMenu>,
+    config: Res<crate::ShellConfig>,
+    info: Query<&crate::components::AppInfo>,
+    mode_pending: Query<(), With<crate::policy::WindowModePending>>,
+    parents: Query<(), With<crate::components::ParentWindow>>,
 ) {
     for message in messages.read() {
         ingest_client_message(
@@ -629,6 +634,10 @@ pub fn ingest_client_messages(
             &mut transaction,
             &mut menu,
             &rects,
+            &config,
+            &info,
+            &mode_pending,
+            &parents,
         );
     }
 }
@@ -646,9 +655,21 @@ fn ingest_client_message(
     transaction: &mut ResMut<crate::ops::PendingTransaction>,
     menu: &mut ResMut<crate::ui::TopBarMenu>,
     rects: &Query<&crate::components::LayoutRect>,
+    config: &crate::ShellConfig,
+    info: &Query<&crate::components::AppInfo>,
+    mode_pending: &Query<(), With<crate::policy::WindowModePending>>,
+    parents: &Query<(), With<crate::components::ParentWindow>>,
 ) {
     match message {
-        ClientMsg::Mapped(entity) => mapped(entity, stages, windows, stacking, commands),
+        ClientMsg::Mapped(entity) => {
+            if let Some(mode) = mapped_rule_mode(entity, config, info, mode_pending, parents) {
+                stage_cmds.write(StageCmd::AdoptWindowMode {
+                    window: entity,
+                    mode,
+                });
+            }
+            mapped(entity, stages, windows, stacking, commands)
+        }
         ClientMsg::Unmapped(entity) | ClientMsg::MinimizeRequest(entity) => {
             unmap(entity, stages, windows, commands)
         }
@@ -782,6 +803,34 @@ fn queue_client_gesture(
                 gesture.pending = Some(pending);
             }
         }
+    }
+}
+
+/// 06 §2: the first `Mapped` applies the mode its rules select, including
+/// an `app_id`/`title` that only arrived before mapping. Dialog children
+/// never take rule actions.
+fn mapped_rule_mode(
+    entity: Entity,
+    config: &crate::ShellConfig,
+    info: &Query<&crate::components::AppInfo>,
+    mode_pending: &Query<(), With<crate::policy::WindowModePending>>,
+    parents: &Query<(), With<crate::components::ParentWindow>>,
+) -> Option<WindowRuleMode> {
+    if !mode_pending.contains(entity) || parents.contains(entity) {
+        return None;
+    }
+    if config.0.window_rule.is_empty()
+        && matches!(config.0.window.default_mode, WindowMode::Floating)
+    {
+        return None;
+    }
+    let info = info.get(entity).ok()?;
+    if info.app_id.is_empty() && info.title.is_empty() {
+        return None;
+    }
+    match crate::policy::resolve_window_policy(&config.0, &info.app_id, &info.title).mode {
+        WindowRuleMode::Floating => None,
+        mode => Some(mode),
     }
 }
 

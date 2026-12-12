@@ -4,6 +4,8 @@ use bevy_ecs::prelude::*;
 
 use crate::components::{Decoration, WantsDecoration};
 
+/// The client request alone (`DecorationPolicy::Auto`), used before any
+/// `[window]` policy is frozen on the entity.
 pub fn decoration_for(wants: WantsDecoration) -> Decoration {
     match wants {
         WantsDecoration::NoObject | WantsDecoration::Client => Decoration::Client,
@@ -13,10 +15,31 @@ pub fn decoration_for(wants: WantsDecoration) -> Decoration {
 
 pub fn derive_decorations(
     mut commands: Commands,
-    windows: Query<(Entity, &WantsDecoration, Option<&Decoration>), Changed<WantsDecoration>>,
+    config: Res<crate::ShellConfig>,
+    windows: Query<
+        (
+            Entity,
+            &WantsDecoration,
+            Option<&Decoration>,
+            Option<&crate::components::AppInfo>,
+            Option<&crate::components::ParentWindow>,
+        ),
+        Changed<WantsDecoration>,
+    >,
 ) {
-    for (entity, wants, current) in &windows {
-        let decoration = decoration_for(*wants);
+    for (entity, wants, current, info, parent) in &windows {
+        let decoration = if parent.is_some() {
+            decoration_for(*wants)
+        } else {
+            let policy = info.map_or_else(
+                || crate::policy::base_policy(&config.0).decoration,
+                |info| {
+                    crate::policy::resolve_window_policy(&config.0, &info.app_id, &info.title)
+                        .decoration
+                },
+            );
+            crate::policy::decoration_for_policy(*wants, policy)
+        };
         if current.copied() != Some(decoration) {
             commands.entity(entity).insert(decoration);
         }

@@ -12,6 +12,7 @@ use crate::{
 };
 
 use super::StageCmd;
+use crate::policy::WindowRuleMode;
 
 pub fn apply_stage_commands(
     mut messages: MessageReader<StageCmd>,
@@ -85,7 +86,7 @@ pub fn stale_fullscreen_inputs_changed(
     !windows.is_empty() || !stages.is_empty()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn apply_stage_command(
     command: &StageCmd,
     stages: &mut Query<&mut OutputStage>,
@@ -209,6 +210,45 @@ fn apply_stage_command(
         StageCmd::MoveToOutput { window, output } => {
             move_to_output(*window, *output, stages, stacking, windows, commands);
         }
+        StageCmd::AdoptWindowMode { window, mode } => {
+            adopt_window_mode(*window, *mode, stages, stacking, commands);
+        }
+    }
+}
+
+/// 06 §2: the mode from `[window]`/`[[window_rule]]` applies on the first
+/// map only. A window the user already put in `Single` keeps that decision.
+fn adopt_window_mode(
+    window: Entity,
+    mode: WindowRuleMode,
+    stages: &mut Query<&mut crate::components::OutputStage>,
+    stacking: &mut Query<(Entity, &mut crate::components::Stacking)>,
+    commands: &mut Commands,
+) {
+    // The pending marker is consumed whether or not the window is on a stage
+    // now; `mapped` already showed it.
+    commands
+        .entity(window)
+        .remove::<crate::policy::WindowModePending>();
+    raise_window(window, stacking);
+    if matches!(mode, WindowRuleMode::Floating) {
+        return;
+    }
+    let stage = stages
+        .iter_mut()
+        .find(|stage| stage.0.recents.iter().any(|item| item.contains(window)));
+    let Some(mut stage) = stage else {
+        return;
+    };
+    if !matches!(stage.0.mode, StageMode::Canvas) {
+        // The user (or a previous rule) already chose a stage mode.
+        return;
+    }
+    stage.0.maximize(window);
+    if matches!(mode, WindowRuleMode::Fullscreen) {
+        commands
+            .entity(window)
+            .insert(crate::components::WantsFullscreen(true));
     }
 }
 

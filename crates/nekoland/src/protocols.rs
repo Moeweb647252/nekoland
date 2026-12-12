@@ -767,6 +767,10 @@ impl XdgDecorationHandler for Nekoland {
 }
 
 fn refresh_decoration(state: &mut Nekoland, entity: Entity) {
+    // 03 §2.4: the request is stored first; the shell resolves it against
+    // `[window]`/`[[window_rule]]` when it processes the `WantsDecoration`
+    // change, so a client that only had `NoObject` beforehand is still able
+    // to negotiate server-side decorations here.
     let wants = state.decorations.wants(entity);
     sync_decoration(state, entity, wants);
 }

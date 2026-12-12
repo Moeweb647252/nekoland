@@ -536,7 +536,17 @@ impl Shell {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn initial_configure(&mut self, entity: Entity) -> Option<(Size, Size, Point)> {
+        let parented = self.app.world().get::<ParentWindow>(entity).is_some();
+        // 06 §2: an enabled `[[window_rule]]` output moves the window before
+        // its first configure; a missing/disabled output keeps the active one.
+        if !parented && let Some(output) = self.rule_output_for(entity) {
+            self.app
+                .world_mut()
+                .entity_mut(entity)
+                .insert(OnOutput(output));
+        }
         let area = {
             let world = self.app.world();
             let output = world.get::<OnOutput>(entity)?.0;
@@ -550,22 +560,28 @@ impl Shell {
                 .copied()
                 .unwrap_or_default()
         };
-        let parented = self.app.world().get::<ParentWindow>(entity).is_some();
         let size = if parented {
             Size::new(0.0, 0.0)
         } else {
-            Size::new(
-                (area.width * 0.72).clamp(320.0, (area.width - 48.0).max(320.0)),
-                (area.height * 0.62).clamp(240.0, (area.height - 48.0).max(240.0)),
-            )
+            let rule = self.rule_size_for(entity, area);
+            rule.unwrap_or_else(|| {
+                Size::new(
+                    (area.width * 0.72).clamp(320.0, (area.width - 48.0).max(320.0)),
+                    (area.height * 0.62).clamp(240.0, (area.height - 48.0).max(240.0)),
+                )
+            })
         };
         let decoration = {
             let world = self.app.world();
-            let wants = world
-                .get::<WantsDecoration>(entity)
-                .copied()
-                .unwrap_or_default();
-            crate::policy::decoration_for(wants)
+            if parented {
+                let wants = world
+                    .get::<WantsDecoration>(entity)
+                    .copied()
+                    .unwrap_or_default();
+                crate::policy::decoration_for(wants)
+            } else {
+                crate::policy::effective_decoration(world, entity)
+            }
         };
         let title_height = if decoration != Decoration::Server {
             0.0
@@ -621,6 +637,7 @@ impl Shell {
                 entity_mut.insert((
                     CanvasRect(crate::geometry::Rect::from_size(size, canvas)),
                     LayoutRect(rect),
+                    crate::policy::WindowModePending,
                 ));
             }
         }
@@ -629,6 +646,23 @@ impl Shell {
             .resource_mut::<crate::policy::LayoutRectDirty>()
             .0 = true;
         Some((client_size, bounds, at))
+    }
+
+    fn rule_output_for(&self, entity: Entity) -> Option<Entity> {
+        let world = self.app.world();
+        let config = world.get_resource::<crate::ShellConfig>()?;
+        crate::policy::rule_output(world, entity, &config.0)
+    }
+
+    fn rule_size_for(&self, entity: Entity, area: crate::geometry::Rect) -> Option<Size> {
+        let world = self.app.world();
+        let config = world.get_resource::<crate::ShellConfig>()?;
+        let [width, height] =
+            crate::policy::resolve_window_policy_for(world, entity, &config.0).size?;
+        Some(Size::new(
+            width.clamp(1.0, area.width.max(1.0)),
+            height.clamp(1.0, area.height.max(1.0)),
+        ))
     }
 
     pub fn touch_owner(&self, output: Entity, point: Point, pressed: usize) -> TouchOwner {
@@ -1534,6 +1568,175 @@ mod tests {
 
     fn output_shell() -> (Shell, Entity) {
         shell_with_output_mode(Size::new(800.0, 600.0), Rect::new(0.0, 0.0, 800.0, 600.0))
+    }
+
+    fn shell_with_config(config: nekoland_config::Config) -> Shell {
+        Shell::new(
+            config,
+            crate::osk::OskState::default(),
+            Vec::new(),
+            crate::time::ClockMode::Manual,
+        )
+    }
+
+    fn spawn_test_output(shell: &mut Shell, name: &str, w: f64, h: f64, internal: bool) -> Entity {
+        shell.spawn_output(
+            OutputInfo {
+                name: name.to_owned(),
+                make: String::new(),
+                model: String::new(),
+                size_mm: (0, 0),
+                internal,
+                enabled: true,
+            },
+            OutputMode {
+                size_px: Size::new(w, h),
+                refresh_mhz: 60_000,
+                scale: crate::geometry::Scale120::default(),
+                transform: nekoland_config::Transform::Normal,
+            },
+            Point::ZERO,
+        )
+    }
+
+    fn window_info(shell: &mut Shell, output: Entity, app_id: &str, title: &str) -> Entity {
+        let window = shell.spawn_window();
+        shell.sync_window(
+            window,
+            Some(output),
+            Some(app_id),
+            Some(title),
+            None,
+            None,
+            None,
+            ParentChange::Keep,
+            None,
+            false,
+        );
+        window
+    }
+
+    #[test]
+    fn initial_configure_applies_rule_size_mode_output_and_decoration() {
+        let config = nekoland_config::Config {
+            window: nekoland_config::WindowConfig {
+                decoration: nekoland_config::DecorationPolicy::Client,
+                ..nekoland_config::WindowConfig::default()
+            },
+            window_rule: vec![
+                nekoland_config::WindowRule {
+                    app_id: Some("neko.rule".to_owned()),
+                    size: Some([500.0, 300.0]),
+                    output: Some("second".to_owned()),
+                    mode: Some(nekoland_config::WindowRuleMode::Maximized),
+                    corner_radius: Some(20),
+                    ..nekoland_config::WindowRule::default()
+                },
+                nekoland_config::WindowRule {
+                    app_id: Some("neko.dialog".to_owned()),
+                    size: Some([100.0, 100.0]),
+                    mode: Some(nekoland_config::WindowRuleMode::Fullscreen),
+                    ..nekoland_config::WindowRule::default()
+                },
+            ],
+            ..nekoland_config::Config::default()
+        };
+        let mut shell = shell_with_config(config);
+        let first = spawn_test_output(&mut shell, "first", 800.0, 600.0, true);
+        let second = spawn_test_output(&mut shell, "second", 1024.0, 768.0, false);
+        let window = window_info(&mut shell, first, "neko.rule", "Rule");
+        shell.initial_configure(window).expect("initial configure");
+        let target = shell.world().get::<TargetRect>(window).unwrap().0;
+        assert_eq!(shell.world().get::<OnOutput>(window).unwrap().0, second);
+        assert_eq!((target.width, target.height), (500.0, 300.0));
+        assert_eq!(
+            shell.world().get::<Decoration>(window).copied(),
+            Some(Decoration::Client)
+        );
+        assert_eq!(
+            shell
+                .world()
+                .get::<crate::policy::WindowModePending>(window)
+                .copied(),
+            Some(crate::policy::WindowModePending)
+        );
+        // The rule's output wins, so the window lays out on the second output.
+        let mut out = UpdateOutput::default();
+        shell.send(crate::policy::ClientMsg::Mapped(window));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .get::<TargetStates>(window)
+                .is_some_and(|states| states.maximized),
+            "mapping a maximized rule must enter Single"
+        );
+        assert!(
+            shell
+                .world()
+                .get::<crate::policy::WindowModePending>(window)
+                .is_none(),
+            "the pending mode is consumed once"
+        );
+    }
+
+    #[test]
+    fn a_missing_rule_output_keeps_the_active_output() {
+        let config = nekoland_config::Config {
+            window_rule: vec![nekoland_config::WindowRule {
+                app_id: Some("neko.ghost".to_owned()),
+                output: Some("HDMI-A-9".to_owned()),
+                ..nekoland_config::WindowRule::default()
+            }],
+            ..nekoland_config::Config::default()
+        };
+        let mut shell = shell_with_config(config);
+        let output = spawn_test_output(&mut shell, "first", 800.0, 600.0, true);
+        let window = window_info(&mut shell, output, "neko.ghost", "Ghost");
+        shell.initial_configure(window).expect("initial configure");
+        assert_eq!(shell.world().get::<OnOutput>(window).unwrap().0, output);
+    }
+
+    #[test]
+    fn child_dialogs_ignore_mode_size_and_output_rules() {
+        let config = nekoland_config::Config {
+            window_rule: vec![nekoland_config::WindowRule {
+                app_id: Some("neko.dialog".to_owned()),
+                size: Some([100.0, 100.0]),
+                mode: Some(nekoland_config::WindowRuleMode::Fullscreen),
+                ..nekoland_config::WindowRule::default()
+            }],
+            ..nekoland_config::Config::default()
+        };
+        let mut shell = shell_with_config(config);
+        let output = spawn_test_output(&mut shell, "first", 800.0, 600.0, true);
+        let parent = window_info(&mut shell, output, "neko.dialog", "Parent");
+        shell.initial_configure(parent);
+        let child = shell.spawn_window();
+        shell.sync_window(
+            child,
+            Some(output),
+            Some("neko.dialog"),
+            Some("Dialog"),
+            None,
+            None,
+            None,
+            ParentChange::Set(parent),
+            None,
+            false,
+        );
+        let (width, height, _, _) = shell.initial_configure(child).map_or_else(
+            || (f64::NAN, f64::NAN, 0.0, 0.0),
+            |(size, _, _)| (size.width, size.height, 0.0, 0.0),
+        );
+        assert_eq!((width, height), (0.0, 0.0));
+        assert!(
+            shell
+                .world()
+                .get::<crate::policy::WindowModePending>(child)
+                .is_none(),
+            "child dialogs never owe a rule mode"
+        );
     }
 
     #[test]

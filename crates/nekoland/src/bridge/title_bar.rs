@@ -167,6 +167,8 @@ fn push_title_bar_frame(
     let icon_path = super::icon::window_icon_path(state, window);
     let icon = icon_name.or_else(|| icon_path.as_ref().map(|path| path.display().to_string()));
     let window_icon_present = state.handles.window_icons.contains_key(&window);
+    // 07 §3.2: the title bar's top corners share the window radius (07 §3.4).
+    let corner_radius = nekoland_shell::policy::window_corner_radius(state.shell.world(), window);
     let view = TitleBarView {
         window,
         width: nekoland_ui::HashF32(rect.width as f32),
@@ -176,6 +178,7 @@ fn push_title_bar_frame(
         icon_path,
         focused,
         maximized,
+        corner_radius,
     };
     let hash = super::ui_pipeline::surface_hash(super::ui_pipeline::SurfaceViewKey {
         view: &view,

@@ -19,6 +19,9 @@ pub struct TitleBarView {
     pub icon_path: Option<std::path::PathBuf>,
     pub focused: bool,
     pub maximized: bool,
+    /// Top-corner radius; the clipped content shader uses the same value
+    /// (07 §3.4).
+    pub corner_radius: u32,
 }
 
 impl TitleBarView {
@@ -42,11 +45,12 @@ pub fn paint_title_bar(
     out: &mut UiOutput,
 ) {
     let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(view.width.0, view.height.0));
+    let radius = view.corner_radius.min(view.height.0 as u32);
     ui.painter().rect_filled(
         bar,
         egui::CornerRadius {
-            nw: 10,
-            ne: 10,
+            nw: radius as u8,
+            ne: radius as u8,
             sw: 0,
             se: 0,
         },
@@ -59,8 +63,8 @@ pub fn paint_title_bar(
     ui.painter().rect_stroke(
         bar,
         egui::CornerRadius {
-            nw: 10,
-            ne: 10,
+            nw: radius as u8,
+            ne: radius as u8,
             sw: 0,
             se: 0,
         },
@@ -254,6 +258,7 @@ mod tests {
             icon_path: None,
             focused: true,
             maximized: false,
+            corner_radius: 10,
         }
     }
 
