@@ -80,6 +80,9 @@ pub enum SpawnRequest {
     Command {
         argv: Vec<String>,
         activation_token: Option<String>,
+        /// 05 §5: `spawn` from a binding gets an xdg-activation token from
+        /// the bin so the new window can take focus.
+        request_activation: bool,
     },
 }
 

@@ -815,7 +815,14 @@ impl Shell {
         if switcher && switcher_owns(keysym, mods) {
             return KeyOwner::Switcher;
         }
-        if keysym == 0xff09 && (mods.alt || mods.logo) {
+        // 05 §5: only intercept Alt/Super+Tab when `[bindings]` still maps a
+        // `switcher` action there; `"none"` unbinds it like any other key.
+        if keysym == 0xff09
+            && (mods.alt || mods.logo)
+            && world
+                .get_resource::<crate::ShellConfig>()
+                .is_some_and(|config| switcher_tab_binding(&config.0, mods))
+        {
             return KeyOwner::Switcher;
         }
         if world
@@ -1424,6 +1431,24 @@ fn switcher_owns(keysym: u32, mods: KeyModifiers) -> bool {
         || keysym == KEY_ESCAPE
         || ((keysym == KEY_ALT_L || keysym == KEY_ALT_R) && !mods.alt)
         || ((keysym == KEY_SUPER_L || keysym == KEY_SUPER_R) && !mods.logo)
+}
+
+/// 05 §5: `Alt+Tab`/`Super+Tab` only start the switcher while `[bindings]`
+/// maps one of them to `switcher`.
+fn switcher_tab_binding(config: &nekoland_config::Config, mods: KeyModifiers) -> bool {
+    let key = if mods.alt {
+        "Alt+Tab"
+    } else if mods.logo {
+        "Super+Tab"
+    } else {
+        return false;
+    };
+    matches!(
+        config.bindings.get(key),
+        Some(nekoland_config::BindingAction::Builtin(
+            nekoland_config::BuiltinBinding::Switcher
+        ))
+    )
 }
 
 #[cfg(test)]
@@ -4323,6 +4348,52 @@ mod tests {
         assert_eq!(
             shell.key_owner(ESCAPE, KeyModifiers::default()),
             KeyOwner::Ui(entity)
+        );
+    }
+
+    #[test]
+    fn alt_tab_is_owned_only_while_switcher_stays_bound() {
+        let (mut shell, _output) = output_shell();
+        assert_eq!(
+            shell.key_owner(
+                0xff09,
+                KeyModifiers {
+                    alt: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            KeyOwner::Switcher
+        );
+        // 05 §5: `"Alt+Tab" = "none"` releases the key again.
+        let mut config = nekoland_config::Config::default();
+        config.bindings.remove("Alt+Tab");
+        shell.app.world_mut().resource_mut::<crate::ShellConfig>().0 = config;
+        assert_eq!(
+            shell.key_owner(
+                0xff09,
+                KeyModifiers {
+                    alt: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            KeyOwner::Client
+        );
+        // Rebinding it to another action also releases the hard-coded path.
+        let mut config = nekoland_config::Config::default();
+        config.bindings.insert(
+            "Alt+Tab".to_owned(),
+            nekoland_config::BuiltinBinding::WindowList.into(),
+        );
+        shell.app.world_mut().resource_mut::<crate::ShellConfig>().0 = config;
+        assert_eq!(
+            shell.key_owner(
+                0xff09,
+                KeyModifiers {
+                    alt: true,
+                    ..KeyModifiers::default()
+                }
+            ),
+            KeyOwner::Client
         );
     }
 

@@ -1312,6 +1312,7 @@ fn handle_launchpad_list(
                 ops.push(Op::Spawn(crate::ops::SpawnRequest::Command {
                     argv: app.exec.clone(),
                     activation_token: None,
+                    request_activation: true,
                 }));
             }
             close_launchpad(launchpad);

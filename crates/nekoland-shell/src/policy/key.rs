@@ -83,10 +83,11 @@ pub fn handle_key_actions(
         let BindingAction::Builtin(action) = action else {
             if let BindingAction::Spawn(argv) = action {
                 // 05 §5: `spawn` goes through the same activation path as
-                // Launchpad app launches.
+                // Launchpad app launches, with an xdg-activation token.
                 ops.push(Op::Spawn(SpawnRequest::Command {
                     argv: argv.clone(),
                     activation_token: None,
+                    request_activation: true,
                 }));
             }
             continue;

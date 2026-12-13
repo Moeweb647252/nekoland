@@ -120,7 +120,8 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             nekoland_shell::ops::Op::Spawn(nekoland_shell::ops::SpawnRequest::Command {
                 argv,
                 activation_token,
-            }) => spawn_command(state, argv, activation_token),
+                request_activation,
+            }) => spawn_op(state, argv, activation_token, request_activation),
             nekoland_shell::ops::Op::ArmTimer(key, duration) => {
                 state.arm_timer_after(key, duration);
             }
@@ -209,6 +210,28 @@ pub(crate) fn apply_op_list(state: &mut Nekoland, ops: Vec<nekoland_shell::ops::
             _ => {}
         }
     }
+}
+
+fn spawn_op(
+    state: &mut Nekoland,
+    argv: Vec<String>,
+    mut activation_token: Option<String>,
+    request_activation: bool,
+) {
+    if activation_token.is_none() && request_activation {
+        // 05 §5 / 09 §7: compositor-initiated launches carry an external
+        // xdg-activation token so the client can take focus when it maps.
+        activation_token = Some(
+            state
+                .proto
+                .activation
+                .create_external_token(None)
+                .0
+                .as_str()
+                .to_owned(),
+        );
+    }
+    spawn_command(state, argv, activation_token);
 }
 
 fn spawn_command(state: &mut Nekoland, argv: Vec<String>, activation_token: Option<String>) {
