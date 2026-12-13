@@ -816,6 +816,7 @@ impl Nekoland {
         );
     }
 
+    #[allow(clippy::too_many_lines)]
     fn insert_render_sections(
         &self,
         object: &mut serde_json::Map<String, serde_json::Value>,
@@ -886,6 +887,23 @@ impl Nekoland {
                 },
                 "bindings": config.bindings,
                 "env": config.env,
+                "ui": {
+                    "wallpaper_mode": config.ui.wallpaper_mode,
+                    "wallpaper_color": config.ui.wallpaper_color,
+                    "notification_timeout_ms": config.ui.notification_timeout_ms,
+                    "dnd": config.ui.dnd,
+                    "cursor_size": config.ui.cursor_size,
+                    "cursor_theme": config.ui.cursor_theme,
+                },
+                "touchpad_speed": config.input.touchscreen.touchpad_speed,
+                "touchscreen_mode": match config.input.touchscreen.mode {
+                    nekoland_config::TouchscreenMode::Mixed => "mixed",
+                    nekoland_config::TouchscreenMode::Touchpad => "touchpad",
+                },
+                "pointer_scroll_factor": config.input.pointer.scroll_factor,
+                "touchpad_scroll_factor": config.input.touchpad.scroll_factor,
+                "volume_step": config.power.volume_step,
+                "brightness_step": config.power.brightness_step,
             }),
         );
         object.insert(

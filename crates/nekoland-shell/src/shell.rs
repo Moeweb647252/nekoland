@@ -93,7 +93,10 @@ impl Shell {
             let mut pad = app
                 .world_mut()
                 .resource_mut::<crate::virtual_pad::VirtualPad>();
-            pad.apply_config(&config.virtual_pad, config.virtual_pad.enabled);
+            // Startup has no earlier config: diff `enabled` against the
+            // freshly defaulted resource (false) so `enabled = true` shows.
+            let was_enabled = pad.enabled;
+            pad.apply_config(&config.virtual_pad, was_enabled);
         }
         app.world_mut()
             .resource_mut::<crate::components::InputDevices>()

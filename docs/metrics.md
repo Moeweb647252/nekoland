@@ -2892,3 +2892,31 @@ accept/read/flush 轮次不算空闲唤醒。
   Shell 写 API 白名单 13，`relayout()` 与 `dispatch()` 合计 0，
   `queue_redraw` 与 `queue_all_outputs()` 合计 33，`UiActionMsg` 构造点 1，
   shell 接收 `&mut World` 的函数 2（都是测试辅助函数）。
+
+## 2026-12-13 配置能力补全（C-07 到 C-18）
+
+- 10 §1 的新配置段都已接上运行态：`[input.pointer]` / `[input.touchpad]` /
+  `[input.tablet]` 映射到 libinput（含 `scroll_factor`），触屏“触控板模式”
+  读取 `touchpad_speed` / `touchpad_scroll_factor` / 自然滚动；`[env]` 与
+  `[[autostart]].env` 合并进会话和子进程环境；`[window]` / `[[window_rule]]`
+  在首次 configure 和 map 时应用；`[output.*].enabled` 支持禁用与恢复并保护
+  最后一块输出；`[ui]` 的光标尺寸/主题、壁纸模式/背景色、通知超时和默认勿扰
+  生效；`[power].volume_step` / `brightness_step` 替换硬编码步进。
+- `[bindings]` 按 R-CFG-3 增量合并，支持 `spawn`、`none` 解绑和全部新动作；
+  VirtualPad 尺寸放宽到 88–256 dp，触控板可独立设置 `[w, h]`（64–360）。
+- 截图检查：`target/test-artifacts/virtual-pad-rect-220x160.png`（200 dp
+  和弦盘 + 220×160 dp 触控板，文字与圆角无拉伸、不压顶栏）、
+  `wallpaper-fit.png` / `wallpaper-fit-launchpad.png`（fit 留边填
+  `wallpaper_color`，模糊背景保持不透明）、`cursor-size-48.png`（48 dp 箭头）、
+  `rule-corner-20.png`（窗口规则圆角）。
+- 热重载矩阵 `m9::ui_and_input_settings_follow_reloads` 覆盖 `[ui]`、
+  `[input.touchpad]`、`[input.touchscreen]`、`[power]`、`[virtual_pad]` 和
+  dnd 差异覆盖；`m9::large_rectangular_virtual_pad_keeps_the_configured_geometry`
+  覆盖大尺寸/矩形触控板，并顺带发现和修复了启动时 `[virtual_pad].enabled = true`
+  不显示面板（`Shell::new` 现在用运行态作为差异覆盖的基准）。
+- 唤醒测试 `m9::configured_ui_options_leave_the_loop_idle`：静置 2 秒主循环
+  前进不超过 3 轮，timer 只剩允许项。
+- `cargo fmt --check`、工作区 Clippy 和 740 项测试通过。Shell 写 API 白名单 13，
+  `relayout()` 与 `dispatch()` 合计 0，`queue_redraw` 与 `queue_all_outputs()`
+  合计 33，`UiActionMsg` 构造点 1，shell 接收 `&mut World` 的函数 2
+  （都是测试辅助函数）。

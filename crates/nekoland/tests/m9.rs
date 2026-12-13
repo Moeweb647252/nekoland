@@ -32,6 +32,24 @@ fn pixel(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
     [pixels[offset], pixels[offset + 1], pixels[offset + 2]]
 }
 
+/// Deterministic solid wallpaper, used to delimit the translucent pad
+/// surfaces from the background in screenshots.
+fn write_solid_wallpaper(path: &Path, width: u32, height: u32, color: [u8; 4]) {
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..width * height {
+        rgba.extend_from_slice(&color);
+    }
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&rgba)
+        .unwrap();
+}
+
 /// Deterministic 4:3 wallpaper with transparent 24px bands at the top and
 /// bottom. In `fit` mode on a 4:3 output the transparent bands become
 /// `wallpaper_color`, while the orange center stays untouched.
@@ -238,6 +256,68 @@ fn wallpaper_fit_keeps_the_aspect_ratio_and_fills_with_wallpaper_color() {
     );
 }
 
+#[test]
+fn large_rectangular_virtual_pad_keeps_the_configured_geometry() {
+    // C-12/C-18: a 200 dp chord pad and an independent 220x160 dp touchpad
+    // must render at those sizes instead of the old 128x128 square.
+    let data = tempfile::tempdir().unwrap();
+    let wallpaper = data.path().join("solid.png");
+    write_solid_wallpaper(&wallpaper, 640, 480, [230, 20, 200, 255]);
+    let config = format!(
+        "[ui]\nwallpaper = {:?}\n\n\
+         [virtual_pad]\nenabled = true\npad_size = 200.0\ntouchpad_size = [220.0, 160.0]\n\n\
+         [output.internal]\ntransform = \"normal\"\n",
+        wallpaper.display().to_string()
+    );
+    let compositor = Compositor::start_with_config(&[], "1024x768@60", &config).unwrap();
+    wait_for_wallpaper(&compositor);
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["virtual_pad"]["enabled"].as_bool() == Some(true)
+                    && dump["virtual_pad"]["atlas_gen"].as_u64() == Some(1)
+            },
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(dump["virtual_pad"]["enabled"], true);
+    compositor.clock_advance(16).unwrap();
+    let path = screenshot(&compositor, "virtual-pad-rect-220x160.png");
+    save_artifact(&path);
+    let (width, _height, pixels) = common::read_png(&path).unwrap();
+    let magenta = |color: [u8; 3]| color[0] > 180 && color[1] < 90 && color[2] > 150;
+    // Between the two pad columns the wallpaper stays untouched.
+    assert!(
+        magenta(pixel(&pixels, width, 500, 660)),
+        "the gap between the pads was not wallpaper: {:?}",
+        pixel(&pixels, width, 500, 660)
+    );
+    // x = 200 lies inside the 220 dp touchpad but outside a 128 dp square;
+    // y = 590 lies inside its 160 dp height but above a 128 dp pad.
+    let right_of_square = pixel(&pixels, width, 200, 660);
+    assert!(
+        !magenta(right_of_square),
+        "the touchpad did not reach the configured 220 dp width: {right_of_square:?}"
+    );
+    let above_square = pixel(&pixels, width, 60, 590);
+    assert!(
+        !magenta(above_square),
+        "the touchpad did not reach the configured 160 dp height: {above_square:?}"
+    );
+    // The chord pad is 200 dp tall, so its surface starts above y = 380.
+    let chord = pixel(&pixels, width, 100, 380);
+    assert!(
+        !magenta(chord),
+        "the chord pad did not use the configured 200 dp size: {chord:?}"
+    );
+    // Past the 220 dp right edge the wallpaper shows again.
+    assert!(
+        magenta(pixel(&pixels, width, 245, 660)),
+        "the touchpad surface extended past its configured width: {:?}",
+        pixel(&pixels, width, 245, 660)
+    );
+}
+
 /// White-body count and furthest white pixel from the hotspot.
 fn white_extent(pixels: &[u8], width: u32, height: u32, x: u32, y: u32) -> (usize, u32, u32) {
     let mut count = 0;
@@ -253,4 +333,234 @@ fn white_extent(pixels: &[u8], width: u32, height: u32, x: u32, y: u32) -> (usiz
         }
     }
     (count, right, bottom)
+}
+
+/// Rewrite a config file the way the watcher expects: whole file, then
+/// `ReloadConfig` and wait for the shell to ingest it.
+fn reload_with(compositor: &Compositor, config: &str) {
+    std::fs::write(compositor.config_path(), config).unwrap();
+    compositor.msg(nekoland_ipc::Command::ReloadConfig).unwrap();
+}
+
+#[test]
+fn ui_and_input_settings_follow_reloads() {
+    // C-18 hot-reload matrix: `[ui]` wallpaper mode/color + dnd (difference
+    // override), `[input.touchpad]` scroll factor, `[input.touchscreen]`
+    // speed and mode (difference override), `[power]` steps, and `[virtual_pad]`.
+    let config = "[output.internal]\ntransform = \"normal\"\n";
+    let compositor = Compositor::start_with_config(&[], "640x480@60", config).unwrap();
+    let base = compositor.dump().unwrap();
+    assert_eq!(base["config"]["ui"]["wallpaper_mode"], "fill");
+    assert_eq!(base["config"]["ui"]["dnd"], false);
+    assert_eq!(base["system"]["do_not_disturb"], false);
+    assert_eq!(base["config"]["touchscreen_mode"], "mixed");
+    assert_eq!(base["virtual_pad"]["enabled"], false);
+
+    let next = "[output.internal]\ntransform = \"normal\"\n\n\
+                [input.touchpad]\nscroll_factor = 2.5\n\n\
+                [input.touchscreen]\nmode = \"touchpad\"\ntouchpad_speed = 2.0\n\n\
+                [ui]\nwallpaper_mode = \"fit\"\nwallpaper_color = \"#102030\"\n\
+                notification_timeout_ms = 0\ndnd = true\n\n\
+                [power]\nvolume_step = 0.05\nbrightness_step = 0.03\n\n\
+                [virtual_pad]\nenabled = true\n";
+    reload_with(&compositor, next);
+    let dump = compositor
+        .wait_until(
+            |dump| dump["config"]["ui"]["wallpaper_mode"] == "fit",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(dump["config"]["ui"]["wallpaper_color"], "#102030");
+    assert_eq!(dump["config"]["ui"]["notification_timeout_ms"], 0);
+    assert_eq!(dump["config"]["touchpad_scroll_factor"].as_f64(), Some(2.5));
+    assert_eq!(dump["config"]["touchpad_speed"].as_f64(), Some(2.0));
+    assert_eq!(dump["config"]["touchscreen_mode"], "touchpad");
+    assert_eq!(dump["config"]["volume_step"].as_f64(), Some(0.05));
+    assert_eq!(dump["config"]["brightness_step"].as_f64(), Some(0.03));
+    // An explicit dnd change is followed.
+    assert_eq!(dump["system"]["do_not_disturb"], true);
+    assert_eq!(dump["virtual_pad"]["enabled"], true);
+
+    // The control center turns DND off; a reload that only changes another
+    // `[ui]` field must not clobber it (10 §2 difference override).
+    // Touchpad mode turns top-edge drags into pointer movement, so switch
+    // back to mixed touch first.
+    let mixed = "[output.internal]\ntransform = \"normal\"\n\n\
+                 [input.touchscreen]\nmode = \"mixed\"\n\n\
+                 [ui]\nwallpaper_mode = \"fit\"\nwallpaper_color = \"#102030\"\n\
+                 notification_timeout_ms = 0\ndnd = true\n\n\
+                 [virtual_pad]\nenabled = true\n";
+    reload_with(&compositor, mixed);
+    compositor
+        .wait_until(
+            |dump| dump["config"]["touchscreen_mode"] == "mixed",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["ui_stats"]["surfaces"]
+                    .as_array()
+                    .is_some_and(|surfaces| {
+                        surfaces.iter().any(|surface| surface["kind"] == "TopBar")
+                    })
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(
+        dump["ui_stats"]["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|surface| surface["kind"] == "TopBar")
+    );
+    for _ in 0..8 {
+        compositor.clock_advance(16).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let (x, y) = open_control_center_dnd(&compositor);
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down { slot: 0, x, y })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    compositor
+        .wait_until(
+            |dump| dump["system"]["do_not_disturb"] == false,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    // Switching back to mixed touch keeps the drag-to-open control center
+    // gesture working (in touchpad mode the top edge is pointer movement).
+    let keep_dnd = "[output.internal]\ntransform = \"normal\"\n\n\
+                    [input.touchpad]\nscroll_factor = 1.5\n\n\
+                    [input.touchscreen]\nmode = \"mixed\"\n\n\
+                    [ui]\nwallpaper_mode = \"fit\"\nwallpaper_color = \"#203040\"\n\n\
+                    [virtual_pad]\nenabled = true\n";
+    reload_with(&compositor, keep_dnd);
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["config"]["touchpad_scroll_factor"].as_f64() == Some(1.5)
+                    && dump["ui_cache"]["wallpaper_bytes"]
+                        .as_u64()
+                        .is_some_and(|bytes| bytes > 0)
+            },
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(
+        dump["system"]["do_not_disturb"], false,
+        "unchanged ui.dnd must not override the control center"
+    );
+
+    // `wallpaper_mode` changes are picked up by the shell. (Re-decode under
+    // the new variant is covered by the cache unit test; both modes decode to
+    // a full-screen opaque texture of identical size, so the byte count alone
+    // cannot distinguish them.)
+    let fill = "[output.internal]\ntransform = \"normal\"\n\n\
+                [ui]\nwallpaper_mode = \"fill\"\nwallpaper_color = \"#203040\"\n\n\
+                [virtual_pad]\nenabled = true\n";
+    reload_with(&compositor, fill);
+    let dump = compositor
+        .wait_until(
+            |dump| dump["config"]["ui"]["wallpaper_mode"] == "fill",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(dump["config"]["ui"]["wallpaper_mode"], "fill");
+
+    // Turning `[virtual_pad].enabled = false` disables it again.
+    let off = "[output.internal]\ntransform = \"normal\"\n\n[ui]\nwallpaper_mode = \"fill\"\n";
+    reload_with(&compositor, off);
+    let dump = compositor
+        .wait_until(
+            |dump| dump["virtual_pad"]["enabled"] == false,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(dump["config"]["ui"]["wallpaper_mode"], "fill");
+}
+
+/// Open the control center from the top bar (touch drag from the bar down)
+/// and locate the DND tile's center in output coordinates.
+fn open_control_center_dnd(compositor: &Compositor) -> (f64, f64) {
+    // The m5 flow keys the drag off the compositor boot state. Replaying it
+    // requires the top bar surface to have processed at least one frame.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        compositor.clock_advance(16).unwrap();
+        let dump = compositor.dump().unwrap();
+        if dump["ui_stats"]["surfaces"]
+            .as_array()
+            .is_some_and(|surfaces| surfaces.iter().any(|surface| surface["kind"] == "TopBar"))
+            && dump["control_center"]["open"].as_bool() == Some(false)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "top bar never appeared: {dump:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The arm needs a real frame between down and motion; driving only the
+    // IPC without advancing would deliver the whole gesture in one frame.
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Down {
+            slot: 0,
+            x: 200.0,
+            y: 2.0,
+        })
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Motion {
+            slot: 0,
+            x: 200.0,
+            y: 200.0,
+        })
+        .unwrap();
+    compositor
+        .inject_touch(nekoland_ipc::TouchCommand::Up { slot: 0 })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        compositor.clock_advance(16).unwrap();
+        let dump = compositor.dump().unwrap();
+        if dump["control_center"]["open"].as_bool() == Some(true)
+            && dump["control_center"]["progress"]
+                .as_f64()
+                .is_some_and(|progress| progress >= 0.99)
+        {
+            let panel = dump["ui_stats"]["surfaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|surface| surface["kind"] == "ControlCenter")
+                .expect("control center surface");
+            let dnd = dump["ui"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["action"] == "control-center.tile" && node["text"] == "勿扰")
+                .expect("do not disturb tile");
+            let x = panel["rect"]["x"].as_f64().unwrap()
+                + dnd["rect"]["x"].as_f64().unwrap()
+                + dnd["rect"]["width"].as_f64().unwrap() / 2.0;
+            let y = panel["rect"]["y"].as_f64().unwrap()
+                + dnd["rect"]["y"].as_f64().unwrap()
+                + dnd["rect"]["height"].as_f64().unwrap() / 2.0;
+            return (x, y);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "control center never opened: {:?}",
+            dump["control_center"]
+        );
+    }
 }
