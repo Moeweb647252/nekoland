@@ -1320,6 +1320,9 @@ fn dump_outputs(
                     "name": info.map(|info| info.name.clone()),
                     "enabled": true,
                     "stage": stage_name(stage.0.mode.kind()),
+                    // 06 §10: MRU order lets tests verify that migrated
+                    // windows enter at the tail rather than the foreground.
+                    "mru": stage.0.recent_windows().iter().map(|window| window.to_bits()).collect::<Vec<_>>(),
                     "work_area": Rect::new(
                         area.0.x as i32,
                         area.0.y as i32,

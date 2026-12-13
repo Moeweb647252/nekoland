@@ -255,30 +255,33 @@ impl HeadlessBackend {
     }
 
     /// 06 §10: recreate a cached spec's output. Returns a fresh Wayland
-    /// output so the bridge can re-register its global and shell entity.
-    pub fn enable_output(&mut self, name: &str) -> Option<Output> {
+    /// output so the bridge can re-register its global and shell entity, plus
+    /// whether it carries a headless touchscreen. A failed rebuild keeps the
+    /// spec cached so a later reload can retry.
+    pub fn enable_output(&mut self, name: &str) -> Option<(Output, bool)> {
         let position = self
             .disabled_specs
             .iter()
             .position(|(cached, _)| cached == name)?;
-        let (name, spec) = self.disabled_specs.remove(position);
+        let spec = self.disabled_specs[position].1.clone();
         let size = Size::from((spec.size_px.0 as i32, spec.size_px.1 as i32));
         let output = HeadlessOutput::new(
             &mut self.renderer,
-            name.clone(),
+            name.to_owned(),
             spec.touch,
             size,
             spec.refresh_mhz,
             spec.scale,
         )
         .ok()?;
+        self.disabled_specs.remove(position);
         self.outputs.push(output);
         let mode = Mode {
             size,
             refresh: spec.refresh_mhz as i32,
         };
         let smithay_output = Output::new(
-            name,
+            name.to_owned(),
             PhysicalProperties {
                 size: smithay::utils::Size::from((size.w, size.h)),
                 subpixel: Subpixel::Unknown,
@@ -294,7 +297,7 @@ impl HeadlessBackend {
             Some(Scale::Fractional(spec.scale)),
             Some(smithay::utils::Point::from((0, 0))),
         );
-        Some(smithay_output)
+        Some((smithay_output, spec.touch))
     }
 
     pub fn output(&self, name: &str) -> Option<&HeadlessOutput> {

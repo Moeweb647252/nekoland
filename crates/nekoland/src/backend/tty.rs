@@ -420,9 +420,20 @@ impl TtyBackend {
         config: &nekoland_config::Config,
     ) -> Option<(Output, bool)> {
         let cached = self.disabled_outputs.remove(name)?;
-        // The scanner caches the last connector information; a hot-plug
-        // rescan refreshes it, and a physically removed connector is no longer
-        // present there (06 §10).
+        // A failed rebuild puts the cache back so a later reload can retry
+        // instead of losing the connector until it is physically re-plugged.
+        let result = self.rebuild_disabled_output(&cached, config);
+        if result.is_none() {
+            self.disabled_outputs.insert(name.to_owned(), cached);
+        }
+        result
+    }
+
+    fn rebuild_disabled_output(
+        &mut self,
+        cached: &DisabledTtyOutput,
+        config: &nekoland_config::Config,
+    ) -> Option<(Output, bool)> {
         let connector = self.scanner.connectors().get(&cached.connector).cloned()?;
         if connector.state() != connector::State::Connected {
             return None;

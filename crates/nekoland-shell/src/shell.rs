@@ -276,6 +276,8 @@ impl Shell {
             return;
         }
         let mut moved_windows = Vec::new();
+        let mut migration_roots = Vec::new();
+        let mut migration_target_entity = None;
         if world.get::<OutputInfo>(entity).is_some() {
             let surfaces: Vec<Entity> = world
                 .try_query::<(Entity, &crate::ui::UiSurface)>()
@@ -290,14 +292,7 @@ impl Shell {
             for surface in surfaces {
                 world.entity_mut(surface).despawn();
             }
-            let target = world
-                .try_query::<(Entity, &OutputInfo)>()
-                .and_then(|mut query| {
-                    query
-                        .iter(world)
-                        .find(|(candidate, _)| *candidate != entity)
-                        .map(|(candidate, _)| candidate)
-                });
+            let target = migration_target(world, entity);
             if let Some(target) = target {
                 let roots: Vec<Entity> = world
                     .get::<OutputStage>(entity)
@@ -313,15 +308,31 @@ impl Shell {
                     .unwrap_or_default();
                 let descendants = window_descendants(world, entity, &roots);
                 moved_windows = roots
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .chain(descendants)
                     .map(|window| (window, target))
                     .collect();
+                migration_roots = roots;
+                migration_target_entity = Some(target);
             }
         }
         world.entity_mut(entity).despawn();
+        // 06 §10: a window moved because its output disappeared joins the
+        // target MRU at the end and stays in the background. Unlike the
+        // user-facing "move to display", it must not raise the window or
+        // switch the target stage back to `Canvas`.
         for (window, output) in moved_windows {
-            world.write_message(crate::policy::StageCmd::MoveToOutput { window, output });
+            world.entity_mut(window).insert(OnOutput(output));
+        }
+        if let Some(target) = migration_target_entity
+            && let Some(mut stage) = world.get_mut::<OutputStage>(target)
+        {
+            for root in migration_roots {
+                if !stage.0.recents.iter().any(|item| item.contains(root)) {
+                    stage.0.recents.push(crate::stage::RecentItem::Single(root));
+                }
+            }
         }
         if world
             .get_resource::<crate::components::ActiveOutput>()
@@ -1407,6 +1418,32 @@ impl Shell {
 
 fn window_descendants(world: &World, output: Entity, roots: &[Entity]) -> Vec<Entity> {
     WindowTree::build(world, output).descendants(roots)
+}
+
+/// 06 §10: pick the output windows move to when `removing` is disabled.
+/// Outputs that the current config also disables must not be chosen, otherwise
+/// disabling two outputs in one reload could send windows to a dead screen.
+fn migration_target(world: &World, removing: Entity) -> Option<Entity> {
+    let config = world.get_resource::<crate::ShellConfig>()?.0.clone();
+    world
+        .try_query::<(Entity, &OutputInfo)>()
+        .and_then(|mut query| {
+            let survivors: Vec<(Entity, OutputInfo)> = query
+                .iter(world)
+                .filter(|(candidate, _)| *candidate != removing)
+                .map(|(entity, info)| (entity, info.clone()))
+                .collect();
+            survivors
+                .iter()
+                .find(|(_, info)| {
+                    config
+                        .output
+                        .settings_for(&info.name, info.internal)
+                        .enabled
+                })
+                .or_else(|| survivors.first())
+                .map(|(entity, _)| *entity)
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5421,6 +5458,75 @@ mod tests {
         assert_eq!(
             shell.world().get::<OnOutput>(window).map(|on| on.0),
             Some(right)
+        );
+    }
+
+    #[test]
+    fn disabling_several_outputs_moves_windows_to_a_surviving_one() {
+        // 06 §10: when two of three outputs are disabled in one reload, the
+        // first disable must not migrate its windows to the output that is
+        // about to be removed.
+        let mut shell = shell();
+        let output = |name: &str| OutputInfo {
+            name: name.to_owned(),
+            make: String::new(),
+            model: String::new(),
+            size_mm: (0, 0),
+            internal: false,
+            enabled: true,
+        };
+        let mode = || OutputMode {
+            size_px: Size::new(800.0, 600.0),
+            refresh_mhz: 60_000,
+            scale: crate::geometry::Scale120::default(),
+            transform: nekoland_config::Transform::Normal,
+        };
+        let first = shell.spawn_output(output("left"), mode(), Point::ZERO);
+        let second = shell.spawn_output(output("middle"), mode(), Point::new(800.0, 0.0));
+        let third = shell.spawn_output(output("right"), mode(), Point::new(1600.0, 0.0));
+        let on_first = canvas_window(&mut shell, first, Rect::new(40.0, 40.0, 300.0, 200.0));
+        let on_second = canvas_window(&mut shell, second, Rect::new(40.0, 40.0, 300.0, 200.0));
+        // Windows must be in the stage MRU for `despawn` to find and migrate
+        // them, so map them through the normal client flow first.
+        for (window, output) in [(on_first, first), (on_second, second)] {
+            shell.send(crate::policy::ClientMsg::Mapped(window));
+            let mut out = UpdateOutput::default();
+            shell.update(&FrameInput::default(), &mut out);
+            assert_eq!(
+                shell.world().get::<OnOutput>(window).map(|on| on.0),
+                Some(output)
+            );
+        }
+        let mut config = nekoland_config::Config::default();
+        for name in ["left", "middle"] {
+            config.output.outputs.insert(
+                name.to_owned(),
+                nekoland_config::OutputSettings {
+                    enabled: false,
+                    ..nekoland_config::OutputSettings::default()
+                },
+            );
+        }
+        shell
+            .app
+            .world_mut()
+            .insert_resource(crate::ShellConfig(config.clone()));
+        // With the config marking two outputs off, the shell must migrate
+        // everything to the one that survives before despawning them (06 §10).
+        shell.despawn(first);
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell.world().get::<OnOutput>(on_first).map(|on| on.0),
+            Some(third),
+            "a window from the first disabled output must move to the surviving one"
+        );
+        // The second output still holds its own window when it is removed.
+        shell.despawn(second);
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell.world().get::<OnOutput>(on_second).map(|on| on.0),
+            Some(third)
         );
     }
 

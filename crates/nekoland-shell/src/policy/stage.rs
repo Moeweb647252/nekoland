@@ -654,6 +654,7 @@ fn move_to_output(
             stage.0.remove(*child);
         }
     }
+    // 06 §10: an explicit "move to display" keeps the window in front.
     if let Ok(mut stage) = stages.get_mut(output) {
         stage.0.focus_floating(window);
     }

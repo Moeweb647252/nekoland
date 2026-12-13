@@ -180,23 +180,53 @@ fn disabled_outputs_migrate_windows_and_restore_on_reload() {
         "window stayed on the old output: {first_pixel:?}"
     );
 
-    // Disabling again migrates the window back to the remaining output.
+    // 06 §10: disabling an output migrates its windows to the remaining one
+    // in the background — they join the target MRU at the end and are not
+    // raised. (A newly mapped window would be first.) The MRU tail also
+    // proves the earlier explicit move put this window in front.
     write_config(&config, false, true);
     compositor.msg(nekoland_ipc::Command::ReloadConfig).unwrap();
     wait_second_disabled(&compositor);
     let migrated = compositor
         .wait_for(|windows| {
-            windows.iter().any(|window| {
-                window.app_id == "neko.disabled"
-                    && window.output == "headless-1"
-                    && window.states.iter().any(|state| state == "activated")
-            })
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.disabled" && window.output == "headless-1")
         })
         .unwrap();
     let migrated = migrated
         .iter()
         .find(|window| window.app_id == "neko.disabled")
         .unwrap();
+    let dump = compositor
+        .wait_until(
+            |dump| {
+                dump["outputs"].as_array().is_some_and(|outputs| {
+                    outputs.iter().any(|output| {
+                        output["name"] == "headless-1"
+                            && output["mru"].as_array().is_some_and(|mru| {
+                                mru.last().and_then(|entry| entry.as_u64()) == Some(migrated.id)
+                            })
+                    })
+                })
+            },
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let mru = dump["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|output| output["name"] == "headless-1")
+        .unwrap()["mru"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        mru.last().and_then(|entry| entry.as_u64()),
+        Some(migrated.id),
+        "06 §10: the migrated window must sit at the MRU tail: {mru:?}"
+    );
     for _ in 0..4 {
         compositor.clock_advance(16).unwrap();
     }

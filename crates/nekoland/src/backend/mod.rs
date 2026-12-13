@@ -87,7 +87,7 @@ impl Backend {
         match self {
             Self::Headless(backend) => backend
                 .enable_output(name)
-                .map(|output| (output, true, true)),
+                .map(|(output, touch)| (output, true, touch)),
             Self::Tty(backend) => backend
                 .restore_output(name, config)
                 .map(|(output, internal)| (output, internal, false)),
