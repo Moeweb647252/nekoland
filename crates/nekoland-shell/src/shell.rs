@@ -542,7 +542,19 @@ impl Shell {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// 06 §2: the `[window]`/`[[window_rule]]` mode for a window's first
+    /// configure. Public so the bin can put `maximized`/`fullscreen` into the
+    /// first xdg configure instead of sending a floating size first.
+    pub fn initial_rule_mode(&self, entity: Entity) -> Option<crate::policy::WindowRuleMode> {
+        if self.app.world().get::<ParentWindow>(entity).is_some() {
+            return None;
+        }
+        let config = self.app.world().get_resource::<crate::ShellConfig>()?;
+        let mode =
+            crate::policy::resolve_window_policy_for(self.app.world(), entity, &config.0).mode;
+        (!matches!(mode, crate::policy::WindowRuleMode::Floating)).then_some(mode)
+    }
+
     pub fn initial_configure(&mut self, entity: Entity) -> Option<(Size, Size, Point)> {
         let parented = self.app.world().get::<ParentWindow>(entity).is_some();
         // 06 §2: an enabled `[[window_rule]]` output moves the window before
@@ -592,23 +604,7 @@ impl Shell {
         let title_height = if decoration != Decoration::Server {
             0.0
         } else {
-            let world = self.app.world();
-            let output = world.get::<OnOutput>(entity).map(|on| on.0);
-            let touchscreen = output.is_some_and(|output| {
-                world
-                    .get_resource::<crate::components::InputDevices>()
-                    .is_some_and(|devices| {
-                        devices
-                            .touchscreens
-                            .values()
-                            .any(|mapped| *mapped == output)
-                    })
-            });
-            let density = world
-                .get_resource::<crate::ShellConfig>()
-                .map(|config| crate::ui::Density::resolve(&config.0, touchscreen, false))
-                .unwrap_or(crate::ui::Density::Compact);
-            crate::ui::UiMetrics::of(density).title_bar_height as f64
+            self.title_bar_height(entity)
         };
         let bounds = Size::new(area.width.max(1.0), area.height.max(1.0));
         let at = Point::new(
@@ -658,6 +654,28 @@ impl Shell {
         let world = self.app.world();
         let config = world.get_resource::<crate::ShellConfig>()?;
         crate::policy::rule_output(world, entity, &config.0)
+    }
+
+    /// Title-bar height for a window's output (06 §2, 05 §6): touchscreens
+    /// get the touch density, everything else the configured one.
+    fn title_bar_height(&self, entity: Entity) -> f64 {
+        let world = self.app.world();
+        let output = world.get::<OnOutput>(entity).map(|on| on.0);
+        let touchscreen = output.is_some_and(|output| {
+            world
+                .get_resource::<crate::components::InputDevices>()
+                .is_some_and(|devices| {
+                    devices
+                        .touchscreens
+                        .values()
+                        .any(|mapped| *mapped == output)
+                })
+        });
+        let density = world
+            .get_resource::<crate::ShellConfig>()
+            .map(|config| crate::ui::Density::resolve(&config.0, touchscreen, false))
+            .unwrap_or(crate::ui::Density::Compact);
+        crate::ui::UiMetrics::of(density).title_bar_height as f64
     }
 
     fn rule_size_for(&self, entity: Entity, area: crate::geometry::Rect) -> Option<Size> {
@@ -1691,6 +1709,12 @@ mod tests {
                 .copied(),
             Some(crate::policy::WindowModePending)
         );
+        // 06 §2: the bin puts the rule mode into the *first* configure, so
+        // the shell must expose it before the window maps.
+        assert_eq!(
+            shell.initial_rule_mode(window),
+            Some(crate::policy::WindowRuleMode::Maximized)
+        );
         // The rule's output wins, so the window lays out on the second output.
         let mut out = UpdateOutput::default();
         shell.send(crate::policy::ClientMsg::Mapped(window));
@@ -1708,6 +1732,46 @@ mod tests {
                 .get::<crate::policy::WindowModePending>(window)
                 .is_none(),
             "the pending mode is consumed once"
+        );
+    }
+
+    #[test]
+    fn a_second_rule_maximized_window_takes_the_single_screen() {
+        let config = nekoland_config::Config {
+            window_rule: vec![nekoland_config::WindowRule {
+                app_id: Some("neko.max".to_owned()),
+                mode: Some(nekoland_config::WindowRuleMode::Maximized),
+                ..nekoland_config::WindowRule::default()
+            }],
+            ..nekoland_config::Config::default()
+        };
+        let mut shell = shell_with_config(config);
+        let output = spawn_test_output(&mut shell, "first", 800.0, 600.0, true);
+        let first = window_info(&mut shell, output, "neko.max", "One");
+        shell.initial_configure(first).expect("first configure");
+        let mut out = UpdateOutput::default();
+        shell.send(crate::policy::ClientMsg::Mapped(first));
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Single(first)
+        );
+
+        // The second maximized window maps while the first still owns
+        // `Single`; 06 §2 says it must take the screen, not stay behind.
+        let second = window_info(&mut shell, output, "neko.max", "Two");
+        shell.initial_configure(second).expect("second configure");
+        shell.send(crate::policy::ClientMsg::Mapped(second));
+        shell.update(&FrameInput::default(), &mut out);
+        assert_eq!(
+            shell.world().get::<OutputStage>(output).unwrap().0.mode,
+            crate::stage::StageMode::Single(second),
+            "the second rule-maximized window must become the Single window"
+        );
+        assert_eq!(
+            shell.world().get::<OutputStage>(output).unwrap().0.recents[0],
+            crate::stage::RecentItem::Single(second),
+            "the new window must be first in the MRU"
         );
     }
 

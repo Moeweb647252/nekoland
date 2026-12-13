@@ -217,7 +217,8 @@ fn apply_stage_command(
 }
 
 /// 06 §2: the mode from `[window]`/`[[window_rule]]` applies on the first
-/// map only. A window the user already put in `Single` keeps that decision.
+/// map only. A window the user already put in `Split` or `Overview` keeps
+/// that decision; an existing `Single` window is replaced by the new one.
 fn adopt_window_mode(
     window: Entity,
     mode: WindowRuleMode,
@@ -240,11 +241,16 @@ fn adopt_window_mode(
     let Some(mut stage) = stage else {
         return;
     };
-    if !matches!(stage.0.mode, StageMode::Canvas) {
-        // The user (or a previous rule) already chose a stage mode.
-        return;
-    }
-    stage.0.maximize(window);
+    match &stage.0.mode {
+        StageMode::Canvas => {
+            stage.0.maximize(window);
+        }
+        // 06 §2: opening a second rule-maximized window takes the screen
+        // instead of dying behind the first one.
+        StageMode::Single(_) => stage.0.activate_single(window),
+        // Split/Overview: leave the user's layout alone.
+        _ => return,
+    };
     if matches!(mode, WindowRuleMode::Fullscreen) {
         commands
             .entity(window)

@@ -158,6 +158,10 @@ pub fn window_corner_radius(world: &World, entity: Entity) -> u32 {
 
 /// The rule's target output, when it names an output that exists and is
 /// enabled; otherwise the window keeps its current output (06 §2).
+///
+/// `internal` is a config alias, not a connector name: the tty output is
+/// usually called `DSI-1`/`eDP-1`, so match by `OutputInfo.internal` when the
+/// rule asks for `internal` (10 §1).
 pub fn rule_output(
     world: &World,
     entity: Entity,
@@ -169,7 +173,9 @@ pub fn rule_output(
         .and_then(|mut query| {
             query
                 .iter(world)
-                .find(|(_, info)| info.name == name && info.enabled)
+                .find(|(_, info)| {
+                    info.enabled && (info.name == name || (name == "internal" && info.internal))
+                })
                 .map(|(entity, _)| entity)
         })
 }
@@ -398,5 +404,54 @@ mod tests {
             resolve_window_policy_for(&world, child, &config).mode,
             WindowRuleMode::Floating
         );
+    }
+
+    #[test]
+    fn internal_output_rules_follow_the_physical_panel_name() {
+        // On the tablet the internal panel is `DSI-1`, so `output = "internal"`
+        // must match by the `internal` flag, not by literal name (10 §1).
+        use crate::geometry::{Scale120, Size};
+        let mut world = World::new();
+        let mut config = Config::default();
+        config.window_rule.push(WindowRule {
+            app_id: Some("org.example".to_owned()),
+            output: Some("internal".to_owned()),
+            ..WindowRule::default()
+        });
+        let spawn_output = |world: &mut World, name: &str, internal: bool| {
+            world
+                .spawn((
+                    crate::components::OutputInfo {
+                        name: name.to_owned(),
+                        make: String::new(),
+                        model: String::new(),
+                        size_mm: (0, 0),
+                        internal,
+                        enabled: true,
+                    },
+                    crate::components::OutputMode {
+                        size_px: Size::new(1280.0, 800.0),
+                        refresh_mhz: 60_000,
+                        scale: Scale120::ONE,
+                        transform: nekoland_config::Transform::Normal,
+                    },
+                ))
+                .id()
+        };
+        let external = spawn_output(&mut world, "HDMI-A-1", false);
+        let panel = spawn_output(&mut world, "DSI-1", true);
+        world.insert_resource(crate::ShellConfig(config.clone()));
+        let window = world
+            .spawn((
+                crate::components::Window,
+                AppInfo {
+                    app_id: "org.example".to_owned(),
+                    title: String::new(),
+                    icon: None,
+                },
+            ))
+            .id();
+        assert_eq!(rule_output(&world, window, &config), Some(panel));
+        assert_ne!(rule_output(&world, window, &config), Some(external));
     }
 }

@@ -736,11 +736,23 @@ fn toplevel_initial_configure(state: &mut Nekoland, surface: &ToplevelSurface) {
         })
         .copied()
         .unwrap_or_default();
+    // 06 §2: the rule's `mode` applies from the first configure, so a
+    // maximized/fullscreen window must not receive a floating size first.
+    let rule_mode = entity.and_then(|entity| state.shell.initial_rule_mode(entity));
     surface.with_pending_state(|pending| {
         pending.size = Some(client_size);
         pending.bounds = Some(bounds);
         pending.decoration_mode = Some(crate::bridge::decoration_mode(decoration));
         pending.states.set(State::Activated);
+        match rule_mode {
+            Some(nekoland_shell::policy::WindowRuleMode::Maximized) => {
+                pending.states.set(State::Maximized);
+            }
+            Some(nekoland_shell::policy::WindowRuleMode::Fullscreen) => {
+                pending.states.set(State::Fullscreen);
+            }
+            Some(nekoland_shell::policy::WindowRuleMode::Floating) | None => {}
+        }
     });
     surface.send_configure();
     let _ = at;

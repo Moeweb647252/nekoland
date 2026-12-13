@@ -870,9 +870,19 @@ fn mapped(
     if parent.is_none()
         && let Some(output) = output
         && let Ok(mut stage) = stages.get_mut(output.0)
-        && stage.0.mode.kind() == crate::stage::StageKind::Canvas
     {
-        stage.0.focus_floating(entity);
+        // 06 §2/§3: a new window goes to the front of the MRU on every stage;
+        // `Canvas` additionally focuses it floating. A rule-selected
+        // `maximized`/`fullscreen` window then takes the screen in
+        // `adopt_window_mode`.
+        if stage.0.mode.kind() == crate::stage::StageKind::Canvas {
+            stage.0.focus_floating(entity);
+        } else if !stage.0.recents.iter().any(|item| item.contains(entity)) {
+            stage
+                .0
+                .recents
+                .insert(0, crate::stage::RecentItem::Single(entity));
+        }
     }
 }
 

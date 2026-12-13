@@ -924,8 +924,12 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     ) {
         match event {
             xdg_toplevel::Event::Close => state.running = false,
-            xdg_toplevel::Event::Configure { width, height, .. } => {
-                state.record_configure(width, height);
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
+                state.record_configure(width, height, &states);
                 if !state.config.fixed_size && width > 0 && height > 0 {
                     state.config.width = width as u32;
                     state.config.height = height as u32;
@@ -937,17 +941,44 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
 }
 
 impl State {
-    fn record_configure(&self, width: i32, height: i32) {
+    fn record_configure(&self, width: i32, height: i32, states: &[u8]) {
         let Some(path) = &self.config.decoration_report else {
             return;
         };
         let mode = self.decoration_mode.as_deref().unwrap_or("none");
+        // xdg_toplevel.configure carries the states as an array of native-endian
+        // u32; report the interesting ones so tests can assert what the
+        // compositor advertised from the very first configure.
+        let mut flags = Vec::new();
+        for chunk in states.as_chunks::<4>().0 {
+            let state = u32::from_ne_bytes(*chunk);
+            match xdg_toplevel::State::try_from(state) {
+                Ok(xdg_toplevel::State::Maximized) => flags.push("maximized"),
+                Ok(xdg_toplevel::State::Fullscreen) => flags.push("fullscreen"),
+                Ok(xdg_toplevel::State::Activated) => flags.push("activated"),
+                Ok(xdg_toplevel::State::TiledLeft) => flags.push("tiled-left"),
+                Ok(xdg_toplevel::State::TiledRight) => flags.push("tiled-right"),
+                Ok(xdg_toplevel::State::TiledTop) => flags.push("tiled-top"),
+                Ok(xdg_toplevel::State::TiledBottom) => flags.push("tiled-bottom"),
+                _ => {}
+            }
+        }
         use std::io::Write;
         let _ = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
-            .and_then(|mut file| writeln!(file, "{width}x{height} {mode}"));
+            .and_then(|mut file| {
+                writeln!(
+                    file,
+                    "{width}x{height} {mode} {}",
+                    if flags.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        flags.join(",")
+                    }
+                )
+            });
     }
 }
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use common::{Compositor, ensure_testclient_by_name};
 
 /// Waits until the toplevel decoration report has a line that carries the
-/// negotiated mode (`WxH mode`), and returns the last such line.
+/// negotiated mode (`WxH mode flags`), and returns the last such line.
 fn wait_for_decoration(path: &std::path::Path) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -21,6 +21,26 @@ fn wait_for_decoration(path: &std::path::Path) -> String {
         assert!(
             Instant::now() < deadline,
             "decoration report never carried a mode: {path:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Returns the first configure line the client recorded (before mapping).
+fn first_decoration_configure(path: &std::path::Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        if let Some(line) = text.lines().find(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|s| s.contains('x'))
+        }) {
+            return line.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "decoration report never recorded a configure: {path:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -44,11 +64,14 @@ fn sample(pixels: &[u8], width: usize, x: usize, y: usize) -> [u8; 3] {
 fn window_rules_apply_the_mode_and_size_before_mapping() {
     let runtime = tempfile::tempdir().unwrap();
     let config = runtime.path().join("config.toml");
+    let maximized_report = runtime.path().join("maximized-configures.txt");
+    let fullscreen_report = runtime.path().join("fullscreen-configures.txt");
     std::fs::write(
         &config,
         "autostart = []\n\n\
          [output.internal]\ntransform = \"normal\"\n\n\
          [[window_rule]]\napp_id = \"neko.rule.max\"\nmode = \"maximized\"\nsize = [500, 300]\n\n\
+         [[window_rule]]\napp_id = \"neko.rule.full\"\nmode = \"fullscreen\"\n\n\
          [[window_rule]]\napp_id = \"neko.rule.float\"\nsize = [420, 260]\n",
     )
     .unwrap();
@@ -64,9 +87,28 @@ fn window_rules_apply_the_mode_and_size_before_mapping() {
                 "Maximized rule",
                 "--color",
                 "40,140,200,255",
+                "--decoration-report",
+                maximized_report.to_str().unwrap(),
             ],
         )
         .unwrap();
+    // 06 §2: the first configure (the one before the client maps) must
+    // already carry `maximized`, together with the rule size.
+    let first = first_decoration_configure(&maximized_report);
+    assert!(
+        first
+            .split_whitespace()
+            .nth(2)
+            .is_some_and(|flags| flags.split(',').any(|flag| flag == "maximized")),
+        "the first configure did not carry maximized: {first}"
+    );
+    assert!(
+        first
+            .split_whitespace()
+            .next()
+            .is_some_and(|size| size != "0x0"),
+        "the first configure had no size: {first}"
+    );
     compositor
         .wait_for(|windows| {
             windows
@@ -126,6 +168,31 @@ fn window_rules_apply_the_mode_and_size_before_mapping() {
     );
     assert!((floating.rect.height - 260).abs() <= 1);
     let _ = maximized;
+
+    // 06 §2: `fullscreen` also applies from the first configure.
+    let _fullscreen = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.rule.full",
+                "--title",
+                "Fullscreen rule",
+                "--color",
+                "120,60,220,255",
+                "--decoration-report",
+                fullscreen_report.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    let first = first_decoration_configure(&fullscreen_report);
+    assert!(
+        first
+            .split_whitespace()
+            .nth(2)
+            .is_some_and(|flags| flags.split(',').any(|flag| flag == "fullscreen")),
+        "the first configure did not carry fullscreen: {first}"
+    );
 }
 
 #[test]
