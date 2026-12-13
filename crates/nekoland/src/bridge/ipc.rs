@@ -35,7 +35,7 @@ fn dump_world_state(state: &mut Nekoland) -> WorldDump {
     let Nekoland { shell, runtime, .. } = state;
     let world = shell.world();
     let windows = dump_windows(world);
-    let outputs = dump_outputs(world);
+    let outputs = dump_outputs(world, &state.backend.disabled_outputs());
     let ui_nodes = dump_ui(world, runtime.ui.widgets());
     let snap_previews = dump_snap_previews(world);
     let visuals = dump_visuals(world);
@@ -342,7 +342,8 @@ impl Nekoland {
     }
 
     fn outputs_info(&mut self) -> Vec<OutputInfo> {
-        self.outputs
+        let mut infos: Vec<OutputInfo> = self
+            .outputs
             .iter()
             .filter_map(|(entity, output)| {
                 let info = self
@@ -361,6 +362,7 @@ impl Nekoland {
                     model: info.model.clone(),
                     size_mm: info.size_mm,
                     internal: info.internal,
+                    enabled: true,
                     mode: format!(
                         "{}x{}@{}",
                         mode.size_px.width,
@@ -378,7 +380,30 @@ impl Nekoland {
                     stage: stage_name(stage.0.mode.kind()).to_owned(),
                 })
             })
-            .collect()
+            .collect();
+        // 06 §10: a disabled output keeps its connector/headless spec and
+        // still shows up here, so `msg outputs` explains why it is missing.
+        for cached in self.backend.disabled_outputs() {
+            infos.push(OutputInfo {
+                name: cached.name,
+                make: cached.make,
+                model: cached.model,
+                size_mm: cached.size_mm,
+                internal: cached.internal,
+                enabled: false,
+                mode: format!(
+                    "{}x{}@{}",
+                    cached.mode.size.w,
+                    cached.mode.size.h,
+                    cached.mode.refresh / 1000
+                ),
+                scale: cached.scale,
+                transform: transform_name(cached.transform).to_owned(),
+                work_area: Rect::new(0, 0, 0, 0),
+                stage: "disabled".to_owned(),
+            });
+        }
+        infos
     }
 
     pub(crate) fn reload_config(&mut self) -> Result<(), String> {
@@ -1256,15 +1281,25 @@ fn dump_windows(world: &bevy_ecs::prelude::World) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
-fn dump_outputs(world: &bevy_ecs::prelude::World) -> Vec<serde_json::Value> {
-    world
-        .try_query::<(Entity, &OutputStage, &WorkArea)>()
+fn dump_outputs(
+    world: &bevy_ecs::prelude::World,
+    disabled: &[crate::backend::DisabledOutput],
+) -> Vec<serde_json::Value> {
+    let mut outputs: Vec<serde_json::Value> = world
+        .try_query::<(
+            Entity,
+            &OutputStage,
+            &WorkArea,
+            Option<&nekoland_shell::components::OutputInfo>,
+        )>()
         .map(|mut query| {
             query
                 .iter(world)
-                .map(|(entity, stage, area)| {
+                .map(|(entity, stage, area, info)| {
                     serde_json::json!({
                     "id": entity.to_bits(),
+                    "name": info.map(|info| info.name.clone()),
+                    "enabled": true,
                     "stage": stage_name(stage.0.mode.kind()),
                     "work_area": Rect::new(
                         area.0.x as i32,
@@ -1276,7 +1311,17 @@ fn dump_outputs(world: &bevy_ecs::prelude::World) -> Vec<serde_json::Value> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for cached in disabled {
+        outputs.push(serde_json::json!({
+            "id": null,
+            "name": cached.name,
+            "enabled": false,
+            "stage": "disabled",
+            "work_area": Rect::new(0, 0, 0, 0),
+        }));
+    }
+    outputs
 }
 
 fn dump_ui<'a>(

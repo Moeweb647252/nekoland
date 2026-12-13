@@ -156,6 +156,199 @@ impl Nekoland {
         self.reflow_output(entity, old_logical, mode.logical_size());
     }
 
+    /// 06 §10: bring back a cached output when its `[output.*].enabled` flips
+    /// back to true. The backend rebuilds the physical output; the bridge re-
+    /// registers the wl_output global and the shell entity, then lets the
+    /// normal per-output pass below apply mode/scale/position/rotation.
+    fn restore_disabled_outputs(&mut self, config: &nekoland_config::Config) {
+        let disabled = self.backend.disabled_outputs();
+        for cached in disabled {
+            if !config
+                .output
+                .settings_for(&cached.name, cached.internal)
+                .enabled
+            {
+                continue;
+            }
+            let name = cached.name;
+            let Some((output, internal, headless_touch)) =
+                self.backend.restore_output(&name, config)
+            else {
+                tracing::warn!(output = %name, "failed to restore a disabled output");
+                continue;
+            };
+            self.register_restored_output(&name, output, internal, headless_touch);
+        }
+    }
+
+    /// 06 §10: turn off outputs whose `[output.*].enabled` is false. Refuses
+    /// (with a warning) when that would leave no usable output. Windows move
+    /// to the remaining output through `Shell::despawn`.
+    fn disable_disabled_outputs(&mut self, config: &nekoland_config::Config) {
+        let candidates: Vec<(Entity, String, bool)> = self
+            .outputs
+            .iter()
+            .filter_map(|(entity, _)| {
+                let info = self
+                    .shell
+                    .world()
+                    .get::<nekoland_shell::components::OutputInfo>(*entity)?;
+                Some((*entity, info.name.clone(), info.internal))
+            })
+            .collect();
+        for (entity, name, internal) in candidates {
+            let settings = config.output.settings_for(&name, internal);
+            if settings.enabled {
+                continue;
+            }
+            if !self.some_output_stays_enabled(entity, config) {
+                tracing::warn!(
+                    output = %name,
+                    "refusing to disable the last enabled output (06 §10)"
+                );
+                continue;
+            }
+            self.disable_output_entity(entity, &name);
+        }
+    }
+
+    fn some_output_stays_enabled(
+        &self,
+        excluding: Entity,
+        config: &nekoland_config::Config,
+    ) -> bool {
+        self.outputs.iter().any(|(entity, _)| {
+            *entity != excluding
+                && self
+                    .shell
+                    .world()
+                    .get::<nekoland_shell::components::OutputInfo>(*entity)
+                    .is_some_and(|info| {
+                        config
+                            .output
+                            .settings_for(&info.name, info.internal)
+                            .enabled
+                    })
+        })
+    }
+
+    fn disable_output_entity(&mut self, entity: Entity, name: &str) {
+        // Clean up even if no wl_output global was ever registered for this
+        // entity: the active/disabled bookkeeping must still be consistent.
+        if let Some(global) = self.outputs.output_globals.remove(name) {
+            self.dh.remove_global::<Self>(global);
+        }
+        if let Some((_, output)) = self.outputs.iter().find(|(id, _)| *id == entity) {
+            output.leave_all();
+        }
+        self.outputs.retain(|(id, _)| *id != entity);
+        self.outputs.output_entities.remove(name);
+        if let Some(redraw) = self.outputs.redraw.remove(&entity)
+            && let Some(key) = redraw.timer_key()
+        {
+            self.timers.disarm(key);
+        }
+        self.timers
+            .disarm(&nekoland_shell::ops::TimerKey::HeadlessVBlank(
+                entity.to_bits(),
+            ));
+        self.timers
+            .disarm(&nekoland_shell::ops::TimerKey::EstimatedVBlank(
+                entity.to_bits(),
+            ));
+        self.outputs.last_vblank.remove(&entity);
+        self.outputs.pending_presentation.remove(&entity);
+        self.outputs.element_buffers.remove(&entity);
+        self.runtime.rotation_animation.forget(entity);
+        if self.pointer_output == Some(entity) {
+            self.pointer_output = None;
+        }
+        if self.tablet_output == Some(entity) {
+            self.tablet_output = None;
+        }
+        self.touch_outputs.retain(|_, output| *output != entity);
+        self.touch_device_outputs
+            .retain(|_, output| *output != entity);
+        if self
+            .transaction
+            .pending_rotation
+            .as_ref()
+            .is_some_and(|pending| pending.output == entity)
+        {
+            self.transaction.pending_rotation = None;
+        }
+        if self
+            .transaction
+            .transactions
+            .active()
+            .is_some_and(|active| active.output == entity)
+        {
+            crate::transaction::finish(self, "output disabled");
+        }
+        self.backend.disable_output(name);
+        {
+            let Nekoland { shell, runtime, .. } = self;
+            runtime.ui.remove_output(entity);
+            shell.despawn(entity);
+        }
+        // Removing the output drops keyboard focus; re-pick it now so no
+        // client keeps focus from a dead output.
+        crate::runtime::sync_keyboard_focus(self);
+    }
+
+    fn register_restored_output(
+        &mut self,
+        name: &str,
+        output: Output,
+        internal: bool,
+        headless_touch: bool,
+    ) {
+        let physical = output.physical_properties();
+        let mode = output
+            .current_mode()
+            .unwrap_or_else(|| smithay::output::Mode {
+                size: Size::from((1, 1)),
+                refresh: 60_000,
+            });
+        let scale = output.current_scale().fractional_scale();
+        let global = output.create_global::<Self>(&self.dh);
+        let entity = self.shell.spawn_output(
+            nekoland_shell::components::OutputInfo {
+                name: name.to_owned(),
+                make: physical.make,
+                model: physical.model,
+                size_mm: (physical.size.w.max(0) as u32, physical.size.h.max(0) as u32),
+                internal,
+                enabled: true,
+            },
+            nekoland_shell::components::OutputMode {
+                size_px: ShellSize::new(mode.size.w as f64, mode.size.h as f64),
+                refresh_mhz: mode.refresh as u32,
+                scale: Scale120::from_f64(scale),
+                transform: nekoland_config::Transform::Normal,
+            },
+            ShellPoint::ZERO,
+        );
+        if headless_touch {
+            self.shell
+                .send(nekoland_shell::policy::SystemMsg::InputDevice(
+                    nekoland_shell::policy::InputDeviceMsg::TouchscreenAdded {
+                        device: format!("headless-touch:{name}"),
+                        output: entity,
+                    },
+                ));
+        }
+        self.outputs.push((entity, output));
+        self.outputs.output_entities.insert(name.to_owned(), entity);
+        self.outputs.output_globals.insert(name.to_owned(), global);
+        self.outputs
+            .redraw
+            .insert(entity, crate::bridge::RedrawState::Idle);
+        // The config reload and startup paths both queue redraws after
+        // `apply_output_config`, so the restored output gets its first frame
+        // without a separate call here.
+    }
+
     pub(crate) fn apply_output_config(
         &mut self,
         config: &nekoland_config::Config,
@@ -168,6 +361,8 @@ impl Nekoland {
         {
             crate::bridge::request_rotation(self, entity, transform);
         }
+        self.restore_disabled_outputs(config);
+        self.disable_disabled_outputs(config);
         let outputs: Vec<(
             Entity,
             Output,
@@ -193,13 +388,7 @@ impl Nekoland {
             })
             .collect();
         for (entity, output, name, internal, mut mode) in outputs {
-            let settings = config
-                .output
-                .outputs
-                .get(if internal { "internal" } else { name.as_str() })
-                .or_else(|| config.output.outputs.get(&name))
-                .cloned()
-                .unwrap_or_default();
+            let settings = config.output.settings_for(&name, internal);
             let old_logical = mode.logical_size();
             let mut reflow =
                 self.apply_output_mode(entity, &output, &name, &settings, &mut mode)?;
@@ -485,7 +674,24 @@ impl Nekoland {
                     self.unregister_output(&name);
                 }
                 for name in added {
-                    self.register_tty_output(&name);
+                    // A reconnected connector may be disabled by config;
+                    // `apply_output_config` runs the disable pass on reload,
+                    // so turn it off immediately instead of flashing it.
+                    let settings = {
+                        let internal = self
+                            .backend
+                            .tty()
+                            .and_then(|tty| tty.output(&name))
+                            .is_some_and(|output| output.internal);
+                        config.output.settings_for(&name, internal)
+                    };
+                    let entity = self.register_tty_output(&name);
+                    if !settings.enabled
+                        && let Some(entity) = entity
+                        && self.some_output_stays_enabled(entity, &config)
+                    {
+                        self.disable_output_entity(entity, &name);
+                    }
                 }
                 self.queue_all_outputs();
             }

@@ -346,6 +346,8 @@ pub struct OutputInfo {
     pub model: String,
     pub size_mm: (u32, u32),
     pub internal: bool,
+    /// Whether `[output.*].enabled` keeps this output active (06 §10).
+    pub enabled: bool,
     pub mode: String,
     pub scale: f64,
     pub transform: String,

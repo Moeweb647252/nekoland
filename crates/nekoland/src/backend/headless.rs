@@ -9,6 +9,7 @@ use smithay::{
             gles::{GlesRenderer, GlesTexture},
         },
     },
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     utils::{Buffer as BufferCoord, Physical, Rectangle, Size, Transform},
 };
 
@@ -193,6 +194,9 @@ impl HeadlessOutput {
 pub struct HeadlessBackend {
     pub renderer: GlesRenderer,
     pub outputs: Vec<HeadlessOutput>,
+    /// `[output.*].enabled = false` cache: the name and every `--output`
+    /// field needed to rebuild the output on reload (06 §10).
+    pub disabled_specs: Vec<(String, crate::cli::OutputSpec)>,
     _display: EGLDisplay,
 }
 
@@ -222,8 +226,75 @@ impl HeadlessBackend {
         Ok(Self {
             renderer,
             outputs,
+            disabled_specs: Vec::new(),
             _display: display,
         })
+    }
+
+    /// 06 §10: drop the rendered output but keep its `--output` spec so a
+    /// reload can re-create it exactly. Name, spec and whether a wayland
+    /// output still exists here (the bridge owns the global) travel together.
+    pub fn disable_output(&mut self, name: &str) -> bool {
+        let Some(position) = self.outputs.iter().position(|output| output.name == name) else {
+            return false;
+        };
+        let output = self.outputs.remove(position);
+        self.disabled_specs.push((
+            output.name.clone(),
+            crate::cli::OutputSpec {
+                size_px: (
+                    output.physical_size.w.max(0) as u32,
+                    output.physical_size.h.max(0) as u32,
+                ),
+                refresh_mhz: (1_000_000_000 / output.refresh.as_micros().max(1)) as u32,
+                scale: output.scale.to_f64(),
+                touch: output.touch,
+            },
+        ));
+        true
+    }
+
+    /// 06 §10: recreate a cached spec's output. Returns a fresh Wayland
+    /// output so the bridge can re-register its global and shell entity.
+    pub fn enable_output(&mut self, name: &str) -> Option<Output> {
+        let position = self
+            .disabled_specs
+            .iter()
+            .position(|(cached, _)| cached == name)?;
+        let (name, spec) = self.disabled_specs.remove(position);
+        let size = Size::from((spec.size_px.0 as i32, spec.size_px.1 as i32));
+        let output = HeadlessOutput::new(
+            &mut self.renderer,
+            name.clone(),
+            spec.touch,
+            size,
+            spec.refresh_mhz,
+            spec.scale,
+        )
+        .ok()?;
+        self.outputs.push(output);
+        let mode = Mode {
+            size,
+            refresh: spec.refresh_mhz as i32,
+        };
+        let smithay_output = Output::new(
+            name,
+            PhysicalProperties {
+                size: smithay::utils::Size::from((size.w, size.h)),
+                subpixel: Subpixel::Unknown,
+                make: "nekoland".to_owned(),
+                model: "headless".to_owned(),
+                serial_number: String::new(),
+            },
+        );
+        smithay_output.set_preferred(mode);
+        smithay_output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            Some(Scale::Fractional(spec.scale)),
+            Some(smithay::utils::Point::from((0, 0))),
+        );
+        Some(smithay_output)
     }
 
     pub fn output(&self, name: &str) -> Option<&HeadlessOutput> {

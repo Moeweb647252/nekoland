@@ -83,6 +83,19 @@ impl Default for OutputConfig {
     }
 }
 
+impl OutputConfig {
+    /// 10 §1: a section named after the output (`internal`, `headless-N`,
+    /// connector name) wins over the `internal` catch-all. Headless outputs
+    /// call themselves internal but are also addressed by `headless-N`.
+    pub fn settings_for(&self, name: &str, internal: bool) -> OutputSettings {
+        self.outputs
+            .get(name)
+            .or_else(|| internal.then(|| self.outputs.get("internal")).flatten())
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutputSettings {
@@ -1583,6 +1596,22 @@ mod tests {
     fn documented_default_toml_matches_defaults() {
         let parsed = parse(DEFAULT_CONFIG_TOML).expect("default config must parse");
         assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn output_settings_prefer_the_output_name_over_the_internal_catch_all() {
+        // 06 §10: headless outputs call themselves internal but are also
+        // addressed by `headless-N`, so a named section must win.
+        let parsed = parse(
+            "[output.internal]\nenabled = true\n\n[output.\"headless-2\"]\nenabled = false\n",
+        )
+        .unwrap();
+        assert!(!parsed.output.settings_for("headless-2", true).enabled);
+        assert!(parsed.output.settings_for("headless-1", true).enabled);
+        assert!(parsed.output.settings_for("DSI-1", false).enabled);
+        let parsed = parse("[output.internal]\nenabled = false\n").unwrap();
+        assert!(!parsed.output.settings_for("DSI-1", true).enabled);
+        assert!(parsed.output.settings_for("DSI-1", false).enabled);
     }
 
     #[test]

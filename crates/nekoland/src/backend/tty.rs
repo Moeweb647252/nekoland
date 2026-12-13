@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use smithay::reexports::drm::control::Mode as ControlMode;
 use smithay::{
     backend::{
         allocator::{
@@ -215,6 +216,14 @@ impl TtyOutput {
         Ok(())
     }
 
+    /// 06 §10: power the connector down (`[output.*].enabled = false`).
+    /// `DrmCompositor::clear` disables all planes and turns DPMS off; a queued
+    /// frame re-enables it, which the backend never does for a removed output.
+    pub fn disable(&mut self) -> anyhow::Result<()> {
+        self.compositor.clear()?;
+        Ok(())
+    }
+
     pub fn reset_state(&mut self) -> anyhow::Result<()> {
         self.compositor.reset_state()?;
         Ok(())
@@ -231,10 +240,41 @@ impl TtyOutput {
     }
 }
 
+/// 06 §10: the physical part of an output disabled by `[output.*].enabled`.
+/// A reload rebuilds it from these cached values instead of rescanning. The
+/// cached `Output` keeps the last mode/scale/properties for IPC reporting.
+pub struct DisabledTtyOutput {
+    pub connector: connector::Handle,
+    pub crtc: crtc::Handle,
+    pub output: Output,
+    pub internal: bool,
+}
+
+/// 06 §10: a physically removed connector must not leave its disabled cache
+/// behind. Removals also forget the spec of a disabled connector.
+fn forget_disabled_outputs(
+    disabled: &mut std::collections::HashMap<String, DisabledTtyOutput>,
+    connector: connector::Handle,
+) {
+    disabled.retain(|_, cached| cached.connector != connector);
+}
+
+/// 06 §10: the cached mode of a disabled output only matches a connector mode
+/// when it is still in the connector's (possibly stale) mode list.
+fn restore_mode(
+    cached: Option<Mode>,
+    modes: impl IntoIterator<Item = ControlMode>,
+) -> Option<ControlMode> {
+    modes
+        .into_iter()
+        .find(|mode| cached.is_some_and(|cached| Mode::from(*mode) == cached))
+}
+
 pub struct TtyBackend {
     pub renderer: GlesRenderer,
     pub session: LibSeatSession,
     pub outputs: Vec<TtyOutput>,
+    pub disabled_outputs: std::collections::HashMap<String, DisabledTtyOutput>,
     pub drm: DrmDevice,
     pub gbm: GbmDevice<DrmDeviceFd>,
     pub scanner: DrmScanner,
@@ -322,6 +362,7 @@ impl TtyBackend {
             renderer,
             session,
             outputs,
+            disabled_outputs: std::collections::HashMap::new(),
             drm,
             gbm,
             scanner,
@@ -348,6 +389,66 @@ impl TtyBackend {
 
     pub fn output_by_crtc(&self, crtc: crtc::Handle) -> Option<&TtyOutput> {
         self.outputs.iter().find(|output| output.crtc == crtc)
+    }
+
+    /// Removes a disabled output after powering its CRTC down. The connector
+    /// keeps the preferred mode in `disabled_outputs` so a reload can rebuild
+    /// the same `TtyOutput` without rescanning the connector list (06 §10).
+    pub fn disable_output(&mut self, name: &str) -> bool {
+        let Some(position) = self.outputs.iter().position(|output| output.name == name) else {
+            return false;
+        };
+        let mut output = self.outputs.remove(position);
+        let _ = output.disable();
+        let cached = DisabledTtyOutput {
+            connector: output.connector,
+            crtc: output.crtc,
+            output: output.output.clone(),
+            internal: output.internal,
+        };
+        self.disabled_outputs.insert(output.name.clone(), cached);
+        true
+    }
+
+    /// Rebuilds a cached connector after `[output.*].enabled` flips back to
+    /// true. Returns the restored `Output` and whether it is an internal
+    /// panel, so the bridge can re-register its global and shell entity.
+    /// `None` when the connector is no longer connected.
+    pub fn restore_output(
+        &mut self,
+        name: &str,
+        config: &nekoland_config::Config,
+    ) -> Option<(Output, bool)> {
+        let cached = self.disabled_outputs.remove(name)?;
+        // The scanner caches the last connector information; a hot-plug
+        // rescan refreshes it, and a physically removed connector is no longer
+        // present there (06 §10).
+        let connector = self.scanner.connectors().get(&cached.connector).cloned()?;
+        if connector.state() != connector::State::Connected {
+            return None;
+        }
+        let mode = restore_mode(
+            cached.output.current_mode(),
+            connector.modes().iter().copied(),
+        )
+        .or_else(|| preferred_control_mode(&connector))?;
+        // The connector's mode list can be stale when it comes from the
+        // scanner cache; `create_output_with_mode` re-validates it against the
+        // CRTC, and the refresh path applies the shell's configured mode.
+        let output = create_output_with_mode(
+            &mut self.drm,
+            &self.gbm,
+            &mut self.renderer,
+            connector,
+            cached.crtc,
+            mode,
+            config,
+        )
+        .ok()??;
+        let internal = output.internal;
+        let smithay_output = output.output.clone();
+        self.outputs.push(output);
+        Some((smithay_output, internal))
     }
 
     pub fn install_sources(
@@ -400,8 +501,14 @@ impl TtyBackend {
             outputs,
             drm,
             gbm,
+            disabled_outputs,
             ..
         } = self;
+        for event in events.iter() {
+            if let DrmScanEvent::Disconnected { connector, .. } = event {
+                forget_disabled_outputs(disabled_outputs, connector.handle());
+            }
+        }
         for event in events.iter() {
             match event {
                 DrmScanEvent::Disconnected {
@@ -564,24 +671,36 @@ fn create_output(
     crtc: crtc::Handle,
     config: &nekoland_config::Config,
 ) -> anyhow::Result<Option<TtyOutput>> {
-    let Some(mode) = connector
+    let Some(mode) = preferred_control_mode(&connector) else {
+        return Ok(None);
+    };
+    create_output_with_mode(drm, gbm, renderer, connector, crtc, mode, config)
+}
+
+fn preferred_control_mode(connector: &connector::Info) -> Option<ControlMode> {
+    connector
         .modes()
         .iter()
         .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
         .or_else(|| connector.modes().first())
         .copied()
-    else {
-        return Ok(None);
-    };
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_output_with_mode(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    renderer: &mut GlesRenderer,
+    connector: connector::Info,
+    crtc: crtc::Handle,
+    mode: ControlMode,
+    config: &nekoland_config::Config,
+) -> anyhow::Result<Option<TtyOutput>> {
     let (name, internal, output) = output_identity(drm, &connector);
     let wl_mode = Mode::from(mode);
-    let settings = config
-        .output
-        .outputs
-        .get(if internal { "internal" } else { name.as_str() })
-        .or_else(|| config.output.outputs.get(&name));
+    let settings = config.output.settings_for(&name, internal);
     let scale = settings
-        .and_then(|settings| settings.scale)
+        .scale
         .unwrap_or_else(|| auto_scale(connector.size().unwrap_or((0, 0)), wl_mode));
     output.set_preferred(wl_mode);
     output.change_current_state(
@@ -698,7 +817,10 @@ pub fn input_event_kind(event: &InputEvent<LibinputInputBackend>) -> &'static st
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_scale, filter_formats};
+    use super::{
+        ControlMode, DisabledTtyOutput, auto_scale, filter_formats, forget_disabled_outputs,
+        restore_mode,
+    };
     use smithay::backend::allocator::{Format, Fourcc, Modifier};
 
     #[test]
@@ -725,5 +847,76 @@ mod tests {
 
         assert_eq!(filter_formats(formats, true), vec![linear]);
         assert_eq!(filter_formats(formats, false), formats.to_vec());
+    }
+
+    fn empty_modes() -> std::vec::IntoIter<ControlMode> {
+        Vec::new().into_iter()
+    }
+
+    fn cached(mode: smithay::output::Mode) -> DisabledTtyOutput {
+        let output = smithay::output::Output::new(
+            "test".to_owned(),
+            smithay::output::PhysicalProperties {
+                size: smithay::utils::Size::from((0, 0)),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "test".to_owned(),
+                model: "test".to_owned(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(Some(mode), None, None, None);
+        DisabledTtyOutput {
+            connector: smithay::reexports::drm::control::from_u32(1).unwrap(),
+            crtc: smithay::reexports::drm::control::from_u32(2).unwrap(),
+            output,
+            internal: false,
+        }
+    }
+
+    #[test]
+    fn restore_mode_missing_from_the_connector_list_returns_none() {
+        // An EDID race can leave the cached mode absent from the connector's
+        // list; restore must fall back rather than panic (06 §10).
+        let cached_mode = smithay::output::Mode {
+            size: smithay::utils::Size::from((1024, 768)),
+            refresh: 60_000,
+        };
+        assert_eq!(restore_mode(Some(cached_mode), empty_modes()), None);
+        assert_eq!(restore_mode(None, empty_modes()), None);
+    }
+
+    #[test]
+    fn physically_removed_connector_is_forgotten_from_the_disabled_cache() {
+        use smithay::reexports::drm::control::{connector, from_u32};
+        let connector_handle: connector::Handle = from_u32(7).unwrap();
+        let other: connector::Handle = from_u32(8).unwrap();
+        let mode = smithay::output::Mode {
+            size: smithay::utils::Size::from((800, 600)),
+            refresh: 60_000,
+        };
+        let mut disabled = std::collections::HashMap::new();
+        let entry = cached(mode);
+        disabled.insert(
+            "HDMI-A-1".to_owned(),
+            DisabledTtyOutput {
+                connector: connector_handle,
+                crtc: entry.crtc,
+                output: entry.output,
+                internal: false,
+            },
+        );
+        let entry = cached(mode);
+        disabled.insert(
+            "HDMI-A-2".to_owned(),
+            DisabledTtyOutput {
+                connector: other,
+                crtc: entry.crtc,
+                output: entry.output,
+                internal: false,
+            },
+        );
+        forget_disabled_outputs(&mut disabled, connector_handle);
+        assert!(!disabled.contains_key("HDMI-A-1"));
+        assert!(disabled.contains_key("HDMI-A-2"));
     }
 }

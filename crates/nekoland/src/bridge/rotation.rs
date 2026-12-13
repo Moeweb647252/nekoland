@@ -80,6 +80,12 @@ impl RotationAnimation {
         self.capturing.retain(|capturing| *capturing != output);
     }
 
+    /// 06 §10: forget everything tied to a removed output.
+    pub(crate) fn forget(&mut self, output: Entity) {
+        self.cancel_capture(output);
+        self.snapshots.retain(|snapshot| snapshot.output != output);
+    }
+
     pub(crate) fn mark_capturing(&mut self, output: Entity) {
         if !self.is_capturing(output) {
             self.capturing.push(output);
