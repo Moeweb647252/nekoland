@@ -97,8 +97,9 @@ enum DimAction {
 fn dim_transition(previous: PowerState, next: PowerState) -> DimAction {
     if next == PowerState::Dimmed && previous != PowerState::Dimmed {
         DimAction::Dim
-    } else if next == PowerState::Active && previous == PowerState::Dimmed {
-        // Going Off or Suspending keeps the dimmed value; the screen is off.
+    } else if next == PowerState::Active && previous != PowerState::Active {
+        // 09 §4: Off/Suspending -> Active wakes the screen; if it was dimmed
+        // before going off, the frozen user level comes back.
         DimAction::Restore
     } else {
         DimAction::Keep
@@ -198,7 +199,8 @@ mod tests {
             dim_transition(PowerState::Dimmed, PowerState::Active),
             DimAction::Restore
         );
-        // Off/Suspending keep the dimmed level; they never restore it.
+        // Off/Suspending keep the dimmed level while the screen is off; the
+        // wake back to Active restores the frozen user level (09 §3, §4).
         assert_eq!(
             dim_transition(PowerState::Dimmed, PowerState::Off),
             DimAction::Keep
@@ -209,7 +211,11 @@ mod tests {
         );
         assert_eq!(
             dim_transition(PowerState::Off, PowerState::Active),
-            DimAction::Keep
+            DimAction::Restore
+        );
+        assert_eq!(
+            dim_transition(PowerState::Suspending, PowerState::Active),
+            DimAction::Restore
         );
         assert_eq!(
             dim_transition(PowerState::Active, PowerState::Active),
