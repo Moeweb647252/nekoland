@@ -1032,6 +1032,13 @@ fn deserialize_bindings<'de, D: serde::Deserializer<'de>>(
     // with `"*" = "none"`, then overlay the remaining entries. `"none"` values
     // only remove an existing binding and never survive into the result.
     let user: BTreeMap<String, BindingAction> = BTreeMap::deserialize(deserializer)?;
+    // R-CFG-4: the syntax check runs here, before `"none"` entries are
+    // removed, otherwise `"Super+Retrun" = "none"` would bypass validation.
+    for key in user.keys() {
+        if key != "*" {
+            parse_binding_key(key).map_err(serde::de::Error::custom)?;
+        }
+    }
     let mut merged = if user
         .get("*")
         .is_some_and(|action| *action == BindingAction::None)
@@ -1726,6 +1733,23 @@ mod tests {
             error.to_string().contains("\"*\""),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn malformed_unbind_keys_still_fail_validation() {
+        // R-CFG-4: an unbind entry still has to be a syntactically valid key
+        // name; the check runs before `"none"` entries are dropped.
+        for text in [
+            "[bindings]\n\"Super+\" = \"none\"",
+            "[bindings]\n\"Super+Super+Q\" = \"none\"",
+            "[bindings]\n\"Super+Q+R\" = \"none\"",
+        ] {
+            let error = parse(text).expect_err("malformed unbind key must fail");
+            assert!(
+                error.to_string().contains("bindings"),
+                "unexpected error for {text:?}: {error}"
+            );
+        }
     }
 
     #[test]
