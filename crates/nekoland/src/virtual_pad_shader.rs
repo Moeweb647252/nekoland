@@ -256,6 +256,8 @@ impl PadUniformSnapshot {
             })
         };
         let effective_side = visual.rect.width.min(visual.rect.height).max(1.0);
+        // 12 §3.3: the drawn deadzone uses the same size-based formula the
+        // shell's input path uses, so the ring always matches the threshold.
         let deadzone_dp = if visual.mode == PadMode::Chord {
             (effective_side * 0.125).clamp(12.0, 24.0)
         } else {

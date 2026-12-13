@@ -185,17 +185,28 @@ pub struct PadRects {
 impl PadRects {
     /// Effective geometry after screen-size clamping (12 §2). Sizes are
     /// clamped so the two columns never overlap and the stack never reaches
-    /// the top bar.
+    /// the top bar. If even the gap does not fit, it is dropped to 0 so the
+    /// chord pad stays inside the available height (and the positive
+    /// `vertical_offset` can still pull the stack up).
     pub fn compute(screen: Size, top_bar_h: f64, config: &VirtualPadConfig) -> Self {
         let edge = f64::from(config.edge_margin);
         let bottom = f64::from(config.bottom_margin);
-        let gap = f64::from(config.vertical_gap);
+        let mut gap = f64::from(config.vertical_gap);
         let (chord, touchpad) = effective_pad_sizes(screen, top_bar_h, config);
+        let available_top = top_bar_h + TOP_BAR_CLEARANCE_DP;
+        // The shrunk stack must still fit even after the positive offset is
+        // clamped away.
+        let stack = chord + touchpad[1] + gap;
+        let room = (screen.height - bottom - available_top).max(0.0);
+        if stack > room {
+            gap = (room - chord - touchpad[1]).max(0.0);
+        }
         let offset = f64::from(config.vertical_offset);
         // Vertical clamp: keep the chord stack below the top bar and above the
-        // bottom margin.
+        // bottom margin. With `offset > 0` the stack moves up, and the chord
+        // must not slide under the top bar.
         let y_lb_max = (screen.height - bottom - touchpad[1]).max(0.0);
-        let y_lb_min = (top_bar_h + TOP_BAR_CLEARANCE_DP + chord + gap).min(y_lb_max);
+        let y_lb_min = (available_top + chord + gap).min(y_lb_max);
         let y_lb_raw = screen.height - bottom - touchpad[1] + offset;
         let y_lb = y_lb_raw.clamp(y_lb_min, y_lb_max);
         let y_lt = (y_lb - gap - chord).max(0.0);
@@ -467,6 +478,8 @@ pub fn effective_pad_sizes(
     // (which sets the bottom rect width) also bounds the chord width visually.
     touchpad[0] = touchpad[0].min(max_half_width);
     let available_h = (screen.height - top_bar_h - TOP_BAR_CLEARANCE_DP - bottom).max(0.0);
+    // 12 §2: the gap counts toward the stack height, so a proportional
+    // shrink has to include it or the total can still exceed the space.
     let needed = chord + touchpad[1] + gap;
     if needed > available_h && needed > 0.0 {
         let ratio = available_h / needed;
@@ -1492,6 +1505,11 @@ impl VirtualPad {
                 self.touchpad.on_down(slot, side, pos, now, &mut events);
             }
             PadSlot::LeftTop | PadSlot::RightTop => {
+                // 12 §2/§3.3: input uses the same screen-clamped size the
+                // shader draws, so the visible deadzone ring matches the
+                // actual sector threshold on small screens.
+                let (chord, _) = effective_pad_sizes(screen, top_bar_h, &self.config);
+                self.chord.set_deadzone(chord_deadzone_dp(chord));
                 self.chord.on_down(slot, pad, pos, now);
             }
         }
