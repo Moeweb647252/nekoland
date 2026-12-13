@@ -74,7 +74,11 @@ pub(super) fn icon_element(
     instance: Option<(Entity, crate::ui_runtime::InstanceSlot)>,
 ) -> Option<NekoElement> {
     let (width, height) = icon_cache_size(target_size, scale);
-    if state.ui.cache.request_image(path, width, height) {
+    if state
+        .ui
+        .cache
+        .request_image_with_variant(path, width, height, None)
+    {
         crate::loader::request_image(state, path, width, height);
     }
     let icon = {
@@ -87,6 +91,7 @@ pub(super) fn icon_element(
             path,
             width,
             height,
+            None,
         )?;
         IconTexture {
             texture,

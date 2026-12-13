@@ -101,6 +101,9 @@ impl Shell {
             nekoland_config::TouchscreenMode::Mixed => crate::components::TouchMode::Mixed,
             nekoland_config::TouchscreenMode::Touchpad => crate::components::TouchMode::Touchpad,
         };
+        app.world_mut()
+            .resource_mut::<crate::system::SystemStatus>()
+            .do_not_disturb = config.ui.dnd;
         app.finish();
         app.cleanup();
         Self {
@@ -6809,6 +6812,137 @@ mod tests {
             !out.redraw.contains(&first),
             "banner damage leaked to the other output: {:?}",
             out.redraw
+        );
+    }
+
+    #[test]
+    fn notification_banner_uses_configured_timeout() {
+        let (mut shell, output) = output_shell();
+        shell.app.world_mut().insert_resource(crate::ShellConfig({
+            let mut config = nekoland_config::Config::default();
+            config.ui.notification_timeout_ms = 2000;
+            config
+        }));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::SystemMsg::NotificationReceived(
+            crate::system::Notification {
+                id: 3,
+                app_name: "test".to_owned(),
+                summary: "hello".to_owned(),
+                body: String::new(),
+                urgency: 0,
+                actions: Vec::new(),
+                received: Duration::ZERO,
+            },
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            out.redraw.contains(&output),
+            "banner did not redraw the active output"
+        );
+        assert!(
+            out.ops.contains(&crate::ops::Op::ArmTimer(
+                crate::ops::TimerKey::NotificationHide,
+                Duration::from_millis(2000),
+            )),
+            "configured 2000 ms timeout was not armed: {:?}",
+            out.ops
+        );
+    }
+
+    #[test]
+    fn zero_notification_timeout_never_auto_hides() {
+        let (mut shell, _output) = output_shell();
+        shell.app.world_mut().insert_resource(crate::ShellConfig({
+            let mut config = nekoland_config::Config::default();
+            config.ui.notification_timeout_ms = 0;
+            config
+        }));
+        let mut out = UpdateOutput::default();
+        shell.update(&FrameInput::default(), &mut out);
+        shell.send(crate::policy::SystemMsg::NotificationReceived(
+            crate::system::Notification {
+                id: 4,
+                app_name: "test".to_owned(),
+                summary: "stays".to_owned(),
+                body: String::new(),
+                urgency: 0,
+                actions: Vec::new(),
+                received: Duration::ZERO,
+            },
+        ));
+        shell.update(&FrameInput::default(), &mut out);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::NotificationBanner>()
+                .visible
+        );
+        assert!(
+            !out.ops.iter().any(|op| matches!(
+                op,
+                crate::ops::Op::ArmTimer(crate::ops::TimerKey::NotificationHide, _)
+            )),
+            "timeout 0 armed a hide timer: {:?}",
+            out.ops
+        );
+    }
+
+    #[test]
+    fn dnd_starts_from_config_and_reload_keeps_runtime_toggle() {
+        let mut config = nekoland_config::Config::default();
+        config.ui.dnd = true;
+        let mut shell = shell_with_config(config);
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .do_not_disturb
+        );
+        // The control center turns DND off by itself.
+        shell
+            .app
+            .world_mut()
+            .resource_mut::<crate::system::SystemStatus>()
+            .do_not_disturb = false;
+
+        // A reload that leaves `ui.dnd` unchanged must not clobber it.
+        let mut next = nekoland_config::Config::default();
+        next.ui.dnd = true;
+        next.ui.notification_timeout_ms = 3000;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(next));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            !shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .do_not_disturb,
+            "unchanged ui.dnd overrode the runtime toggle"
+        );
+
+        // An explicit change is followed.
+        let mut next = nekoland_config::Config::default();
+        next.ui.dnd = false;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(next));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            !shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .do_not_disturb
+        );
+        let mut next = nekoland_config::Config::default();
+        next.ui.dnd = true;
+        next.ui.notification_timeout_ms = 2000;
+        shell.send(crate::policy::SystemMsg::ConfigReloaded(next));
+        shell.update(&FrameInput::default(), &mut UpdateOutput::default());
+        assert!(
+            shell
+                .world()
+                .resource::<crate::system::SystemStatus>()
+                .do_not_disturb,
+            "explicit ui.dnd change was not applied"
         );
     }
 

@@ -33,10 +33,21 @@ fn load_test_font_bytes() -> Option<Vec<u8>> {
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
     pub path: PathBuf,
+    /// Cache identity beyond `path`: the fill mode and background color for
+    /// wallpaper variants (07 §3.1). `None` for ordinary images.
+    pub variant: Option<ImageVariant>,
     pub requested: (u32, u32),
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// 07 §3.1: how a wallpaper fills the output. Part of the image cache key so
+/// a reload that changes it re-decodes the wallpaper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageVariant {
+    pub mode: nekoland_config::WallpaperMode,
+    pub background: [u8; 3],
 }
 
 pub enum LoaderEvent {
@@ -86,11 +97,15 @@ pub enum LoaderRequest {
         path: PathBuf,
         width: u32,
         height: u32,
+        mode: nekoland_config::WallpaperMode,
+        background: [u8; 3],
     },
     LoadBlurredWallpaper {
         path: PathBuf,
         width: u32,
         height: u32,
+        mode: nekoland_config::WallpaperMode,
+        background: [u8; 3],
     },
 }
 
@@ -206,13 +221,18 @@ fn handle_request(
             path,
             width,
             height,
-        } => decode_image(&path, width, height, ImageFit::Cover, icon_options)
+            mode,
+            background,
+        } => decode_wallpaper(&path, width, height, mode, background, icon_options)
             .map(LoaderEvent::Wallpaper),
         LoaderRequest::LoadBlurredWallpaper {
             path,
             width,
             height,
-        } => decode_blurred_wallpaper(&path, width, height).map(LoaderEvent::BlurredWallpaper),
+            mode,
+            background,
+        } => decode_blurred_wallpaper(&path, width, height, mode, background)
+            .map(LoaderEvent::BlurredWallpaper),
     }?;
     trim_allocator_after_large_work(&event);
     Some(event)
@@ -283,22 +303,40 @@ pub fn request_icon_path(state: &Nekoland, name: &str, theme: &str) {
     }
 }
 
-pub fn request_wallpaper(state: &Nekoland, path: &Path, width: u32, height: u32) {
+pub fn request_wallpaper(
+    state: &Nekoland,
+    path: &Path,
+    width: u32,
+    height: u32,
+    mode: nekoland_config::WallpaperMode,
+    background: [u8; 3],
+) {
     if let Some(sender) = &state.services.loader {
         let _ = sender.send(LoaderRequest::LoadWallpaper {
             path: path.to_owned(),
             width: width.max(1),
             height: height.max(1),
+            mode,
+            background,
         });
     }
 }
 
-pub fn request_blurred_wallpaper(state: &Nekoland, path: &Path, width: u32, height: u32) {
+pub fn request_blurred_wallpaper(
+    state: &Nekoland,
+    path: &Path,
+    width: u32,
+    height: u32,
+    mode: nekoland_config::WallpaperMode,
+    background: [u8; 3],
+) {
     if let Some(sender) = &state.services.loader {
         let _ = sender.send(LoaderRequest::LoadBlurredWallpaper {
             path: path.to_owned(),
             width: width.max(1),
             height: height.max(1),
+            mode,
+            background,
         });
     }
 }
@@ -551,6 +589,7 @@ fn decode_image(
         };
         return Some(DecodedImage {
             path: path.to_owned(),
+            variant: None,
             requested: (requested_width.max(1), requested_height.max(1)),
             width,
             height,
@@ -599,6 +638,7 @@ fn decode_image(
     };
     Some(DecodedImage {
         path: path.to_owned(),
+        variant: None,
         requested: (requested_width.max(1), requested_height.max(1)),
         width,
         height,
@@ -682,25 +722,277 @@ fn decode_svg_cover(data: &[u8], width: u32, height: u32) -> Option<(u32, u32, V
     Some((width, height, pixmap.data().to_vec()))
 }
 
-fn decode_blurred_wallpaper(path: &Path, width: u32, height: u32) -> Option<DecodedImage> {
+/// 07 §3.1: decode the wallpaper with its configured fill mode into an
+/// opaque, full-screen RGBA texture. `fill` covers and crops, `fit` keeps the
+/// whole image with `background` filling the blank bands, and `center` draws
+/// at 1:1 logical pixels over `background`.
+fn decode_wallpaper(
+    path: &Path,
+    width: u32,
+    height: u32,
+    mode: nekoland_config::WallpaperMode,
+    background: [u8; 3],
+    icon_options: &resvg::usvg::Options<'_>,
+) -> Option<DecodedImage> {
+    use nekoland_config::WallpaperMode;
+    let requested = (width.max(1), height.max(1));
+    let variant = ImageVariant { mode, background };
+    let uses_alpha = match mode {
+        WallpaperMode::Fill => false,
+        WallpaperMode::Fit | WallpaperMode::Center => true,
+    };
+    let (source_width, source_height, source) =
+        decode_image_rgba(path, &requested, uses_alpha, icon_options)?;
+    let (width, height, rgba) = match mode {
+        WallpaperMode::Center => place_at_one_to_one(
+            source_width,
+            source_height,
+            &source,
+            requested.0,
+            requested.1,
+            background,
+        ),
+        WallpaperMode::Fill => scale_into(
+            source_width,
+            source_height,
+            &source,
+            requested.0,
+            requested.1,
+            background,
+            true,
+        ),
+        WallpaperMode::Fit => scale_into(
+            source_width,
+            source_height,
+            &source,
+            requested.0,
+            requested.1,
+            background,
+            false,
+        ),
+    };
+    Some(DecodedImage {
+        path: path.to_owned(),
+        variant: Some(variant),
+        requested,
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn decode_blurred_wallpaper(
+    path: &Path,
+    width: u32,
+    height: u32,
+    mode: nekoland_config::WallpaperMode,
+    background: [u8; 3],
+) -> Option<DecodedImage> {
     let requested = (width.max(1), height.max(1));
     let (blur_width, blur_height) = ((requested.0 / 8).max(1), (requested.1 / 8).max(1));
-    let small = decode_image(
+    let small = decode_wallpaper(
         path,
         blur_width,
         blur_height,
-        ImageFit::Cover,
+        mode,
+        background,
         &Default::default(),
     )?;
     let blurred = box_blur_rgba(small.width, small.height, &small.rgba, 2);
     let blurred = brighten_rgba(&blurred);
     Some(DecodedImage {
         path: PathBuf::from(format!("{}#blur", path.display())),
+        variant: Some(ImageVariant { mode, background }),
         requested,
         width: small.width,
         height: small.height,
         rgba: blurred,
     })
+}
+
+/// Decode a wallpaper source to raw RGBA at its natural size. `cover` asks
+/// for opaque pixels (fonts are irrelevant to the bundled scene), while the
+/// centered/fitted paths keep alpha so transparent PNG/SVG pixels fall back
+/// to the configured background instead of black.
+fn decode_image_rgba(
+    path: &Path,
+    requested: &(u32, u32),
+    keep_alpha: bool,
+    icon_options: &resvg::usvg::Options<'_>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if let Some(name) = path.to_str().and_then(|path| path.strip_prefix("builtin:")) {
+        let data = crate::icons::svg(name)?;
+        if keep_alpha {
+            return decode_svg_unscaled(data.as_bytes(), icon_options);
+        }
+        return decode_svg_cover(data.as_bytes(), requested.0, requested.1);
+    }
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => decode_png(path),
+        "svg" => {
+            let data = std::fs::read(path).ok()?;
+            if keep_alpha {
+                decode_svg_unscaled(&data, icon_options)
+            } else {
+                decode_svg_cover(&data, requested.0, requested.1)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Rasterize an SVG at its intrinsic size without scaling.
+fn decode_svg_unscaled(
+    data: &[u8],
+    options: &resvg::usvg::Options<'_>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let tree = resvg::usvg::Tree::from_data(data, options).ok()?;
+    let source = tree.size();
+    if source.width() <= 0.0 || source.height() <= 0.0 {
+        return None;
+    }
+    let width = source.width().ceil().max(1.0) as u32;
+    let height = source.height().ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::default(),
+        &mut pixmap.as_mut(),
+    );
+    Some((width, height, pixmap.data().to_vec()))
+}
+
+/// Scale a source into the requested area with its aspect ratio preserved.
+/// `cover` crops the overflow (`fill`); otherwise the whole image fits inside
+/// and the empty bands are filled with `background`.
+fn scale_into(
+    source_width: u32,
+    source_height: u32,
+    source: &[u8],
+    target_width: u32,
+    target_height: u32,
+    background: [u8; 3],
+    cover: bool,
+) -> (u32, u32, Vec<u8>) {
+    if source_width == 0 || source_height == 0 {
+        return (
+            target_width,
+            target_height,
+            [background[0], background[1], background[2], 255]
+                .repeat((target_width * target_height) as usize),
+        );
+    }
+    // Fill with the background first; the copy loop below composites the
+    // source (including its transparent pixels) on top.
+    let mut out = vec![0u8; (target_width * target_height * 4) as usize];
+    for pixel in out.as_chunks_mut::<4>().0 {
+        *pixel = [background[0], background[1], background[2], 255];
+    }
+    let (horizontal, vertical) = (
+        target_width as f64 / source_width as f64,
+        target_height as f64 / source_height as f64,
+    );
+    let scale = if cover {
+        horizontal.max(vertical)
+    } else {
+        horizontal.min(vertical)
+    };
+    let scaled_width = (source_width as f64 * scale).round().max(1.0) as u32;
+    let scaled_height = (source_height as f64 * scale).round().max(1.0) as u32;
+    let offset_x = (target_width as i64 - i64::from(scaled_width)) / 2;
+    let offset_y = (target_height as i64 - i64::from(scaled_height)) / 2;
+    let (scaled_width, _scaled_height, scaled) = fit_rgba(
+        source_width,
+        source_height,
+        source,
+        scaled_width,
+        scaled_height,
+    );
+    let source = &scaled;
+    for y in 0..target_height {
+        let sy = y as i64 - offset_y;
+        if sy < 0 || sy >= i64::from(scaled_height) {
+            continue;
+        }
+        let sy = sy as u32;
+        for x in 0..target_width {
+            let sx = x as i64 - offset_x;
+            if sx < 0 || sx >= i64::from(scaled_width) {
+                continue;
+            }
+            let sx = sx as u32;
+            let src = ((sy * scaled_width + sx) * 4) as usize;
+            let dst = ((y * target_width + x) * 4) as usize;
+            let alpha = u32::from(source[src + 3]);
+            if alpha == 0 {
+                continue;
+            }
+            if alpha == 255 {
+                out[dst..dst + 4].copy_from_slice(&source[src..src + 4]);
+            } else {
+                for channel in 0..3 {
+                    let pixel = u32::from(source[src + channel]);
+                    out[dst + channel] = ((pixel * alpha
+                        + u32::from(background[channel]) * (255 - alpha))
+                        / 255) as u8;
+                }
+                out[dst + 3] = 255;
+            }
+        }
+    }
+    (target_width, target_height, out)
+}
+
+/// Draw the source at 1:1 logical pixels, centered, over `background`.
+fn place_at_one_to_one(
+    source_width: u32,
+    source_height: u32,
+    source: &[u8],
+    target_width: u32,
+    target_height: u32,
+    background: [u8; 3],
+) -> (u32, u32, Vec<u8>) {
+    let mut out = vec![0u8; (target_width * target_height * 4) as usize];
+    for pixel in out.as_chunks_mut::<4>().0 {
+        *pixel = [background[0], background[1], background[2], 255];
+    }
+    let offset_x = (target_width as i64 - source_width as i64) / 2;
+    let offset_y = (target_height as i64 - source_height as i64) / 2;
+    for y in 0..source_height {
+        let dy = offset_y + i64::from(y);
+        if dy < 0 || dy >= i64::from(target_height) {
+            continue;
+        }
+        for x in 0..source_width {
+            let dx = offset_x + i64::from(x);
+            if dx < 0 || dx >= i64::from(target_width) {
+                continue;
+            }
+            let src = ((y * source_width + x) * 4) as usize;
+            let dst = ((dy as u32 * target_width + dx as u32) * 4) as usize;
+            let alpha = u32::from(source[src + 3]);
+            if alpha == 0 {
+                continue;
+            }
+            if alpha == 255 {
+                out[dst..dst + 4].copy_from_slice(&source[src..src + 4]);
+            } else {
+                for channel in 0..3 {
+                    let pixel = u32::from(source[src + channel]);
+                    out[dst + channel] = ((pixel * alpha
+                        + u32::from(background[channel]) * (255 - alpha))
+                        / 255) as u8;
+                }
+                out[dst + 3] = 255;
+            }
+        }
+    }
+    (target_width, target_height, out)
 }
 
 fn brighten_rgba(rgba: &[u8]) -> Vec<u8> {
@@ -951,12 +1243,125 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_fill_covers_the_output_without_background_bands() {
+        use nekoland_config::WallpaperMode;
+        // The builtin wallpaper is 1600x1000; covering 640x480 crops the
+        // sides and leaves no background color anywhere.
+        let image = decode_wallpaper(
+            Path::new("builtin:wallpaper"),
+            640,
+            480,
+            WallpaperMode::Fill,
+            [0xff, 0x00, 0xff],
+            &Default::default(),
+        )
+        .expect("builtin wallpaper covers");
+        assert_eq!((image.width, image.height), (640, 480));
+        // The builtin scene has no magenta in it; a straight cover never
+        // shows the background color.
+        assert!(
+            image
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| !(pixel[0] > 240 && pixel[1] < 20 && pixel[2] > 240)),
+            "fill mode leaked the background color"
+        );
+        assert!(
+            image
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255),
+            "fill wallpaper must stay opaque"
+        );
+    }
+
+    #[test]
+    fn wallpaper_fit_fills_the_blank_bands_with_the_background_color() {
+        use nekoland_config::WallpaperMode;
+        // The builtin wallpaper is 1600x1000; fitting it into a square keeps
+        // the whole image and paints the top/bottom bands in #202124.
+        let image = decode_wallpaper(
+            Path::new("builtin:wallpaper"),
+            160,
+            160,
+            WallpaperMode::Fit,
+            [0x20, 0x21, 0x24],
+            &Default::default(),
+        )
+        .expect("builtin wallpaper fits");
+        assert_eq!((image.width, image.height), (160, 160));
+        assert_eq!(image.rgba.len(), 160 * 160 * 4);
+        // The fitted image occupies rows 30..130; the rest is background.
+        let top = &image.rgba[0..4];
+        assert_eq!(top, [0x20, 0x21, 0x24, 255]);
+        let bottom = &image.rgba[(159 * 160) * 4..(159 * 160 + 1) * 4];
+        assert_eq!(bottom, [0x20, 0x21, 0x24, 255]);
+        // The whole texture stays opaque (13 R-PERF-3).
+        assert!(
+            image
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255),
+            "fitted wallpaper must stay opaque"
+        );
+        // The image content differs from the background somewhere mid-frame.
+        let middle = &image.rgba[(80 * 160 + 20) * 4..(80 * 160 + 21) * 4];
+        assert_ne!(middle, [0x20, 0x21, 0x24, 255]);
+    }
+
+    #[test]
+    fn wallpaper_center_draws_at_one_to_one_with_a_background() {
+        use nekoland_config::WallpaperMode;
+        let image = decode_wallpaper(
+            Path::new("builtin:wallpaper"),
+            1920,
+            1080,
+            WallpaperMode::Center,
+            [0, 0, 0],
+            &Default::default(),
+        )
+        .expect("builtin wallpaper centers");
+        assert_eq!((image.width, image.height), (1920, 1080));
+        // The 1600x1000 source sits at (160, 40) and the rest is the
+        // background color.
+        assert_eq!(&image.rgba[0..4], [0, 0, 0, 255]);
+        let inside = &image.rgba[((40 + 500) * 1920 + 800) * 4..((40 + 500) * 1920 + 801) * 4];
+        assert_ne!(inside, [0, 0, 0, 255]);
+        assert_eq!(
+            image.variant,
+            Some(ImageVariant {
+                mode: WallpaperMode::Center,
+                background: [0, 0, 0],
+            })
+        );
+    }
+
+    #[test]
     fn blurred_wallpaper_keeps_blur_key_and_one_eighth_resolution() {
-        let image = decode_blurred_wallpaper(Path::new("builtin:wallpaper"), 1280, 800)
-            .expect("builtin blurred wallpaper decodes");
+        let image = decode_blurred_wallpaper(
+            Path::new("builtin:wallpaper"),
+            1280,
+            800,
+            nekoland_config::WallpaperMode::Fill,
+            [32, 33, 36],
+        )
+        .expect("builtin blurred wallpaper decodes");
         assert_eq!(image.path, PathBuf::from("builtin:wallpaper#blur"));
         assert_eq!(image.requested, (1280, 800));
         assert_eq!((image.width, image.height), (160, 100));
         assert_eq!(image.rgba.len(), 160 * 100 * 4);
+        assert_eq!(
+            image.variant,
+            Some(ImageVariant {
+                mode: nekoland_config::WallpaperMode::Fill,
+                background: [32, 33, 36],
+            })
+        );
     }
 }

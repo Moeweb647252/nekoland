@@ -35,6 +35,7 @@ thiserror.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+xcursor.workspace = true
 zbus.workspace = true
 zruntime.workspace = true
 

@@ -221,11 +221,39 @@ fn build_frame_elements(
     elements.reverse();
 }
 
+/// 07 §3.1: the wallpaper fill mode and `wallpaper_color` are part of the
+/// decoded texture identity, so a reload that changes either re-decodes.
+fn wallpaper_variant(
+    state: &Nekoland,
+) -> (
+    nekoland_config::WallpaperMode,
+    [u8; 3],
+    Option<crate::loader::ImageVariant>,
+) {
+    let config = state
+        .shell
+        .world()
+        .get_resource::<nekoland_shell::ShellConfig>();
+    let mode = config.map_or(nekoland_config::WallpaperMode::Fill, |config| {
+        config.0.ui.wallpaper_mode
+    });
+    let color = config
+        .and_then(|config| nekoland_ui::parse_hex_color(&config.0.ui.wallpaper_color))
+        .unwrap_or_else(|| nekoland_ui::parse_hex_color("#202124").expect("valid color"));
+    let background = [color.r(), color.g(), color.b()];
+    (
+        mode,
+        background,
+        Some(crate::loader::ImageVariant { mode, background }),
+    )
+}
+
 fn wallpaper_elements(
     state: &mut Nekoland,
     display_size: ShellSize,
     scale: f64,
 ) -> Vec<NekoElement> {
+    let (mode, background, variant) = wallpaper_variant(state);
     let path = state
         .shell
         .world()
@@ -235,11 +263,17 @@ fn wallpaper_elements(
         .unwrap_or_else(|| std::path::PathBuf::from("builtin:wallpaper"));
     let width = (display_size.width * scale).ceil().max(1.0) as u32;
     let height = (display_size.height * scale).ceil().max(1.0) as u32;
-    if state.ui.cache.request_image(&path, width, height) {
-        crate::loader::request_wallpaper(state, &path, width, height);
+    if state
+        .ui
+        .cache
+        .request_image_with_variant(&path, width, height, variant)
+    {
+        crate::loader::request_wallpaper(state, &path, width, height, mode, background);
         return Vec::new();
     }
-    let Some((texture, element_id)) = cached_image_texture(state, &path, width, height) else {
+    let Some((texture, element_id)) =
+        cached_image_texture_with_variant(state, &path, width, height, variant)
+    else {
         return Vec::new();
     };
     vec![NekoElement::UiTexture(
@@ -271,11 +305,18 @@ fn blurred_wallpaper_element(
     let path = std::path::PathBuf::from(format!("{}#blur", base.display()));
     let width = (display_size.width * scale).ceil().max(1.0) as u32;
     let height = (display_size.height * scale).ceil().max(1.0) as u32;
-    if state.ui.cache.request_image(&path, width, height) {
-        crate::loader::request_blurred_wallpaper(state, &base, width, height);
+    let (mode, background, variant) = wallpaper_variant(state);
+    if state
+        .ui
+        .cache
+        .request_image_with_variant(&path, width, height, variant)
+    {
+        crate::loader::request_blurred_wallpaper(state, &base, width, height, mode, background);
         return Vec::new();
     }
-    let Some((texture, element_id)) = cached_image_texture(state, &path, width, height) else {
+    let Some((texture, element_id)) =
+        cached_image_texture_with_variant(state, &path, width, height, variant)
+    else {
         return Vec::new();
     };
     let dest = ShellRect::new(0.0, 0.0, display_size.width, display_size.height);
@@ -341,6 +382,16 @@ fn cached_image_texture(
     width: u32,
     height: u32,
 ) -> Option<(GlesTexture, ElementId)> {
+    cached_image_texture_with_variant(state, path, width, height, None)
+}
+
+fn cached_image_texture_with_variant(
+    state: &mut Nekoland,
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    variant: Option<crate::loader::ImageVariant>,
+) -> Option<(GlesTexture, ElementId)> {
     let Nekoland {
         backend, runtime, ..
     } = state;
@@ -350,6 +401,7 @@ fn cached_image_texture(
         path,
         width,
         height,
+        variant,
     )?;
     Some((texture, element_id))
 }
@@ -368,7 +420,11 @@ fn grip_elements(
     let size = 20.0;
     let physical = (size * scale).ceil().max(1.0) as u32;
     let path = std::path::Path::new("builtin:grip");
-    if state.ui.cache.request_image(path, physical, physical) {
+    if state
+        .ui
+        .cache
+        .request_image_with_variant(path, physical, physical, None)
+    {
         crate::loader::request_image(state, path, physical, physical);
     }
     let Some((texture, _element_id)) = cached_image_texture(state, path, physical, physical) else {

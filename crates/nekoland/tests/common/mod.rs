@@ -57,10 +57,29 @@ impl Compositor {
         Self::start_with_env(extra_args, output, &[])
     }
 
+    /// Start with a caller-supplied config file instead of the default
+    /// `[output.internal]` stub.
+    pub fn start_with_config(
+        extra_args: &[&str],
+        output: &str,
+        config: &str,
+    ) -> anyhow::Result<Self> {
+        Self::start_with_env_and_config(extra_args, output, &[], Some(config))
+    }
+
     pub fn start_with_env(
         extra_args: &[&str],
         output: &str,
         environment: &[(String, String)],
+    ) -> anyhow::Result<Self> {
+        Self::start_with_env_and_config(extra_args, output, environment, None)
+    }
+
+    fn start_with_env_and_config(
+        extra_args: &[&str],
+        output: &str,
+        environment: &[(String, String)],
+        config_override: Option<&str>,
     ) -> anyhow::Result<Self> {
         let runtime_dir = TempDir::new()?;
         let socket_name = format!("nekoland-test-{}", std::process::id());
@@ -84,7 +103,7 @@ impl Compositor {
         std::fs::create_dir_all(&config_dir)?;
         std::fs::write(
             config_dir.join("config.toml"),
-            "[output.internal]\ntransform = \"normal\"\n",
+            config_override.unwrap_or("[output.internal]\ntransform = \"normal\"\n"),
         )?;
         command
             .env("XDG_RUNTIME_DIR", runtime_dir.path())
@@ -349,6 +368,10 @@ impl Compositor {
             std::thread::sleep(Duration::from_millis(10));
         }
         anyhow::bail!("timed out waiting for stage {stage}")
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.runtime_dir.path().join(".config/nekoland/config.toml")
     }
 
     pub fn runtime_dir(&self) -> &Path {

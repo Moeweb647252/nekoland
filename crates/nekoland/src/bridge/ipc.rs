@@ -892,6 +892,7 @@ impl Nekoland {
             "ui_cache".to_owned(),
             serde_json::json!({
                 "icon_bytes": self.ui.cache.icon_bytes(),
+                "wallpaper_bytes": self.ui.cache.wallpaper_bytes(),
                 "current_iteration": self.debug.stats.loop_iterations,
             }),
         );

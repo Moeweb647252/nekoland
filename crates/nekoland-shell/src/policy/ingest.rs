@@ -117,6 +117,7 @@ pub fn ingest_config_messages(
     mut rotation: ResMut<crate::components::Rotation>,
     mut devices: ResMut<crate::components::InputDevices>,
     mut virtual_pad: ResMut<crate::virtual_pad::VirtualPad>,
+    mut status: ResMut<crate::system::SystemStatus>,
     mut ops: ResMut<crate::ops::PendingOps>,
     mut transitions: Query<&mut crate::ui::UiTransition>,
     mut visual_animations: Query<&mut crate::animation::VisualAnimation>,
@@ -127,7 +128,15 @@ pub fn ingest_config_messages(
             // overrides the control-center toggle; other reloads keep it.
             let previous_mode = config.0.input.touchscreen.mode;
             let previous_pad_enabled = config.0.virtual_pad.enabled;
+            // 10 §2: `ui.dnd` follows the same rule so a reload does not
+            // clobber the control-center toggle.
+            let previous_dnd = config.0.ui.dnd;
             config.set_if_neq(crate::ShellConfig(next.clone()));
+            if next.ui.dnd != previous_dnd {
+                let mut next_status = status.clone();
+                next_status.do_not_disturb = next.ui.dnd;
+                status.set_if_neq(next_status);
+            }
             rotation.set_if_neq(crate::components::Rotation {
                 auto: next.rotation.applies_sensor(),
                 locked: next.rotation.locked,
@@ -378,8 +387,13 @@ pub fn ingest_ui_messages(
     mut center: ResMut<NotificationCenter>,
     active: Res<crate::components::ActiveOutput>,
     status: Res<crate::system::SystemStatus>,
+    config: Res<crate::ShellConfig>,
     mut ops: ResMut<PendingOps>,
 ) {
+    // 10 §1: `notification_timeout_ms = 0` keeps the banner up until the
+    // user dismisses it or the notification closes.
+    let timeout = (config.0.ui.notification_timeout_ms > 0)
+        .then(|| Duration::from_millis(config.0.ui.notification_timeout_ms));
     for message in messages.read() {
         match message {
             SystemMsg::NotificationReceived(notification) => {
@@ -390,10 +404,12 @@ pub fn ingest_ui_messages(
                         banner.visible = true;
                         banner.notification = Some(notification.clone());
                         banner.output = active.0;
-                        ops.push(Op::ArmTimer(
-                            TimerKey::NotificationHide,
-                            Duration::from_secs(5),
-                        ));
+                        match timeout {
+                            Some(timeout) => {
+                                ops.push(Op::ArmTimer(TimerKey::NotificationHide, timeout))
+                            }
+                            None => ops.push(Op::DisarmTimer(TimerKey::NotificationHide)),
+                        }
                     }
                     continue;
                 }
@@ -412,10 +428,12 @@ pub fn ingest_ui_messages(
                     banner.notification = Some(notification.clone());
                     banner.output = active.0;
                     if notification.urgency < 2 {
-                        ops.push(Op::ArmTimer(
-                            TimerKey::NotificationHide,
-                            Duration::from_secs(5),
-                        ));
+                        match timeout {
+                            Some(timeout) => {
+                                ops.push(Op::ArmTimer(TimerKey::NotificationHide, timeout))
+                            }
+                            None => ops.push(Op::DisarmTimer(TimerKey::NotificationHide)),
+                        }
                     } else {
                         ops.push(Op::DisarmTimer(TimerKey::NotificationHide));
                     }

@@ -223,10 +223,15 @@ impl TouchGestures {
     }
 }
 
+/// 07 §3.1: the wallpaper fill mode and background color are part of the
+/// image identity, so a reload that changes them re-decodes instead of
+/// reusing the old texture.
+pub(crate) type ImageKey = (PathBuf, u32, u32, Option<crate::loader::ImageVariant>);
+
 pub struct UiRenderCache {
-    images: HashMap<(PathBuf, u32, u32), CachedImage>,
+    images: HashMap<ImageKey, CachedImage>,
     image_luma: HashMap<PathBuf, u8>,
-    pending_images: HashSet<(PathBuf, u32, u32)>,
+    pending_images: HashSet<ImageKey>,
     wallpaper_images: HashSet<PathBuf>,
     icon_paths: HashMap<(String, String), Option<PathBuf>>,
     pending_icon_paths: HashSet<(String, String)>,
@@ -277,7 +282,12 @@ impl UiRenderCache {
     }
 
     pub fn accept_image(&mut self, image: crate::loader::DecodedImage) -> bool {
-        let key = (image.path, image.requested.0, image.requested.1);
+        let key = (
+            image.path,
+            image.requested.0,
+            image.requested.1,
+            image.variant,
+        );
         if !self.pending_images.remove(&key) {
             return false;
         }
@@ -306,27 +316,42 @@ impl UiRenderCache {
     /// remove the pending marker so a later redraw can retry after the file
     /// appears or is fixed.
     pub fn reject_image(&mut self, path: &Path, requested: (u32, u32)) {
-        self.pending_images
-            .remove(&(path.to_owned(), requested.0.max(1), requested.1.max(1)));
+        self.pending_images.retain(|(pending, width, height, _)| {
+            !(pending == path && *width == requested.0.max(1) && *height == requested.1.max(1))
+        });
         self.evict_luma_unless_referenced(path);
     }
 
     pub fn accept_wallpaper_image(&mut self, image: crate::loader::DecodedImage) -> bool {
-        let key = (image.path.clone(), image.requested.0, image.requested.1);
+        let key = (
+            image.path.clone(),
+            image.requested.0,
+            image.requested.1,
+            image.variant,
+        );
         if !self.pending_images.remove(&key) {
             return false;
         }
         let incoming_base = wallpaper_base_path(&key.0);
+        // A new wallpaper replaces every older one, including the same path
+        // decoded with a different size, fill mode or background.
         let stale_paths: Vec<PathBuf> = self
             .wallpaper_images
             .iter()
-            .filter(|path| wallpaper_base_path(path) != incoming_base)
+            .filter(|path| {
+                wallpaper_base_path(path) != incoming_base || {
+                    let variant = key.3;
+                    self.images
+                        .keys()
+                        .any(|wanted| wanted.0 == **path && wanted.3 != variant)
+                }
+            })
             .cloned()
             .collect();
         self.pending_images
-            .retain(|(path, _, _)| !stale_paths.contains(path));
+            .retain(|(path, _, _, _)| !stale_paths.contains(path));
         self.images
-            .retain(|(path, _, _), _| !stale_paths.contains(path));
+            .retain(|(path, _, _, _), _| !stale_paths.contains(path));
         self.wallpaper_images
             .retain(|path| wallpaper_base_path(path) == incoming_base);
         for path in &stale_paths {
@@ -361,7 +386,7 @@ impl UiRenderCache {
         let referenced = self
             .images
             .keys()
-            .any(|(candidate, _, _)| candidate == path);
+            .any(|(candidate, _, _, _)| candidate == path);
         if !referenced {
             self.image_luma.remove(path);
         }
@@ -377,11 +402,11 @@ impl UiRenderCache {
         self.image_luma.retain(|path, _| {
             self.images
                 .keys()
-                .any(|(candidate, _, _)| candidate == path)
+                .any(|(candidate, _, _, _)| candidate == path)
                 || self
                     .pending_images
                     .iter()
-                    .any(|(candidate, _, _)| candidate == path)
+                    .any(|(candidate, _, _, _)| candidate == path)
         });
     }
 
@@ -393,7 +418,7 @@ impl UiRenderCache {
         let mut entries: Vec<_> = self
             .images
             .iter()
-            .filter(|((path, _, _), _)| !self.wallpaper_images.contains(path))
+            .filter(|((path, _, _, _), _)| !self.wallpaper_images.contains(path))
             .map(|(key, image)| (image.last_used, key.clone()))
             .collect();
         entries.sort_unstable_by_key(|(last_used, _)| *last_used);
@@ -413,20 +438,26 @@ impl UiRenderCache {
         self.use_counter
     }
 
-    fn touch_image(
-        &mut self,
-        key: &(PathBuf, u32, u32),
-        use_count: u64,
-    ) -> Option<&mut CachedImage> {
+    fn touch_image(&mut self, key: &ImageKey, use_count: u64) -> Option<&mut CachedImage> {
         let image = self.images.get_mut(key)?;
         image.last_used = use_count;
         Some(image)
     }
 
+    /// Resident size of the decoded wallpapers, exposed in `dump` so tests
+    /// can tell when the loader finished a mode/color variant (07 §3.1).
+    pub fn wallpaper_bytes(&self) -> u64 {
+        self.images
+            .iter()
+            .filter(|((path, _, _, _), _)| self.wallpaper_images.contains(path))
+            .map(|(_, image)| image.bytes())
+            .sum()
+    }
+
     pub fn icon_bytes(&self) -> u64 {
         self.images
             .iter()
-            .filter(|((path, _, _), _)| !self.wallpaper_images.contains(path))
+            .filter(|((path, _, _, _), _)| !self.wallpaper_images.contains(path))
             .map(|(_, image)| image.bytes())
             .sum()
     }
@@ -447,9 +478,10 @@ pub(crate) fn cached_image_texture(
     path: &Path,
     width: u32,
     height: u32,
+    variant: Option<crate::loader::ImageVariant>,
 ) -> Option<(GlesTexture, ElementId, u32, u32)> {
     let use_count = cache.next_use();
-    let key = (path.to_owned(), width, height);
+    let key = (path.to_owned(), width, height, variant);
     let image = cache.touch_image(&key, use_count)?;
     if let Some(texture) = image.texture.as_ref() {
         return Some((
@@ -492,13 +524,24 @@ impl UiRenderCache {
         self.image_luma.get(path).copied()
     }
 
-    pub(crate) fn request_image(&mut self, path: &Path, width: u32, height: u32) -> bool {
-        let key = (path.to_path_buf(), width.max(1), height.max(1));
+    pub(crate) fn request_image_with_variant(
+        &mut self,
+        path: &Path,
+        width: u32,
+        height: u32,
+        variant: Option<crate::loader::ImageVariant>,
+    ) -> bool {
+        let key = (path.to_path_buf(), width.max(1), height.max(1), variant);
         if self.images.contains_key(&key) || self.pending_images.contains(&key) {
             return false;
         }
         self.pending_images.insert(key);
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_image(&mut self, path: &Path, width: u32, height: u32) -> bool {
+        self.request_image_with_variant(path, width, height, None)
     }
 
     pub(crate) fn icon_path(&self, name: &str, theme: &str) -> Option<Option<PathBuf>> {
@@ -543,6 +586,7 @@ mod image_cache_tests {
     fn image(path: &str, width: u32, height: u32) -> crate::loader::DecodedImage {
         crate::loader::DecodedImage {
             path: PathBuf::from(path),
+            variant: None,
             requested: (width, height),
             width,
             height,
@@ -567,7 +611,7 @@ mod image_cache_tests {
         assert!(
             cache
                 .pending_images
-                .contains(&(PathBuf::from("/pending.png"), 8, 8)),
+                .contains(&(PathBuf::from("/pending.png"), 8, 8, None)),
             "evict dropped a request the loader was still working on"
         );
         assert!(
@@ -634,7 +678,7 @@ mod image_cache_tests {
         assert!(
             cache
                 .images
-                .contains_key(&(PathBuf::from("/wallpaper.png"), 16, 16))
+                .contains_key(&(PathBuf::from("/wallpaper.png"), 16, 16, None))
         );
     }
 
@@ -643,7 +687,7 @@ mod image_cache_tests {
         let mut cache = UiRenderCache::new(0);
         assert!(cache.request_image(Path::new("/hit.png"), 8, 8));
         assert!(cache.accept_image(image("/hit.png", 8, 8)));
-        let key = (PathBuf::from("/hit.png"), 8, 8);
+        let key = (PathBuf::from("/hit.png"), 8, 8, None);
         let use_count = cache.next_use();
         let hit = cache
             .touch_image(&key, use_count)
@@ -670,13 +714,13 @@ mod image_cache_tests {
         assert!(
             !cache
                 .images
-                .contains_key(&(PathBuf::from("/old.png"), 16, 16))
+                .contains_key(&(PathBuf::from("/old.png"), 16, 16, None))
         );
         assert!(cache.wallpaper_luma(Path::new("/old.png")).is_none());
         assert!(
             cache
                 .images
-                .contains_key(&(PathBuf::from("/new.png"), 16, 16))
+                .contains_key(&(PathBuf::from("/new.png"), 16, 16, None))
         );
     }
 
@@ -694,13 +738,13 @@ mod image_cache_tests {
         assert!(
             cache
                 .images
-                .contains_key(&(PathBuf::from("builtin:wallpaper"), 1280, 800)),
+                .contains_key(&(PathBuf::from("builtin:wallpaper"), 1280, 800, None)),
             "blurred wallpaper must not evict its own base wallpaper"
         );
         assert!(
             cache
                 .images
-                .contains_key(&(PathBuf::from("builtin:wallpaper#blur"), 1280, 800)),
+                .contains_key(&(PathBuf::from("builtin:wallpaper#blur"), 1280, 800, None)),
             "blurred wallpaper must be accepted under its #blur key"
         );
 
@@ -709,12 +753,83 @@ mod image_cache_tests {
         assert!(
             !cache
                 .images
-                .contains_key(&(PathBuf::from("builtin:wallpaper"), 1280, 800))
+                .contains_key(&(PathBuf::from("builtin:wallpaper"), 1280, 800, None))
+        );
+        assert!(!cache.images.contains_key(&(
+            PathBuf::from("builtin:wallpaper#blur"),
+            1280,
+            800,
+            None
+        )));
+    }
+
+    #[test]
+    fn changed_wallpaper_variant_is_a_new_cache_key() {
+        use crate::loader::ImageVariant;
+        use nekoland_config::WallpaperMode;
+        let fill = Some(ImageVariant {
+            mode: WallpaperMode::Fill,
+            background: [32, 33, 36],
+        });
+        let fit = Some(ImageVariant {
+            mode: WallpaperMode::Fit,
+            background: [32, 33, 36],
+        });
+        let mut cache = UiRenderCache::default();
+        assert!(cache.request_image_with_variant(Path::new("builtin:wallpaper"), 64, 48, fill));
+        assert!(
+            !cache.request_image_with_variant(Path::new("builtin:wallpaper"), 64, 48, fill),
+            "the same variant must not queue twice"
+        );
+        let mut image = image("builtin:wallpaper", 64, 48);
+        image.variant = fill;
+        assert!(cache.accept_wallpaper_image(image));
+        assert!(
+            cache.request_image_with_variant(Path::new("builtin:wallpaper"), 64, 48, fit),
+            "a reload that changes wallpaper_mode must re-decode"
         );
         assert!(
-            !cache
+            cache
                 .images
-                .contains_key(&(PathBuf::from("builtin:wallpaper#blur"), 1280, 800))
+                .contains_key(&(PathBuf::from("builtin:wallpaper"), 64, 48, fill)),
+            "the old variant stays until the new one arrives"
+        );
+    }
+
+    #[test]
+    fn new_wallpaper_variant_replaces_the_same_path_until_it_arrives() {
+        use crate::loader::ImageVariant;
+        use nekoland_config::WallpaperMode;
+        let fill = Some(ImageVariant {
+            mode: WallpaperMode::Fill,
+            background: [32, 33, 36],
+        });
+        let fit = Some(ImageVariant {
+            mode: WallpaperMode::Fit,
+            background: [32, 33, 36],
+        });
+        let mut cache = UiRenderCache::default();
+        assert!(cache.request_image_with_variant(Path::new("/wall.png"), 64, 48, fill));
+        let mut filled = image("/wall.png", 64, 48);
+        filled.variant = fill;
+        assert!(cache.accept_wallpaper_image(filled));
+        assert!(cache.request_image_with_variant(Path::new("/wall.png"), 64, 48, fit));
+        let mut fitted = image("/wall.png", 64, 48);
+        fitted.variant = fit;
+        assert!(cache.accept_wallpaper_image(fitted));
+        assert_eq!(
+            cache
+                .images
+                .keys()
+                .filter(|key| key.0 == *"/wall.png")
+                .count(),
+            1,
+            "only the current wallpaper variant stays resident"
+        );
+        assert!(
+            cache
+                .images
+                .contains_key(&(PathBuf::from("/wall.png"), 64, 48, fit))
         );
     }
 

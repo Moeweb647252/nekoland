@@ -608,6 +608,8 @@ pub(super) fn route_pointer_motion(
 ) {
     state.pointer_location = point;
     state.pointer_output = Some(output);
+    // 05 §6: pointer movement shows the cursor again after a touch hid it.
+    state.pointer_visible = true;
     state
         .shell
         .send(nekoland_shell::policy::PointerAt { output, pos: point });

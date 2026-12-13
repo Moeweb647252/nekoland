@@ -92,7 +92,20 @@ pub(crate) fn cursor_memory_element(
     buffer_size: Size<i32, Buffer>,
     location: Point<i32, Physical>,
 ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
-    let logical = buffer_size.to_logical(1, Transform::Normal);
+    cursor_memory_element_sized(renderer, buffer, buffer_size, location, None)
+}
+
+/// Same as [`cursor_memory_element`] with an explicit logical size, used by
+/// theme cursors whose bitmap resolution differs from the logical size
+/// (`[ui].cursor_size`, 05 §6).
+pub(crate) fn cursor_memory_element_sized(
+    renderer: &mut GlesRenderer,
+    buffer: &MemoryRenderBuffer,
+    buffer_size: Size<i32, Buffer>,
+    location: Point<i32, Physical>,
+    logical: Option<Size<i32, Logical>>,
+) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
+    let logical = logical.unwrap_or_else(|| buffer_size.to_logical(1, Transform::Normal));
     MemoryRenderBufferRenderElement::from_buffer(
         renderer,
         Point::<f64, Physical>::from((f64::from(location.x), f64::from(location.y))),
