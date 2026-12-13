@@ -24,7 +24,10 @@ pub fn derive_decorations(
             Option<&crate::components::AppInfo>,
             Option<&crate::components::ParentWindow>,
         ),
-        Changed<WantsDecoration>,
+        Or<(
+            Changed<WantsDecoration>,
+            Changed<crate::components::AppInfo>,
+        )>,
     >,
 ) {
     for (entity, wants, current, info, parent) in &windows {
@@ -46,8 +49,19 @@ pub fn derive_decorations(
     }
 }
 
-pub fn decoration_inputs_changed(windows: Query<Entity, Changed<WantsDecoration>>) -> bool {
-    !windows.is_empty()
+/// 10 §2: `[window]`/`[[window_rule]]` decoration changes apply to existing
+/// windows too, so a config reload must rerun `derive_decorations`.
+pub fn decoration_inputs_changed(
+    windows: Query<
+        Entity,
+        Or<(
+            Changed<WantsDecoration>,
+            Changed<crate::components::AppInfo>,
+        )>,
+    >,
+    config: Res<crate::ShellConfig>,
+) -> bool {
+    !windows.is_empty() || config.is_changed()
 }
 
 #[cfg(test)]

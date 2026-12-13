@@ -1726,6 +1726,7 @@ pub fn update_banner_hover(
     gestures: Res<PointerGestures>,
     surfaces: Query<&crate::ui::UiSurface>,
     status: Res<crate::system::SystemStatus>,
+    config: Res<crate::ShellConfig>,
     mut banner: ResMut<crate::system::NotificationBanner>,
     mut ops: ResMut<crate::ops::PendingOps>,
 ) {
@@ -1758,10 +1759,16 @@ pub fn update_banner_hover(
             ops.push(crate::ops::Op::DisarmTimer(
                 crate::ops::TimerKey::NotificationHide,
             ));
-        } else {
+        } else if config.0.ui.notification_timeout_ms > 0 {
+            // 07 §7.3: leaving the banner resumes the configured timeout;
+            // `0` means notifications stay until dismissed.
             ops.push(crate::ops::Op::ArmTimer(
                 crate::ops::TimerKey::NotificationHide,
-                std::time::Duration::from_secs(5),
+                std::time::Duration::from_millis(config.0.ui.notification_timeout_ms),
+            ));
+        } else {
+            ops.push(crate::ops::Op::DisarmTimer(
+                crate::ops::TimerKey::NotificationHide,
             ));
         }
     }

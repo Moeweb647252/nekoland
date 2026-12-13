@@ -234,7 +234,7 @@ fn theme_cursor_element(
         .as_ref()
         .is_none_or(|cache| cache.key != key)
     {
-        let loaded = load_theme_cursor(&theme, &name, target);
+        let loaded = load_theme_cursor(&theme, &name, target, size);
         state.ui.cursor_theme = Some(LoadedThemeCursor { key, image: loaded });
     }
     let image = state.ui.cursor_theme.as_ref()?.image.as_ref()?;
@@ -264,15 +264,18 @@ pub struct LoadedThemeCursor {
     pub image: Option<ThemeCursor>,
 }
 
-fn load_theme_cursor(theme: &str, name: &str, target: u32) -> Option<ThemeCursor> {
+fn load_theme_cursor(theme: &str, name: &str, target: u32, size_dp: f64) -> Option<ThemeCursor> {
     let theme = xcursor::CursorTheme::load(theme);
     let path = theme.load_icon(name)?;
     let bytes = std::fs::read(path).ok()?;
-    parse_theme_cursor(&bytes, target)
+    parse_theme_cursor(&bytes, target, size_dp)
 }
 
 /// Pick the image closest to `target` physical pixels and build its buffer.
-fn parse_theme_cursor(bytes: &[u8], target: u32) -> Option<ThemeCursor> {
+/// `size_dp` is the effective logical size; both the drawn size and the
+/// hotspot are expressed in dp so Smithay's `physical_size()` applies the
+/// output scale exactly once.
+fn parse_theme_cursor(bytes: &[u8], target: u32, size_dp: f64) -> Option<ThemeCursor> {
     let images = xcursor::parser::parse_xcursor(bytes)?;
     let image = images
         .into_iter()
@@ -294,11 +297,13 @@ fn parse_theme_cursor(bytes: &[u8], target: u32) -> Option<ThemeCursor> {
         None,
     );
     // Theme bitmaps are authored in physical pixels for their nominal size.
-    // Draw them at a logical size derived from the bitmap's ratio so a 32 px
-    // image asked for at 48 dp fills 48 dp. The effective logical size is
-    // already encoded in `target`; keep the bitmap's own aspect.
-    let logical = Size::<i32, Logical>::from((target as i32, target as i32));
-    let factor = f64::from(target) / f64::from(image.width.max(1));
+    // Draw them at the effective logical size so a 32 px image asked for at
+    // 48 dp fills 48 dp; keep the bitmap's own aspect for the hotspot.
+    let logical = Size::<i32, Logical>::from((
+        size_dp.ceil() as i32,
+        (size_dp * image.height as f64 / image.width.max(1) as f64).ceil() as i32,
+    ));
+    let factor = size_dp / f64::from(image.width.max(1));
     Some(ThemeCursor {
         buffer,
         buffer_size,
@@ -469,8 +474,16 @@ mod tests {
             }
             let _ = index;
         }
-        let image = parse_theme_cursor(&file, 16).expect("theme image parses");
+        let image = parse_theme_cursor(&file, 16, 24.0).expect("theme image parses");
         assert_eq!(image.buffer_size, Size::<i32, Buffer>::from((16, 16)));
+        // 05 §6: the element's logical size stays in dp; at output scale 2 a
+        // 24 dp cursor must become 48 physical pixels, not 96.
+        assert_eq!(
+            image.logical_size,
+            Size::<i32, Logical>::from((24, 24)),
+            "theme out: {:?}",
+            image.logical_size
+        );
     }
 
     #[test]
