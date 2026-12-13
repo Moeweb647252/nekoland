@@ -252,6 +252,16 @@ impl Nekoland {
                 crate::bridge::PointerKind::from_tap_finger_count(device.config_tap_finger_count());
             apply_device_settings(device, kind, input);
         }
+        // 10 §2: `[input.touchscreen].output` also follows a reload for touch
+        // events that already have a per-device mapping cached.
+        let output = self.touch_output();
+        if let Some(output) = output {
+            let paths: Vec<std::path::PathBuf> =
+                self.touch_device_outputs.keys().cloned().collect();
+            for path in paths {
+                self.touch_device_outputs.insert(path, output);
+            }
+        }
     }
 
     fn on_keyboard_event(
