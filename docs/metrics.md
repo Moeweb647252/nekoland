@@ -2920,3 +2920,38 @@ accept/read/flush 轮次不算空闲唤醒。
   `relayout()` 与 `dispatch()` 合计 0，`queue_redraw` 与 `queue_all_outputs()`
   合计 33，`UiActionMsg` 构造点 1，shell 接收 `&mut World` 的函数 2
   （都是测试辅助函数）。
+
+## 2026-12-14 C-07 到 C-18 代码 review 修复
+
+- C-06：`Off`/`Suspending` 唤醒回 `Active` 时恢复调暗前冻结的用户亮度
+  （09 §3、§4）；`power::tests::dimming_only_sets_and_restores_around_dimmed`
+  断言两条唤醒路径都返回 `Restore`。
+- C-15：规则 `mode` 从**第一次 configure** 就生效。`Shell::initial_rule_mode`
+  供 bin 把 `maximized`/`fullscreen` 写进首个 `xdg_toplevel.configure`；
+  `m7::window_rules_apply_the_mode_and_size_before_mapping` 让测试客户端把
+  configure 的 states 记进 `--decoration-report`（新增第三列标志），断言首个
+  configure 带上 `maximized`/`fullscreen`。第二条规则最大化窗口会接管
+  `Single`（`a_second_rule_maximized_window_takes_the_single_screen`）。
+- C-16：禁用输出时按配置挑一块**仍然启用**的输出做迁移目标
+  （`disabling_several_outputs_moves_windows_to_a_surviving_one`）；迁移窗口
+  直接插入目标 stage 的 MRU 末尾并保持后台，不再走用户可见的“移到显示器”
+  前台路径（`m8` 用新增的 `outputs[].mru` 断言）。headless/tty 重建失败时
+  保留规格缓存以便下次重载重试；headless 恢复时按 spec 的 `touch` 标志而不是
+  固定 `true`。
+- P2 一批：`Alt+Tab`/`Super+Tab` 只在 `[bindings]` 仍映射 `switcher` 时才被
+  截走（`alt_tab_is_owned_only_while_switcher_stays_bound`）；`"none"` 解绑条目
+  也过 R-CFG-4 语法校验（`malformed_unbind_keys_still_fail_validation`）；
+  `[input.touchscreen].output` 热重载重新映射已缓存的触屏；绑定的 `spawn`
+  与 Launchpad 启动带 xdg-activation token；`output = "internal"` 按
+  `OutputInfo.internal` 匹配真实面板名（`internal_output_rules_follow_the_physical_panel_name`）；
+  装饰策略随配置重载重算；VirtualPad 死区与 shader 使用同一夹紧后尺寸，
+  竖直方向放不下时先丢掉 gap；HiDPI 光标不再被 Smithay 的输出缩放二次放大。
+- C-18 补测：`m9::reloaded_power_and_touchpad_speeds_drive_events` 用指针报告
+  验证 `touchpad_speed` 1.0→2.0 真的让同样的拖动走双倍距离，并断言
+  `brightness_step = 0.1` 与实际亮度键步进、OSD 值一致；
+  `m9::a_narrow_screen_clamps_the_virtual_pad_to_the_half_width` 在 640 dp 输出上
+  触发真正的半宽夹紧（截图 `virtual-pad-narrow-clamped.png`）。
+- `cargo fmt --check`、工作区 Clippy 和 747 项测试通过。Shell 写 API 白名单 13，
+  `relayout()` 与 `dispatch()` 合计 0，`queue_redraw` 与 `queue_all_outputs()`
+  合计 33，`UiActionMsg` 构造点 1，shell 接收 `&mut World` 的函数 2
+  （都是测试辅助函数）。

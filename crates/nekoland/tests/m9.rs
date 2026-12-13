@@ -318,6 +318,51 @@ fn large_rectangular_virtual_pad_keeps_the_configured_geometry() {
     );
 }
 
+#[test]
+fn a_narrow_screen_clamps_the_virtual_pad_to_the_half_width() {
+    // 12 §2: on 640 dp the columns get (640 - 2*12 - 16) / 2 = 300 dp, so a
+    // 340 dp touchpad request is clamped instead of running off the screen.
+    let data = tempfile::tempdir().unwrap();
+    let wallpaper = data.path().join("solid.png");
+    write_solid_wallpaper(&wallpaper, 640, 480, [230, 20, 200, 255]);
+    let config = format!(
+        "[ui]\nwallpaper = {:?}\n\n\
+         [virtual_pad]\nenabled = true\npad_size = 256.0\ntouchpad_size = [340.0, 160.0]\n\n\
+         [output.internal]\ntransform = \"normal\"\n",
+        wallpaper.display().to_string()
+    );
+    let compositor = Compositor::start_with_config(&[], "640x480@60", &config).unwrap();
+    wait_for_wallpaper(&compositor);
+    compositor
+        .wait_until(
+            |dump| {
+                dump["virtual_pad"]["enabled"].as_bool() == Some(true)
+                    && dump["virtual_pad"]["atlas_gen"].as_u64() == Some(1)
+            },
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    compositor.clock_advance(16).unwrap();
+    let path = screenshot(&compositor, "virtual-pad-narrow-clamped.png");
+    save_artifact(&path);
+    let (width, _height, pixels) = common::read_png(&path).unwrap();
+    let magenta = |color: [u8; 3]| color[0] > 180 && color[1] < 90 && color[2] > 150;
+    // On 640 dp the left column is clamped to 300 dp: it ends at 312 while
+    // the right column starts at 328. Between them the wallpaper shows.
+    let between_columns = pixel(&pixels, width, 320, 400);
+    assert!(
+        magenta(between_columns),
+        "the left pad was not clamped to the half width: {between_columns:?}"
+    );
+    // Both columns stay on screen: x = 620 is inside the right touchpad,
+    // which starts at 328 and is 300 dp wide.
+    let right_column = pixel(&pixels, width, 620, 400);
+    assert!(
+        !magenta(right_column),
+        "the right pad fell off the screen edge: {right_column:?}"
+    );
+}
+
 /// White-body count and furthest white pixel from the hotspot.
 fn white_extent(pixels: &[u8], width: u32, height: u32, x: u32, y: u32) -> (usize, u32, u32) {
     let mut count = 0;
@@ -483,6 +528,172 @@ fn ui_and_input_settings_follow_reloads() {
         )
         .unwrap();
     assert_eq!(dump["config"]["ui"]["wallpaper_mode"], "fill");
+}
+
+#[test]
+fn reloaded_power_and_touchpad_speeds_drive_events() {
+    // C-18: the steps and speeds must reach the actual event paths, not just
+    // the Dump snapshot. `[input.touchscreen].touchpad_speed` scales the
+    // pointer motion from the whole-screen touchpad (05 §3), and
+    // `[power].brightness_step` sizes the brightness key step (09 §3).
+    let slow = "[output.internal]\ntransform = \"normal\"\n\n\
+                [input.touchscreen]\nmode = \"touchpad\"\ntouchpad_speed = 1.0\n\n\
+                [power]\nbrightness_step = 0.05\n";
+    let compositor = Compositor::start_with_config(&[], "640x480@60:touch", slow).unwrap();
+    let client = common::ensure_testclient_by_name("toplevel").unwrap();
+    let pointer_log = compositor.runtime_dir().join("reload-touchpad-pointer.log");
+    let _window = compositor
+        .spawn_client(
+            &client,
+            &[
+                "--app-id",
+                "neko.reload.touchpad",
+                "--title",
+                "Reload touchpad target",
+                "--size",
+                "320x240",
+                "--pointer-report",
+                pointer_log.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    compositor
+        .wait_for(|windows| {
+            windows
+                .iter()
+                .any(|window| window.app_id == "neko.reload.touchpad")
+        })
+        .unwrap();
+    // The pointer starts at the screen center, inside the window; a drag on
+    // the compositor background (right of the window) is a touchpad drag.
+    let drag = |slot: u32| {
+        compositor
+            .inject_touch(nekoland_ipc::TouchCommand::Down {
+                slot,
+                x: 620.0,
+                y: 100.0,
+            })
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+        compositor
+            .inject_touch(nekoland_ipc::TouchCommand::Motion {
+                slot,
+                x: 636.0,
+                y: 108.0,
+            })
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+        compositor
+            .inject_touch(nekoland_ipc::TouchCommand::Motion {
+                slot,
+                x: 652.0,
+                y: 116.0,
+            })
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+        compositor
+            .inject_touch(nekoland_ipc::TouchCommand::Up { slot })
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+    };
+    // Park the pointer inside the window so the journey is comparable across
+    // the two runs and stays inside the client surface.
+    let park = || {
+        compositor
+            .inject_pointer(nekoland_ipc::PointerCommand::Motion { x: 200.0, y: 240.0 })
+            .unwrap();
+        compositor.clock_advance(16).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::read_to_string(&pointer_log)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let slow_from = park();
+    drag(1);
+    wait_for_pointer_report(&pointer_log, |text| {
+        text.lines().skip(slow_from).count() >= 2
+    });
+    let before = std::fs::read_to_string(&pointer_log).unwrap();
+    let slow_delta = pointer_travel(&before, slow_from);
+
+    // Reload double the speed; the same drag must travel roughly twice as far.
+    let fast = "[output.internal]\ntransform = \"normal\"\n\n\
+                [input.touchscreen]\nmode = \"touchpad\"\ntouchpad_speed = 2.0\n\n\
+                [power]\nbrightness_step = 0.1\n";
+    reload_with(&compositor, fast);
+    compositor
+        .wait_until(
+            |dump| dump["config"]["touchpad_speed"].as_f64() == Some(2.0),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let fast_from = park();
+    drag(2);
+    std::thread::sleep(Duration::from_millis(50));
+    let after = std::fs::read_to_string(&pointer_log).unwrap();
+    let fast_delta = pointer_travel(&after, fast_from);
+    assert!(
+        slow_delta > 0.0 && fast_delta > slow_delta * 1.5,
+        "touchpad_speed 1.0 -> 2.0 did not scale the pointer delta: {slow_delta} -> {fast_delta}"
+    );
+
+    // 09 §3: the brightness key moves by `[power].brightness_step`.
+    let dump = compositor.dump().unwrap();
+    let before = dump["system"]["backlight"]["percent"].as_f64().unwrap();
+    compositor.inject_key("XF86MonBrightnessUp").unwrap();
+    compositor.clock_advance(16).unwrap();
+    let dump = compositor.dump().unwrap();
+    let after = dump["system"]["backlight"]["percent"].as_f64().unwrap();
+    assert!(
+        (after - (before + 0.1).min(1.0)).abs() < 0.02,
+        "brightness_step=0.1 was not used: {before} -> {after}"
+    );
+    assert_eq!(dump["osd"]["text"].as_str(), Some("亮度"));
+    let osd = dump["osd"]["value"].as_f64().unwrap();
+    assert!(
+        (osd - after).abs() < 0.02,
+        "the brightness OSD did not show the stepped value: {osd} vs {after}"
+    );
+}
+
+fn wait_for_pointer_report(path: &Path, predicate: impl Fn(&str) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        if predicate(&text) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pointer report never reached the expected state: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Total pointer travel across the `enter`/`motion` lines after `skip` lines.
+fn pointer_travel(text: &str, skip: usize) -> f64 {
+    let mut last: Option<(f64, f64)> = None;
+    let mut total = 0.0;
+    for line in text.lines().skip(skip) {
+        let mut parts = line.split_whitespace();
+        let Some(kind) = parts.next() else { continue };
+        let (Some(x), Some(y)) = (
+            parts.next().and_then(|value| value.parse::<f64>().ok()),
+            parts.next().and_then(|value| value.parse::<f64>().ok()),
+        ) else {
+            continue;
+        };
+        if !matches!(kind, "enter" | "motion") {
+            continue;
+        }
+        if let Some((px, py)) = last {
+            total += (x - px).hypot(y - py);
+        }
+        last = Some((x, y));
+    }
+    total
 }
 
 /// Open the control center from the top bar (touch drag from the bar down)
